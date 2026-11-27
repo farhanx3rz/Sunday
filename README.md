@@ -128,15 +128,15 @@ To deploy or extend Sunday reliably, verify this core path end to end before ena
 
 ---
 
-## Quick Install (GitHub Releases)
+## Quick Install (GitHub Releases — 2 Minutes)
 
-Signed/checksummed binaries are published under **[GitHub Releases](https://github.com/farhanx3rz/Sunday/releases)** alongside `SHA256SUMS.txt` instead of being tracked in git history:
+Pre-built installers live under **[GitHub Releases (`v1.0.0`)](https://github.com/farhanx3rz/Sunday/releases/tag/v1.0.0)** alongside `SHA256SUMS.txt` so you can verify downloads before running (never checked into git history):
 
-1. **Windows Desktop (`Sunday.exe`):** Download `Sunday.exe` and `SHA256SUMS.txt` from Releases, verify `certutil -hashfile Sunday.exe SHA256`, then run.
-   - Starts the local backend on `127.0.0.1:8000` and auto-detects installed Ollama models.
+1. **Windows Desktop (`Sunday.exe`):** Download [`Sunday.exe`](https://github.com/farhanx3rz/Sunday/releases/download/v1.0.0/Sunday.exe) and [`SHA256SUMS.txt`](https://github.com/farhanx3rz/Sunday/releases/download/v1.0.0/SHA256SUMS.txt), verify with `certutil -hashfile Sunday.exe SHA256`, then launch.
+   - Starts the local backend bound to **`127.0.0.1:8000`** with a random first-run secret and auto-detects installed Ollama models.
    - Prompts for **Your Name** and **Sunday Password** on first startup.
-2. **Android Mobile (`Sunday-Mobile.apk`):** Download `Sunday-Mobile.apk` from Releases and verify its SHA-256 checksum.
-   - Connect over **HTTPS** via [deploy/cloud/Caddyfile](./deploy/cloud/Caddyfile) in front of `127.0.0.1:8000`, or tunnel securely over WireGuard / Tailscale / `adb reverse tcp:8000 tcp:8000` (or `http://10.0.2.2:8000` inside a local Android emulator).
+2. **Android Mobile (`Sunday-Mobile.apk`):** Download [`Sunday-Mobile.apk`](https://github.com/farhanx3rz/Sunday/releases/download/v1.0.0/Sunday-Mobile.apk) and verify its SHA-256 checksum.
+   - Connect over **HTTPS** via [deploy/cloud/Caddyfile](./deploy/cloud/Caddyfile) in front of `127.0.0.1:8000` (with `.\start-sunday.ps1 -AllowLan` only when LAN access is explicitly needed), or tunnel securely via WireGuard / Tailscale / `adb reverse tcp:8000 tcp:8000`.
 
 ---
 
@@ -145,18 +145,19 @@ Signed/checksummed binaries are published under **[GitHub Releases](https://gith
 ### Prerequisites
 - **Python 3.12+**
 - **[Ollama](https://ollama.com/)** (recommended local model: `ollama pull qwen3.5:9b` or `ollama pull qwen2.5:7b`)
-- **Node.js 20+** and **Rust** (only required when rebuilding the Desktop/Android binaries)
+- **Node.js 22+** and **Rust** (only required when rebuilding the Desktop/Android binaries)
 
-### 1. Backend (Localhost Default)
+### 1. Backend (Localhost Default + Pinned Dependencies)
 ```bash
 pip install -r backend/requirements.txt
 cd backend
 python -m uvicorn sunday.api.app:app --host 127.0.0.1 --port 8000
 ```
 
-To expose the API to your phone over HTTPS, run Caddy in front of `127.0.0.1:8000`:
-```bash
-caddy run --config deploy/cloud/Caddyfile
+Or use the Windows single-command launcher (binds `127.0.0.1:8000` and auto-generates a random first-run `SUNDAY_SECRET_KEY`):
+```powershell
+.\start-sunday.ps1            # localhost-only (default)
+.\start-sunday.ps1 -AllowLan  # opt-in LAN bind (pair with Caddy HTTPS)
 ```
 
 ### 2. Desktop App (Tauri + React)

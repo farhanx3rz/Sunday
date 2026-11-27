@@ -8,7 +8,7 @@ Sunday is distributed under the **MIT License** (see [LICENSE](./LICENSE)). All 
 
 | Project | License | Pinned Commit / Version | License File | Provenance & Decision | Notes |
 |---|---|---|---|---|---|
-| **OpenJarvis** | Apache-2.0 | `a4aa0271dd1479ef547d24cf69a62e0e8307d22c` | — | Selectively Adapted (`open-jarvis/OpenJarvis`) | Standardized ProviderAdapter & ModelCatalog patterns. |
+| **OpenJarvis** | Apache-2.0 | `a4aa0271dd1479ef547d24cf69a62e0e8307d22c` | `third_party/licenses/LICENSE-OpenJarvis.txt` | Selectively Adapted (`open-jarvis/OpenJarvis`) | Standardized ProviderAdapter & ModelCatalog patterns. |
 | **Browser Use** | MIT | `b02c52253739c013df55ca1a3dadb92fb239493d` | `third_party/licenses/LICENSE-BrowserUse.txt` | Selective Helpers (`browser-use/browser-use`) | Visible DOM indexing & hidden-node pruning in `pc-worker/browser/dom.py`. |
 | **Stagehand** | MIT | `ab15743ddfda308c6d01790affee37783add084b` | `third_party/licenses/LICENSE-Stagehand.txt` | Selective Helpers (`browserbase/stagehand`) | Transition checks & extraction schemas. |
 | **Playwright Python** | Apache-2.0 | `de03c865f5738c2291a6a58c8b5c20346d8e70f2` (`1.65.2`) | `third_party/licenses/LICENSE-Playwright.txt` | Adopted Adapter (`microsoft/playwright-python`) | Chromium browser automation behind PC Worker & `BrowserNetworkGuard`. |

@@ -4,11 +4,14 @@
 .DESCRIPTION
     1. Verifies/starts PostgreSQL container (sunday-postgres-15432).
     2. Verifies/starts Ollama local inference service.
-    3. Starts Sunday FastAPI Backend on http://127.0.0.1:8000.
+    3. Starts Sunday FastAPI Backend on http://127.0.0.1:8000 (or 0.0.0.0 with -AllowLan).
     4. Starts Sunday PC Worker (sunday-pc-worker.exe).
     5. Starts Desktop UI / Vite on http://127.0.0.1:5173 and opens browser.
     6. Automatically cleans up all background processes on Ctrl+C or window close.
 #>
+param(
+    [switch]$AllowLan
+)
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = $PSScriptRoot
@@ -144,13 +147,28 @@ $env:SUNDAY_TASK_STORE = "sql"
 $env:SUNDAY_SECURITY_STATE_FILE = "$RepoRoot\sunday_security_state.json"
 $env:SUNDAY_ROUTING_STATE_FILE = "$RepoRoot\sunday_routing_state.json"
 $env:SUNDAY_RESTRICTED_ROOTS = "$RepoRoot"
+if (-not $env:SUNDAY_SECRET_KEY) {
+    $sundayHome = Join-Path $env:USERPROFILE ".sunday"
+    $secretFile = Join-Path $sundayHome "secret_key"
+    if (Test-Path $secretFile) {
+        $env:SUNDAY_SECRET_KEY = (Get-Content $secretFile -Raw).Trim()
+    } else {
+        New-Item -ItemType Directory -Force $sundayHome | Out-Null
+        $bytes = New-Object byte[] 32
+        [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+        $env:SUNDAY_SECRET_KEY = -join ($bytes | ForEach-Object { $_.ToString("x2") })
+        Set-Content -Path $secretFile -Value $env:SUNDAY_SECRET_KEY -NoNewline -Encoding UTF8
+        Write-Host "      Generated random first-run SUNDAY_SECRET_KEY in $secretFile" -ForegroundColor Gray
+    }
+}
+$apiHost = if ($AllowLan) { "0.0.0.0" } else { "127.0.0.1" }
 $workerExe = "$RepoRoot\apps\pc-worker\dist\sunday-pc-worker.exe"
 if (Test-Path $workerExe) {
     $env:SUNDAY_WORKER_EXECUTABLE = $workerExe
 }
 
 $backendProcess = Start-Process -FilePath "python" `
-    -ArgumentList "-m", "uvicorn", "sunday.api.app:app", "--host", "0.0.0.0", "--port", "8000", "--reload", "--reload-dir", "$RepoRoot\backend" `
+    -ArgumentList "-m", "uvicorn", "sunday.api.app:app", "--host", $apiHost, "--port", "8000", "--reload", "--reload-dir", "$RepoRoot\backend" `
     -WorkingDirectory $RepoRoot `
     -PassThru
 
