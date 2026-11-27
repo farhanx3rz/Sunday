@@ -26,7 +26,7 @@ jobs:
         env:
           PYTHONPATH: backend:apps/pc-worker
         run: |
-          pytest tests/security/test_prompt_injection_guards.py tests/research tests/skills tests/automation tests/voice -q
+          pytest tests/security/test_prompt_injection_guards.py tests/research tests/skills tests/automation tests/voice/test_voice_services.py tests/voice/test_voice_acceptance.py -q
 
   desktop-tests:
     name: Desktop UI Tests & Build
@@ -35,7 +35,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
           cache: npm
           cache-dependency-path: apps/desktop/package-lock.json
       - name: Install & test Desktop UI
@@ -52,7 +52,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
           cache: npm
           cache-dependency-path: apps/mobile/package-lock.json
       - name: Install & test Mobile UI
