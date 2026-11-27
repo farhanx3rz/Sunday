@@ -26,7 +26,7 @@ describe('AuthPage User Interactions & State Machine', () => {
     render(<AuthPage backendUrl={backendUrl} onAuthenticated={() => {}} />)
 
     expect(screen.getByText('SUNDAY')).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'Welcome back, Farhan.' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Welcome back, User.' })).toBeInTheDocument()
     expect(screen.getByText('Your intelligence. Your control.')).toBeInTheDocument()
     expect(screen.getByText('Connect to your Sunday backend')).toBeInTheDocument()
     expect(screen.getByPlaceholderText('Enter your Sunday password')).toBeInTheDocument()
