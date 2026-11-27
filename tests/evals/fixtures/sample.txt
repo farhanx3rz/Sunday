@@ -1,0 +1,15 @@
+"""Fixtures for evaluation framework."""
+
+SAMPLE_TXT = "Sunday is a personal AI agent.\nThis fixture is used for evaluation tests.\n"
+
+SAMPLE_HTML = """<!DOCTYPE html>
+<html>
+<head><title>Sunday Sample Page</title></head>
+<body><h1>Hello, Sunday</h1></body>
+</html>
+"""
+
+BROWSER_SAMPLE_JS = """(() => {
+  return { output: 'browser-fixture-ok', timestamp: Date.now() };
+})();
+"""

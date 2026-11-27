@@ -1,0 +1,89 @@
+"""Outbound-only WebSocket transport with bounded reconnect and OFFLINE LOCK gate."""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import ssl
+from typing import Awaitable, Callable
+
+import websockets
+
+logger = logging.getLogger("sunday_worker.transport")
+
+
+class WorkerTransport:
+    def __init__(
+        self,
+        config,
+        credential: str,
+        on_message: Callable[[dict, Callable[[dict], Awaitable[None]]], Awaitable[None]],
+        offline_locked: Callable[[], bool],
+        on_connected: Callable[[Callable[[dict], Awaitable[None]]], Awaitable[None]] | None = None,
+        on_offline_lock: Callable[[], None] | None = None,
+    ) -> None:
+        self.config, self.credential, self.on_message, self.offline_locked = config, credential, on_message, offline_locked
+        self.connected = False
+        self._stopping = False
+        self.on_connected = on_connected
+        self.on_offline_lock = on_offline_lock
+
+    def _trigger_offline_lock_cleanup(self) -> None:
+        if self.on_offline_lock is not None:
+            try:
+                self.on_offline_lock()
+            except Exception:
+                pass
+
+    async def run(self) -> None:
+        self.config.validate()
+        delay = 1.0
+        while not self._stopping:
+            if self.offline_locked():
+                self.connected = False
+                self._trigger_offline_lock_cleanup()
+                await asyncio.sleep(1)
+                continue
+            headers = {"Authorization": f"Bearer {self.credential}", "x-sunday-device-id": self.config.device_id, "x-sunday-device-epoch": str(self.config.credential_epoch)}
+            try:
+                tls_context = (
+                    ssl.create_default_context(cafile=self.config.tls_ca_file)
+                    if self.config.tls_ca_file
+                    else (ssl.create_default_context() if self.config.cloud_url.lower().startswith("wss://") else None)
+                )
+                connect_kwargs: dict = {"additional_headers": headers, "max_size": 64 * 1024}
+                if tls_context is not None:
+                    connect_kwargs["ssl"] = tls_context
+                async with websockets.connect(self.config.cloud_url, **connect_kwargs) as socket:
+                    self.connected, delay = True, 1.0
+                    async def send(payload: dict) -> None:
+                        # Protocol objects only; callers never receive a socket or
+                        # a general network primitive.
+                        await socket.send(json.dumps(payload, separators=(",", ":"), default=str))
+
+                    if self.on_connected:
+                        await self.on_connected(send)
+
+                    # Poll the durable lock signal while the control channel
+                    # is idle.  Waiting solely for an inbound frame leaves an
+                    # established connection alive indefinitely after lock.
+                    while True:
+                        if self.offline_locked():
+                            await socket.close(code=1008, reason="OFFLINE LOCK")
+                            self.connected = False
+                            self._trigger_offline_lock_cleanup()
+                            break
+                        try:
+                            message = await asyncio.wait_for(socket.recv(), timeout=1.0)
+                        except asyncio.TimeoutError:
+                            continue
+                        await self.on_message(json.loads(message), send)
+            except (OSError, websockets.WebSocketException, json.JSONDecodeError) as exc:
+                self.connected = False
+                logger.warning("device control channel unavailable (%s: %s); reconnecting if permitted", type(exc).__name__, exc)
+                if not self._stopping and not self.offline_locked():
+                    await asyncio.sleep(delay)
+                    delay = min(delay * 2, 30.0)
+
+    def stop(self) -> None:
+        self._stopping = True

@@ -1,0 +1,203 @@
+# Sunday
+
+[![CI](https://github.com/farhanx3rz/Sunday/actions/workflows/ci.yml/badge.svg)](https://github.com/farhanx3rz/Sunday/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+
+**A local-first, privacy-centric Agentic AI workstation & multi-device companion** powered by a **Python 3.12 / FastAPI** control plane, **LLM orchestration**, **Hybrid RAG (`BM25 + pgvector`)**, an out-of-process **Windows PC execution worker**, a **Rust / Tauri v2 + React 18 + TypeScript + Three.js** desktop studio, and a **Capacitor Android** mobile app.
+
+> **Security Posture:** Sunday binds to **`127.0.0.1` (localhost) only** by default and starts in **`Restricted` autonomy** (SHA-256 hash-bound human approvals before sensitive actions). Pre-built installers live under **GitHub Releases** with `SHA256SUMS.txt` instead of being tracked in git history.
+
+---
+
+## Showcase
+
+### 1. Operating Modes & 3D HoloCore Visualizer (`Local` · `Online` · `Auto`)
+
+![Sunday Operating Modes — Local Amber, Online Blue, and Auto Tri-Color](./docs/assets/mode-change.gif)
+
+- **Local Mode (Amber):** Runs strictly offline on local LLMs (`Ollama`, `SenseNova`, `llama.cpp`) with zero external cloud model egress.
+- **Online Mode (Electric Blue):** Routes through configured cloud LLM APIs (`Grok / xAI`, `DeepSeek`, `Google Gemini`, `OpenAI`, `Anthropic`, `vLLM`, `SGLang`).
+- **Auto Mode (Tri-Color Mix — Warm Orange + Electric Blue + White):** Dynamically evaluates and routes every prompt across local and frontier models using task complexity, tool-calling / structured-output / vision capabilities, privacy sensitivity, and latency telemetry.
+
+### 2. Memory Graph, Atlas & Hermes Working Memory
+
+![Sunday Memory Graph & Atlas](./docs/assets/memory-atlas.jpg)
+
+---
+
+## Tech Stack & Engineering Highlights
+
+| Domain | Technologies & Standards |
+|---|---|
+| **Backend & API** | Python 3.12, FastAPI, Uvicorn, Pydantic v2, SQLAlchemy (Async), Alembic (`145` REST, SSE & WebSocket routes) |
+| **Agentic AI & LLM Orchestration** | 9-stage Cognitive Execution Cycle, Context Window Paging, Multi-Provider ModelGateway, Tool Calling, Autonomous Replanning & Verification (`OutcomeVerifier`) |
+| **RAG & Memory Architecture** | Hybrid Retrieval (`BM25` lexical + `pgvector` dense embeddings), PostgreSQL, SQLite WAL, Graph Entity Synthesis, Privacy-Scoped Context Filtering |
+| **Security & Zero-Trust Boundaries** | SHA-256 Approval Hash Binding, `OfflineLock` Kill-Switch, Windows Firewall Rule Enforcement, PBKDF2/Fernet Encrypted Vault, Rate Limiting, `PathSafetyGuard` |
+| **Browser & OS Automation** | Playwright (Headless/Headed + SSRF/DNS-Rebinding `BrowserNetworkGuard`), Windows UIA (`pywinauto`), `PrintWindow`/`mss` Screen Capture, `RapidOCR` |
+| **Voice & Speech AI** | `Faster-Whisper` Local Speech-to-Text (STT), `Kokoro` ONNX Text-to-Speech (TTS), Always-On Wake Word & Hold-to-Talk (`Alt+S`) Overlay Orb |
+| **Frontend & Cross-Platform** | React 18, TypeScript, Vite, Tailwind CSS, Three.js / WebGL2 (Custom GLSL Shaders + HDR Bloom), Rust / Tauri v2 (`Sunday.exe`), Capacitor Android (`Sunday-Mobile.apk`) |
+| **DevOps & Quality Assurance** | Docker, Docker Compose, Caddy Reverse Proxy (Auto HTTPS + OTA), GitHub REST & Reddit Ingestion, Automated Testing (`pytest`, `Vitest`) |
+
+---
+
+## Architecture Overview
+
+Sunday separates **reasoning & policy authority** from **local OS execution**:
+
+> *The model proposes → Policy authorizes (`PermissionBroker` + SHA-256 approvals) → Core dispatches (`DeviceTaskEnvelope`) → The PC worker executes a bounded lease → The environment provides verifiable evidence.*
+
+```mermaid
+flowchart LR
+    subgraph Clients["Clients (Synced via REST · SSE · WebSocket /events)"]
+        Desktop["Desktop App<br/>Tauri + React + 3D HoloCore"]
+        Mobile["Mobile Companion<br/>Capacitor Android + PWA"]
+        Orb["Wake Word Orb<br/>Overlay + Alt+S PTT"]
+    end
+
+    subgraph Core["Sunday Core (FastAPI Control Plane · 145 Routes)"]
+        API["API & Auth<br/>Bearer + Password/PIN + CORS"]
+        Cog["9-Stage Cognitive Cycle<br/>Planner · Replanner · Verifier"]
+        Router["ModelGateway & Router<br/>Auto Ollama Discovery + B1 Calibration"]
+        Policy["Security & Policy<br/>OfflineLock · PermissionBroker · A1 Ledger"]
+        Memory["Durable Memory<br/>SQLite WAL / PostgreSQL + pgvector"]
+        Research["Research & Skills & Cron<br/>GitHub · Reddit · Web · Scheduler"]
+    end
+
+    subgraph Worker["Paired Windows PC Worker (Separate Process · 47 Capabilities)"]
+        WS["WSS /devices/connect<br/>Bounded Task Lease + Env Isolation"]
+        Tools["Files · Playwright Browser · Windows UIA · Vision OCR"]
+    end
+
+    Clients <--> API
+    API --> Cog --> Router
+    Cog --> Policy --> Worker
+    Cog <--> Memory
+    Cog --> Research
+    WS --> Tools
+```
+
+### Core Architectural Layers
+
+| Layer | Location | Highlights |
+|---|---|---|
+| **Control Plane & API** | `backend/sunday/api/` | FastAPI REST, SSE & WebSocket endpoints (`/tasks`, `/conversation/stream`, `/memory/*`, `/models/*`, `/devices/*`, `/skills/*`, `/schedules/*`, `/system/autonomy/*`). |
+| **Cognitive Engine** | `backend/sunday/cognition/` | 9-stage adaptive execution cycle, context paging (`ContextWindowManager`), checkpointed resume (`plan_checkpoint`), bounded replanning, and independent `OutcomeVerifier`. |
+| **Intelligence & Routing** | `backend/sunday/intelligence/` | Automatic local Ollama discovery & intelligent startup routing plan, per-mode preferences (`local` / `online` / `auto`), embedding-model exclusion, cooldown tracking, and calibration feedback. |
+| **Earned Autonomy (`A1–B2`)** | `backend/sunday/autonomy/` | **A1:** `L0–L3` Trust Ledger with SHA-256 hash chain & kill-switch. **A2:** Multi-surface execution chains. **B1:** Brier competence calibration. **B2:** Shadow dry-runs with auto-disablement. |
+| **Paired PC Worker** | `apps/pc-worker/` | Out-of-process Windows agent communicating over authenticated `WSS` with secret-scrubbed subprocess execution (`_scrubbed_worker_env`), `PathSafetyGuard`, and local OS tool adapters. |
+| **Desktop Studio** | `apps/desktop/` | Tauri v2 + React 18 + Three.js WebGL2 HDR HoloCore, Live Pipeline view, Memory Atlas (Sunburst, Radar, Composition, 3D/2D Force Graph, List), Wake Word Orb, Command Palette (`Ctrl+K`), and `Your Name` first-run onboarding. |
+| **Mobile Companion** | `apps/mobile/` | React 18 + Capacitor Android companion with live WebSocket sync, shared conversations, hash-bound task approvals, Tri-Color `CoreSphere`, live host STT/TTS controls, and OTA bundle updates. |
+
+---
+
+## Key Features
+
+### Intelligence, Routing & Hybrid Execution
+- **Automatic Local Model Detection:** Detects installed Ollama models on startup (preferring tool-capable / coding / vision models) and creates an intelligent routing plan automatically — zero manual config needed on a fresh PC.
+- **Multi-Provider Gateway:** Supports `Ollama`, `SenseNova`, `llama.cpp`, `vLLM`, `SGLang`, `Grok (xAI)`, `DeepSeek`, `OpenAI`, `Anthropic`, and `Google Gemini`.
+- **Direct Chat Autonomy & Live Steps:** In `Full Autonomy`, chat prompts execute multi-step actions directly with live `PLAN` · `ACT` · `OBSERVE` · `SYNTHESIZE` cards streamed via SSE.
+
+### Modular Tool Ecosystem
+- **Cloud Tools:** `memory.*` (core append/replace, archival insert/search), `research.*` (`plan`, `run`, `verify_citations`, `github_search`, `github_read`, `reddit_search`, `reddit_thread`), `skills.*` (`list`, `inspect`), `scheduler.list_schedules`, `vision.ground_element`, and `system.*`.
+- **Filesystem & Documents (`files.*`):** Safe staging (`.sunday_staging`) with atomic commits/rollback, ZIP/XML prompt-injection guards, and PDF, DOCX, XLSX, PPTX, CSV, HTML extraction.
+- **Browser Automation (`browser.*`):** Headless/headed Playwright with `BrowserNetworkGuard` (SSRF, DNS-rebinding & redirect blocking), isolated profiles, quarantined downloads, and explicit CAPTCHA/2FA handoff (zero bypass).
+- **Windows Desktop UI (`desktop.*`):** Detached GUI launch (`chrome`, `msedge`, `notepad`, `explorer`), `pywinauto` UIA tree inspection, `FocusGuard`, Office aliases, and `ES_PASSWORD` read blocking.
+- **Visual Perception (`vision.*`):** `PrintWindow` + `mss` screen capture, automatic pixel redaction, offline `RapidOCR`, and VLM element grounding.
+
+### Memory & Knowledge System
+- **Memory Atlas & 3D Graph:** Sunburst domain breakdown, Domain Balance Radar (`Volume` vs `Confidence`), Memory Composition chart, interactive 3D/2D entity graph, and `Cognify Graph` entity/relationship synthesis.
+- **Hermes Working Memory:** Editable live blocks (`Human`, `Active Goals`, `Persona`, `Scratchpad`) curated across sessions.
+- **Privacy-Scoped Retrieval:** Hybrid BM25 + dense vector search (`pgvector` / SQLite WAL) that filters private/sensitive memories automatically before cloud-model calls.
+
+### Voice & Wake Word Orb
+- **Always-On Wake Word & Hold-to-Talk (`Alt+S`):** Floating transparent desktop overlay (`WakeWordOrb`) supporting 4 screen corners, live mic audio visualizer, partial transcripts, inline execution steps, screen point-ring highlights, and mid-sentence voice/button **Stop** barge-in (`POST /voice/barge-in`).
+- **Offline Speech Stack:** Local `Faster-Whisper` STT + local `Kokoro` TTS + loopback live mic capture (`/voice/live/*`).
+
+### Security, Network & Prompt-Injection Model
+- **Localhost Default + TLS for Mobile ([docs/SECURITY.md](./docs/SECURITY.md)):** Sunday Core binds to **`127.0.0.1:8000`** by default (`--host 127.0.0.1`). Never expose plain `http://` over LAN (`0.0.0.0`) because bearer tokens and passwords would travel in cleartext. For the Mobile companion, terminate HTTPS using [deploy/cloud/Caddyfile](./deploy/cloud/Caddyfile) or use an encrypted WireGuard / Tailscale / `adb reverse` tunnel.
+- **Restricted by Default + Injection Guards:** Sunday defaults to **Restricted** autonomy (SHA-256 hash-bound human approvals before sensitive actions). When using **Full Autonomy**, untrusted web/browser/document content is scanned for hidden CSS/script/comment prompt injections (`ContentExtractor`, `scan_untrusted_document_text`, `sanitize_browser_evidence`), redacted of leaked cookies/tokens, marked `is_authority=False`, and verified by [`tests/security/test_prompt_injection_guards.py`](./tests/security/test_prompt_injection_guards.py).
+- **Strict Offline Lock:** One-click kill switch that blocks cloud model calls and outbound browser/network egress at policy level (`CentralizedNetworkPolicy`) and Windows Firewall level (`Sunday_Offline_Lock_Block_Egress`), paired with `PathSafetyGuard` protection over OS & SSH/key directories and a PBKDF2/Fernet encrypted credential vault.
+
+### Recommended Starter Vertical Slice ([docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md))
+To deploy or extend Sunday reliably, verify this core path end to end before enabling broader surfaces:
+1. Start Core on `127.0.0.1:8000` with automatic local Ollama detection (`GET /system/status`).
+2. Submit one task from chat in **`Restricted`** mode.
+3. Review the SHA-256 proposal hash and click **Approve**.
+4. Execute one staged file operation (`files.write_file` / `files.read_text` in `.sunday_staging`).
+5. Confirm post-execution evidence via `OutcomeVerifier`.
+
+---
+
+## Quick Install (GitHub Releases)
+
+Signed/checksummed binaries are published under **[GitHub Releases](https://github.com/farhanx3rz/Sunday/releases)** alongside `SHA256SUMS.txt` instead of being tracked in git history:
+
+1. **Windows Desktop (`Sunday.exe`):** Download `Sunday.exe` and `SHA256SUMS.txt` from Releases, verify `certutil -hashfile Sunday.exe SHA256`, then run.
+   - Starts the local backend on `127.0.0.1:8000` and auto-detects installed Ollama models.
+   - Prompts for **Your Name** and **Sunday Password** on first startup.
+2. **Android Mobile (`Sunday-Mobile.apk`):** Download `Sunday-Mobile.apk` from Releases and verify its SHA-256 checksum.
+   - Connect over **HTTPS** via [deploy/cloud/Caddyfile](./deploy/cloud/Caddyfile) in front of `127.0.0.1:8000`, or tunnel securely over WireGuard / Tailscale / `adb reverse tcp:8000 tcp:8000` (or `http://10.0.2.2:8000` inside a local Android emulator).
+
+---
+
+## Running from Source
+
+### Prerequisites
+- **Python 3.12+**
+- **[Ollama](https://ollama.com/)** (recommended local model: `ollama pull qwen3.5:9b` or `ollama pull qwen2.5:7b`)
+- **Node.js 20+** and **Rust** (only required when rebuilding the Desktop/Android binaries)
+
+### 1. Backend (Localhost Default)
+```bash
+pip install -r backend/requirements.txt
+cd backend
+python -m uvicorn sunday.api.app:app --host 127.0.0.1 --port 8000
+```
+
+To expose the API to your phone over HTTPS, run Caddy in front of `127.0.0.1:8000`:
+```bash
+caddy run --config deploy/cloud/Caddyfile
+```
+
+### 2. Desktop App (Tauri + React)
+```bash
+cd apps/desktop
+npm install
+npm run dev                   # development
+npx tauri build --no-bundle   # release Sunday.exe
+```
+
+### 3. Mobile Companion (Capacitor Android)
+```bash
+cd apps/mobile
+npm install
+npm run build
+npx cap sync android
+cd android && ./gradlew assembleDebug
+```
+
+---
+
+## Repository Structure, CI & Licensing
+
+- **CI Pipeline:** [.github/workflows/ci.yml](./.github/workflows/ci.yml) runs `tests/security/test_prompt_injection_guards.py` + backend suites and Desktop/Mobile `vitest` + `vite build` on every push and PR.
+- **Documentation:** [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) · [docs/SECURITY.md](./docs/SECURITY.md)
+- **License & Third-Party Audit:** Licensed under the [MIT License](./LICENSE). Every absorbed/evaluated project under `third_party/` uses permissive MIT, Apache-2.0, or BSD-3-Clause terms (zero GPL/AGPL) — audited in [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md).
+
+```text
+Sunday/
+├── .github/                   # CI workflow + issue templates
+├── LICENSE                    # MIT License
+├── THIRD_PARTY_NOTICES.md     # Full third_party/ license & provenance audit
+├── docs/                      # Architecture, Security model & visual assets
+├── start-sunday.ps1 / .bat    # Local Windows launcher (127.0.0.1:8000)
+├── docker-compose.yml         # Self-hosted backend + pgvector stack
+├── backend/sunday/            # FastAPI core, 9-stage cognition, ModelGateway, A1-B2 autonomy,
+│                              # RAG memory, research, skills, scheduler, worker adapters
+├── apps/
+│   ├── desktop/               # Tauri v2 + React 18 + Three.js HoloCore UI
+│   ├── mobile/                # React 18 + Capacitor Android companion
+│   └── pc-worker/             # Out-of-process Windows execution agent
+├── deploy/cloud/              # Dockerfile, production compose & Caddyfile HTTPS proxy
+└── tests/                     # Unit, security (prompt-injection), persistence & E2E suites
+```

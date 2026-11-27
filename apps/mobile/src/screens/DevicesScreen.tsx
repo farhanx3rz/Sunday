@@ -1,0 +1,540 @@
+import React, { useState } from 'react'
+import {
+  Camera,
+  CheckCircle2,
+  Cloud,
+  Cpu,
+  FolderKanban,
+  HardDrive,
+  KeyRound,
+  Link2,
+  Lock,
+  Monitor,
+  MousePointerClick,
+  RefreshCw,
+  ShieldOff,
+  Terminal,
+  X,
+  Zap,
+} from 'lucide-react'
+import { apiClient } from '../api/apiClient'
+import { parseUtcDate, type PairingChallengeResponse, type RotatedDeviceCredential, type Task } from '../api/types'
+import { useSundayStore } from '../state/store'
+
+function extractScreenshotSrc(resultText: string | null): string | null {
+  if (!resultText) return null
+  const dataUri = resultText.match(/data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+/)
+  if (dataUri) return dataUri[0]
+  try {
+    const parsed = JSON.parse(resultText) as Record<string, unknown>
+    const b64 = parsed.image_base64 || parsed.screenshot_base64 || parsed.base64
+    if (typeof b64 === 'string' && b64.length > 32) {
+      return b64.startsWith('data:image/') ? b64 : `data:image/png;base64,${b64}`
+    }
+  } catch {
+    // not JSON
+  }
+  return null
+}
+
+const DEFAULT_INTEGRATIONS = [
+  {
+    id: 'desktop.uia',
+    title: 'Desktop GUI Automation',
+    desc: 'Direct input, window ops & OCR vision',
+    badge: 'Enabled',
+    icon: MousePointerClick,
+  },
+  {
+    id: 'system.shell',
+    title: 'PowerShell & Terminal',
+    desc: 'Sandboxed command execution',
+    badge: 'Permission Broker',
+    icon: Terminal,
+  },
+  {
+    id: 'browser.cdp',
+    title: 'Browser Agent (CDP)',
+    desc: 'Chrome session manipulation & navigation',
+    badge: 'Enabled',
+    icon: Monitor,
+  },
+  {
+    id: 'filesystem.scope',
+    title: 'File System Scope',
+    desc: 'Approved local roots on paired PC',
+    badge: 'Scoped',
+    icon: FolderKanban,
+  },
+] as const
+
+export const DevicesScreen: React.FC = () => {
+  const { devices, tasks, reconcile, loading } = useSundayStore()
+  const [pairing, setPairing] = useState<PairingChallengeResponse | null>(null)
+  const [pairingBusy, setPairingBusy] = useState(false)
+  const [revokingId, setRevokingId] = useState<string | null>(null)
+  const [rotatingId, setRotatingId] = useState<string | null>(null)
+  const [rotatedCredential, setRotatedCredential] = useState<RotatedDeviceCredential | null>(null)
+  const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null)
+  const [capturing, setCapturing] = useState(false)
+  const [screenshotInfo, setScreenshotInfo] = useState<{
+    capturedAt: string
+    imageSrc: string | null
+    summary: string
+  } | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  const onlinePc = devices.find((d) => !d.revoked && d.online)
+  const activeBridgeCount = devices.filter((d) => !d.revoked && d.online).length
+
+  const handleGenerateChallenge = async () => {
+    setPairingBusy(true)
+    setError(null)
+    try {
+      const res = await apiClient.postJson<PairingChallengeResponse>('/devices/pairing-challenges', {})
+      setPairing(res)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to create pairing challenge.')
+    } finally {
+      setPairingBusy(false)
+    }
+  }
+
+  const handleRevoke = async (deviceId: string) => {
+    setRevokingId(deviceId)
+    setError(null)
+    try {
+      await apiClient.postJson(`/devices/${deviceId}/revoke`, {})
+      setConfirmRevokeId(null)
+      await reconcile()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to revoke device.')
+    } finally {
+      setRevokingId(null)
+    }
+  }
+
+  const handleRotateCredential = async (deviceId: string) => {
+    setRotatingId(deviceId)
+    setError(null)
+    try {
+      const res = await apiClient.postJson<RotatedDeviceCredential>(
+        `/devices/${deviceId}/rotate-credential`,
+        {},
+      )
+      setRotatedCredential(res)
+      await reconcile()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to rotate device credential.')
+    } finally {
+      setRotatingId(null)
+    }
+  }
+
+  const handleCaptureScreenshot = async () => {
+    if (!onlinePc) return
+    setCapturing(true)
+    setError(null)
+    try {
+      const task = await apiClient.postJson<Task>('/tasks', {
+        user_request: 'Take a screenshot of my desktop using vision.capture_screen',
+        task_type: 'system',
+        auto_execute: true,
+        source: 'mobile',
+      })
+      const img = extractScreenshotSrc(task.result)
+      setScreenshotInfo({
+        capturedAt: task.updated_at || new Date().toISOString(),
+        imageSrc: img,
+        summary:
+          task.result || `Screenshot task ${task.id.slice(0, 8)} dispatched (${task.status}).`,
+      })
+      await reconcile()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Screenshot request failed.')
+    } finally {
+      setCapturing(false)
+    }
+  }
+
+  const latestShotTask = tasks.find(
+    (t) =>
+      t.status.toLowerCase() === 'completed' &&
+      (t.user_request.toLowerCase().includes('screenshot') ||
+        t.user_request.includes('vision.capture_screen')),
+  )
+  const latestImg =
+    screenshotInfo?.imageSrc || extractScreenshotSrc(latestShotTask?.result ?? null)
+
+  return (
+    <div className="space-y-4 pb-6">
+      {/* Status Strip / Bridge Summary */}
+      <div className="obsidian-card flex items-center justify-between gap-2 px-3.5 py-3 rounded-2xl">
+        <div className="flex items-center gap-2 min-w-0">
+          <div
+            className={`size-2 rounded-full shrink-0 ${
+              onlinePc ? 'bg-[#4cc38a]' : 'bg-muted-foreground'
+            }`}
+          />
+          <div className="flex flex-col min-w-0">
+            <span className="font-mono text-[11.5px] text-foreground font-medium truncate">
+              {onlinePc ? 'All systems nominal' : 'Waiting for PC bridge'}
+            </span>
+            <span className="font-mono text-[10.5px] text-muted-foreground truncate">
+              Sunday Core Bridge · {onlinePc ? onlinePc.name : 'No active PC worker'}
+            </span>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#292a2c] font-mono text-[10px] text-[#c1c7d2]">
+            {activeBridgeCount} Active Bridge
+          </span>
+          <button
+            type="button"
+            onClick={() => void reconcile()}
+            aria-label="Refresh devices"
+            className="w-8 h-8 rounded-lg bg-[#292a2c] hover:bg-[#343537] flex items-center justify-center text-[#c1c7d2] transition-colors"
+          >
+            <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
+          </button>
+        </div>
+      </div>
+
+      {error && (
+        <div className="rounded-xl border border-[#ffb4ab]/35 bg-[#93000a]/30 p-3 text-xs text-[#ffdad6]">
+          {error}
+        </div>
+      )}
+
+      {/* Primary Device Cards */}
+      {devices.length === 0 ? (
+        <div className="rounded-xl border border-[#292d33] bg-[#1f2022] p-6 text-center text-xs text-[#94a3b8]">
+          No paired PCs registered for this account.
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {devices.map((dev) => {
+            const healthyCaps = dev.capabilities.filter((c) => c.healthy).length
+            const capRatio =
+              dev.capabilities.length > 0
+                ? Math.round((healthyCaps / dev.capabilities.length) * 100)
+                : dev.online
+                  ? 100
+                  : 0
+            return (
+              <section
+                key={dev.id}
+                className="rounded-xl bg-[#1f2022] border border-[#292d33] p-4 shadow-md space-y-3.5"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-10 h-10 rounded-lg bg-[#292a2c] flex items-center justify-center shrink-0">
+                      <Monitor
+                        size={21}
+                        className={
+                          dev.revoked
+                            ? 'text-[#ffb4ab]'
+                            : dev.online
+                              ? 'text-[#ffb77f]'
+                              : 'text-[#94a3b8]'
+                        }
+                      />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <h2 className="font-display text-[17px] text-[#e3e2e5] font-semibold truncate">
+                          {dev.name}
+                        </h2>
+                        <span
+                          className={`w-2 h-2 rounded-full shrink-0 ${
+                            dev.revoked
+                              ? 'bg-[#ffb4ab]'
+                              : dev.online
+                                ? 'bg-[#4edea3]'
+                                : 'bg-slate-500'
+                          }`}
+                        />
+                      </div>
+                      <p className="font-mono text-[10px] text-[#94a3b8] truncate">
+                        Sunday Host · {dev.id}
+                      </p>
+                    </div>
+                  </div>
+                  <span
+                    className={`px-2 py-1 rounded font-mono text-[10px] flex items-center gap-1 shrink-0 uppercase ${
+                      dev.revoked
+                        ? 'bg-[#93000a]/50 text-[#ffb4ab]'
+                        : dev.online
+                          ? 'bg-[#343537] text-[#ffb77f]'
+                          : 'bg-[#292a2c] text-[#94a3b8]'
+                    }`}
+                  >
+                    <CheckCircle2 size={11} />
+                    {dev.revoked ? 'Revoked' : dev.online ? 'Online' : 'Offline'}
+                  </span>
+                </div>
+
+                {/* Specs Grid */}
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="p-2.5 rounded-lg bg-[#1b1c1e] flex flex-col justify-between">
+                    <span className="font-mono text-[10px] text-[#94a3b8] flex items-center gap-1">
+                      <Cpu size={12} /> OS / System
+                    </span>
+                    <div className="mt-1">
+                      <span className="font-mono text-[11px] text-[#e3e2e5] block font-semibold truncate">
+                        {dev.os_version || dev.environment?.os_name || 'Windows 11'}
+                      </span>
+                      <span className="font-mono text-[10px] text-[#94a3b8] truncate block">
+                        Worker v{dev.worker_version || 'unknown'}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="p-2.5 rounded-lg bg-[#1b1c1e] flex flex-col justify-between">
+                    <span className="font-mono text-[10px] text-[#94a3b8] flex items-center gap-1">
+                      <Zap size={12} /> Capabilities
+                    </span>
+                    <div className="mt-1 flex items-baseline justify-between gap-1">
+                      <span className="font-mono text-[11px] text-[#e3e2e5] font-semibold">
+                        {healthyCaps}/{dev.capabilities.length}
+                      </span>
+                      <span className="font-mono text-[10px] text-[#87ceff] truncate">
+                        {dev.last_seen_at
+                          ? parseUtcDate(dev.last_seen_at).toLocaleTimeString([], {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })
+                          : 'Never'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Capability Allocation Bar */}
+                <div className="p-3 rounded-lg bg-[#1b1c1e] space-y-2">
+                  <div className="flex items-center justify-between font-mono text-[10.5px]">
+                    <span className="text-[#e3e2e5] font-medium">Host Worker Health</span>
+                    <span className="text-[#ffb77f]">{capRatio}% Active</span>
+                  </div>
+                  <div className="w-full bg-secondary rounded-full h-1.5 overflow-hidden flex">
+                    <div
+                      className="bg-[#f5a623] h-full transition-[width] duration-300 ease-sunday"
+                      style={{ width: `${capRatio}%` }}
+                    />
+                  </div>
+                  {dev.environment?.drives && dev.environment.drives.length > 0 && (
+                    <div className="flex items-center gap-1.5 font-mono text-[10px] text-[#94a3b8]">
+                      <HardDrive size={11} />
+                      <span>Drives: {dev.environment.drives.join(', ')}</span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Footnote + Revoke */}
+                <div className="flex items-center justify-between gap-2 pt-0.5">
+                  <span className="flex items-center gap-1 font-mono text-[10px] text-[#94a3b8] truncate">
+                    <Lock size={12} className="text-[#ffb77f]" />
+                    Sunday Daemon (Encrypted Bridge)
+                  </span>
+
+                  {!dev.revoked && (
+                    confirmRevokeId === dev.id ? (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={revokingId === dev.id}
+                          onClick={() => void handleRevoke(dev.id)}
+                          className="min-h-[32px] px-2.5 rounded-lg bg-[#93000a] text-[11px] font-mono font-semibold text-[#ffdad6]"
+                        >
+                          {revokingId === dev.id ? 'Revoking…' : 'Confirm Revoke'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmRevokeId(null)}
+                          className="min-h-[32px] px-2.5 rounded-lg bg-[#292a2c] text-[11px] font-mono text-[#c1c7d2]"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={rotatingId === dev.id}
+                          onClick={() => void handleRotateCredential(dev.id)}
+                          className="min-h-[32px] px-2.5 rounded-lg bg-[#292a2c] hover:bg-[#343537] text-[11px] font-mono text-[#87ceff] inline-flex items-center gap-1 shrink-0 transition-colors disabled:opacity-50"
+                        >
+                          <KeyRound size={12} /> {rotatingId === dev.id ? 'Rotating…' : 'Rotate Key'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmRevokeId(dev.id)}
+                          className="min-h-[32px] px-2.5 rounded-lg bg-[#292a2c] hover:bg-[#93000a]/60 text-[11px] font-mono text-[#ffb4ab] inline-flex items-center gap-1 shrink-0 transition-colors"
+                        >
+                          <ShieldOff size={12} /> Revoke Device
+                        </button>
+                      </div>
+                    )
+                  )}
+                </div>
+              </section>
+            )
+          })}
+
+          {rotatedCredential && (
+            <div className="rounded-xl border border-[#87ceff]/35 bg-[#12161f] p-3.5 space-y-1.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono text-[11px] font-semibold text-[#87ceff]">
+                  Rotated Worker Credential (Epoch {rotatedCredential.credential_epoch})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setRotatedCredential(null)}
+                  aria-label="Dismiss rotated credential"
+                  className="text-[#94a3b8] hover:text-[#e3e2e5]"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+              <div className="font-mono text-[11px] text-[#e3e2e5] break-all">
+                Device ID: {rotatedCredential.device_id}
+              </div>
+              <div className="font-mono text-[11px] text-[#4edea3] break-all">
+                Credential: {rotatedCredential.credential}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Host Integrations Matrix */}
+      <section className="space-y-2.5">
+        <div className="flex items-center justify-between px-0.5">
+          <h3 className="font-display text-[17px] text-[#e3e2e5] font-semibold">
+            Host Integrations
+          </h3>
+          <span className="font-mono text-[10px] text-[#94a3b8]">
+            {onlinePc?.capabilities?.length || DEFAULT_INTEGRATIONS.length} Tools Configured
+          </span>
+        </div>
+
+        <div className="space-y-1.5">
+          {DEFAULT_INTEGRATIONS.map((item) => {
+            const Icon = item.icon
+            return (
+              <div
+                key={item.id}
+                className="flex items-center justify-between p-3 rounded-lg bg-[#1f2022] border border-[#292d33] shadow-sm"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-8 h-8 rounded bg-[#292a2c] flex items-center justify-center shrink-0 text-[#ffb77f]">
+                    <Icon size={16} />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-[13px] text-[#e3e2e5] font-medium truncate">{item.title}</p>
+                    <p className="font-mono text-[10px] text-[#94a3b8] truncate">{item.desc}</p>
+                  </div>
+                </div>
+                <span className="px-2 py-0.5 rounded bg-[#343537] text-[#ffb77f] font-mono text-[10px] shrink-0">
+                  {onlinePc ? item.badge : 'Standby'}
+                </span>
+              </div>
+            )
+          })}
+        </div>
+      </section>
+
+      {/* Network Relays, Screenshot & Pairing */}
+      <section className="space-y-2.5">
+        <div className="grid grid-cols-2 gap-2">
+          <div className="p-3 rounded-lg bg-[#1f2022] border border-[#292d33] flex flex-col justify-between space-y-2">
+            <div className="flex items-center justify-between">
+              <Cloud size={17} className="text-[#87ceff]" />
+              <span className="w-1.5 h-1.5 rounded-full bg-[#4edea3]" />
+            </div>
+            <div>
+              <p className="text-[12.5px] text-[#e3e2e5] font-medium truncate">Sunday Core Relay</p>
+              <span className="font-mono text-[10px] text-[#94a3b8]">WebSocket + REST</span>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={!onlinePc || capturing}
+            onClick={() => void handleCaptureScreenshot()}
+            className="p-3 rounded-lg bg-[#1f2022] border border-[#292d33] hover:bg-[#292a2c] flex flex-col justify-between space-y-2 text-left disabled:opacity-50 transition-colors"
+          >
+            <div className="flex items-center justify-between w-full">
+              <Camera size={17} className="text-[#ffb77f]" />
+              <span className="font-mono text-[10px] text-[#ffb77f]">
+                {capturing ? 'Capturing…' : 'Capture'}
+              </span>
+            </div>
+            <div>
+              <p className="text-[12.5px] text-[#e3e2e5] font-medium truncate">Screenshot</p>
+              <span className="font-mono text-[10px] text-[#94a3b8]">vision.capture_screen</span>
+            </div>
+          </button>
+        </div>
+
+        {(screenshotInfo || latestShotTask) && (
+          <div className="rounded-xl border border-[#292d33] bg-[#0d0e10] p-3 space-y-2">
+            {latestImg && (
+              <img
+                src={latestImg}
+                alt="Remote PC desktop screenshot"
+                className="w-full rounded-lg border border-[#292d33] object-contain max-h-56"
+              />
+            )}
+            <div className="font-mono text-[10px] text-[#94a3b8]">
+              Captured:{' '}
+              {parseUtcDate(
+                screenshotInfo?.capturedAt || latestShotTask?.updated_at || new Date().toISOString(),
+              ).toLocaleString()}
+            </div>
+            {(screenshotInfo?.summary || latestShotTask?.result) && !latestImg && (
+              <div className="text-xs text-[#e3e2e5]/85 break-words">
+                {screenshotInfo?.summary || latestShotTask?.result}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Pair New PC Trigger */}
+        <div className="rounded-xl border border-[#292d33] bg-[#1f2022] p-3.5 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <div className="text-[13px] font-semibold text-[#e3e2e5]">Pair New Windows PC</div>
+              <div className="font-mono text-[10px] text-[#94a3b8]">
+                Generate one-time cryptographic challenge
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={pairingBusy}
+              onClick={() => void handleGenerateChallenge()}
+              className="min-h-[36px] px-3 rounded-lg bg-[#292a2c] hover:bg-[#343537] text-xs font-mono text-[#87ceff] inline-flex items-center gap-1.5"
+            >
+              <Link2 size={14} /> {pairingBusy ? 'Creating…' : 'New Challenge'}
+            </button>
+          </div>
+
+          {pairing && (
+            <div className="rounded-lg border border-[#87ceff]/30 bg-[#0d0e10] p-3 space-y-1 text-xs">
+              <div className="text-[#94a3b8] font-mono text-[10px]">
+                Expires {parseUtcDate(pairing.expires_at).toLocaleTimeString()}
+              </div>
+              <div className="font-mono text-[11px] text-[#e3e2e5] break-all">
+                Challenge ID: {pairing.challenge_id}
+              </div>
+              <div className="font-mono text-[11px] text-[#87ceff] break-all">
+                Secret: {pairing.challenge}
+              </div>
+            </div>
+          )}
+        </div>
+      </section>
+    </div>
+  )
+}

@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sunday-pc-worker"
+version = "0.2.0"
+requires-python = ">=3.12"
+dependencies = [
+    "pydantic>=2.0",
+    "websockets>=14.0",
+    "cryptography>=42.0",
+    "pypdf>=4.0",
+    "reportlab>=4.0",
+    "beautifulsoup4>=4.12",
+    "markitdown[docx,pdf,pptx,xlsx,youtube-transcription]==0.1.9",
+    "defusedxml==0.7.1",
+    "magika==1.0.3",
+    "markdownify==1.2.4",
+    "mammoth==1.13.0",
+    "openpyxl==3.1.5",
+    "pdfminer.six==20260107",
+    "pdfplumber==0.11.11",
+    "python-docx==1.2.0",
+    "python-pptx==1.0.2",
+    "youtube-transcript-api==1.2.5",
+    "pillow>=10.0",
+    "psutil>=6.0",
+    "playwright>=1.50,<2.0",
+    "mss>=10.0",
+    "rapidocr-onnxruntime>=1.4.0",
+    "pywin32>=306; sys_platform == 'win32'",
+    "pywinauto>=0.6.9; sys_platform == 'win32'",
+]
+
+[project.scripts]
+sunday-pc-worker = "sunday_worker.main:main"
+
+[tool.setuptools.packages.find]
+include = ["sunday_worker*"]

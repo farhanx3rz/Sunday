@@ -1,0 +1,435 @@
+"""Secure credential resolution and encrypted persistence for model providers.
+
+Resolves API keys and authentication tokens without persisting plaintext in application
+tables or leaking credentials in logs, traces, or diagnostic endpoints.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from cryptography.fernet import Fernet, InvalidToken
+
+from sunday.core import config
+
+
+def _normalize_provider(provider_name: str) -> str:
+    p = provider_name.strip().lower().replace("-", "_")
+    if p in {"openai", "openai_compatible"}:
+        return "openai"
+    if p in {"anthropic", "claude"}:
+        return "anthropic"
+    if p in {"grok", "xai"}:
+        return "grok"
+    if p in {"gemini", "google", "google_gemini"}:
+        return "gemini"
+    return p
+
+
+def _mask_raw_key(raw_key: str) -> str:
+    """Return a safe masked preview of an API key (never the full secret)."""
+    trimmed = raw_key.strip()
+    if trimmed.startswith("xai-") and len(trimmed) >= 10:
+        return f"xai-\u2022\u2022\u2022\u2022{trimmed[-4:]}"
+    if trimmed.startswith("AIza") and len(trimmed) >= 10:
+        return f"AIza\u2022\u2022\u2022\u2022{trimmed[-4:]}"
+    if trimmed.startswith("sk-") and len(trimmed) >= 10:
+        return f"sk-\u2022\u2022\u2022\u2022{trimmed[-4:]}"
+    if len(trimmed) >= 8:
+        return f"{trimmed[:3]}\u2022\u2022\u2022\u2022{trimmed[-4:]}"
+    return "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022"
+
+
+class EncryptedCredentialStore:
+    """Thread-safe Fernet-encrypted file store for provider API keys (supports stacked keys)."""
+
+    _lock = threading.Lock()
+    _SALT = b"sunday-provider-credentials-v1"
+    _fernet_cache: Dict[bytes, Fernet] = {}
+    _payload_cache: Optional[Tuple[str, bytes, int, int, str]] = None
+
+    @classmethod
+    def _credentials_path(cls) -> Path:
+        configured = os.environ.get("SUNDAY_CREDENTIALS_FILE")
+        if configured:
+            return Path(configured)
+        return Path(os.getcwd()) / "sunday_provider_credentials.enc"
+
+    @classmethod
+    def _build_fernet(cls) -> Fernet:
+        raw_secret = (config.secret_settings.secret_key or "dev-secret-change-in-production").encode("utf-8")
+        cached = cls._fernet_cache.get(raw_secret)
+        if cached is not None:
+            return cached
+        derived = hashlib.pbkdf2_hmac("sha256", raw_secret, cls._SALT, 100_000, dklen=32)
+        fernet = Fernet(base64.urlsafe_b64encode(derived))
+        cls._fernet_cache[raw_secret] = fernet
+        return fernet
+
+    @classmethod
+    def _load_unlocked(cls) -> Dict[str, Dict[str, str]]:
+        path = cls._credentials_path()
+        if not path.exists():
+            cls._payload_cache = None
+            return {"providers": {}}
+        try:
+            raw_secret = (config.secret_settings.secret_key or "dev-secret-change-in-production").encode("utf-8")
+            st = path.stat()
+            cache = cls._payload_cache
+            if (
+                cache is not None
+                and cache[0] == str(path)
+                and cache[1] == raw_secret
+                and cache[2] == st.st_mtime_ns
+                and cache[3] == st.st_size
+            ):
+                return json.loads(cache[4])
+            encrypted = path.read_bytes()
+            if not encrypted.strip():
+                return {"providers": {}}
+            decrypted = cls._build_fernet().decrypt(encrypted)
+            payload_text = decrypted.decode("utf-8")
+            payload = json.loads(payload_text)
+            if isinstance(payload, dict) and isinstance(payload.get("providers"), dict):
+                cls._payload_cache = (str(path), raw_secret, st.st_mtime_ns, st.st_size, payload_text)
+                return payload
+        except (InvalidToken, OSError, ValueError, TypeError):
+            # Fail safely without exposing secret contents or crashing requests
+            cls._payload_cache = None
+            return {"providers": {}}
+        return {"providers": {}}
+
+    @classmethod
+    def _save_unlocked(cls, data: Dict[str, Dict[str, str]]) -> None:
+        path = cls._credentials_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        serialized = json.dumps(data, separators=(",", ":")).encode("utf-8")
+        token = cls._build_fernet().encrypt(serialized)
+        tmp_path = path.with_suffix(path.suffix + ".tmp")
+        with open(tmp_path, "wb") as handle:
+            handle.write(token)
+        os.replace(tmp_path, path)
+        cls._payload_cache = None
+
+    @classmethod
+    def _normalize_entry(cls, entry: Any) -> Optional[Dict[str, Any]]:
+        if not isinstance(entry, dict):
+            return None
+        raw_keys = entry.get("keys")
+        normalized_keys: List[Dict[str, str]] = []
+        if isinstance(raw_keys, list):
+            for idx, item in enumerate(raw_keys):
+                if isinstance(item, dict) and isinstance(item.get("api_key"), str) and item["api_key"].strip():
+                    normalized_keys.append({
+                        "id": str(item.get("id") or f"key-{idx + 1}"),
+                        "api_key": item["api_key"].strip(),
+                        "updated_at": str(item.get("updated_at") or datetime.now(timezone.utc).isoformat()),
+                    })
+        if not normalized_keys:
+            single_key = entry.get("api_key")
+            if isinstance(single_key, str) and single_key.strip():
+                normalized_keys.append({
+                    "id": "key-1",
+                    "api_key": single_key.strip(),
+                    "updated_at": str(entry.get("updated_at") or datetime.now(timezone.utc).isoformat()),
+                })
+        if not normalized_keys:
+            return None
+        raw_idx = entry.get("active_index", 0)
+        try:
+            active_idx = int(raw_idx)
+        except (TypeError, ValueError):
+            active_idx = 0
+        if active_idx < 0 or active_idx >= len(normalized_keys):
+            active_idx = 0
+        return {
+            "api_key": normalized_keys[active_idx]["api_key"],
+            "active_index": active_idx,
+            "keys": normalized_keys,
+            "updated_at": normalized_keys[active_idx]["updated_at"],
+        }
+
+    @classmethod
+    def get_key(cls, provider_name: str) -> Optional[str]:
+        provider = _normalize_provider(provider_name)
+        with cls._lock:
+            data = cls._load_unlocked()
+            norm = cls._normalize_entry(data.get("providers", {}).get(provider))
+            if norm:
+                return norm["api_key"]
+        return None
+
+    @classmethod
+    def get_all_keys(cls, provider_name: str) -> List[str]:
+        provider = _normalize_provider(provider_name)
+        with cls._lock:
+            data = cls._load_unlocked()
+            norm = cls._normalize_entry(data.get("providers", {}).get(provider))
+            if not norm:
+                return []
+            keys = [k["api_key"] for k in norm["keys"]]
+            idx = norm["active_index"]
+            return keys[idx:] + keys[:idx]
+
+    @classmethod
+    def get_stacked_keys_metadata(cls, provider_name: str) -> List[Dict[str, Any]]:
+        provider = _normalize_provider(provider_name)
+        with cls._lock:
+            data = cls._load_unlocked()
+            norm = cls._normalize_entry(data.get("providers", {}).get(provider))
+            if not norm:
+                return []
+            active_idx = norm["active_index"]
+            return [
+                {
+                    "id": k["id"],
+                    "masked_key": _mask_raw_key(k["api_key"]),
+                    "is_primary": i == active_idx,
+                    "index": i,
+                }
+                for i, k in enumerate(norm["keys"])
+            ]
+
+    @classmethod
+    def set_key(cls, provider_name: str, api_key: str, append: bool = False) -> None:
+        provider = _normalize_provider(provider_name)
+        cleaned = api_key.strip()
+        if not cleaned:
+            raise ValueError("API key must not be empty")
+        now_iso = datetime.now(timezone.utc).isoformat()
+        with cls._lock:
+            data = cls._load_unlocked()
+            providers = data.setdefault("providers", {})
+            existing = cls._normalize_entry(providers.get(provider)) if append else None
+            if existing is not None:
+                keys = list(existing["keys"])
+                match_idx = next((i for i, item in enumerate(keys) if item["api_key"] == cleaned), None)
+                if match_idx is not None:
+                    active_idx = match_idx
+                    keys[match_idx]["updated_at"] = now_iso
+                else:
+                    existing_ids = {item["id"] for item in keys}
+                    seq = len(keys) + 1
+                    new_id = f"key-{seq}"
+                    while new_id in existing_ids:
+                        seq += 1
+                        new_id = f"key-{seq}"
+                    keys.append({"id": new_id, "api_key": cleaned, "updated_at": now_iso})
+                    active_idx = existing["active_index"]
+                providers[provider] = {
+                    "api_key": keys[active_idx]["api_key"],
+                    "active_index": active_idx,
+                    "keys": keys,
+                    "updated_at": now_iso,
+                }
+            else:
+                prev_norm = cls._normalize_entry(providers.get(provider))
+                if prev_norm and len(prev_norm["keys"]) > 1:
+                    keys = list(prev_norm["keys"])
+                    active_idx = prev_norm["active_index"]
+                    keys[active_idx]["api_key"] = cleaned
+                    keys[active_idx]["updated_at"] = now_iso
+                    providers[provider] = {
+                        "api_key": cleaned,
+                        "active_index": active_idx,
+                        "keys": keys,
+                        "updated_at": now_iso,
+                    }
+                else:
+                    providers[provider] = {
+                        "api_key": cleaned,
+                        "active_index": 0,
+                        "keys": [{"id": "key-1", "api_key": cleaned, "updated_at": now_iso}],
+                        "updated_at": now_iso,
+                    }
+            cls._save_unlocked(data)
+
+    @classmethod
+    def set_primary_key(cls, provider_name: str, key_id: str) -> bool:
+        provider = _normalize_provider(provider_name)
+        with cls._lock:
+            data = cls._load_unlocked()
+            providers = data.get("providers", {})
+            norm = cls._normalize_entry(providers.get(provider))
+            if not norm:
+                return False
+            target_idx = next((i for i, k in enumerate(norm["keys"]) if k["id"] == key_id), None)
+            if target_idx is None:
+                return False
+            norm["active_index"] = target_idx
+            norm["api_key"] = norm["keys"][target_idx]["api_key"]
+            providers[provider] = norm
+            cls._save_unlocked(data)
+            return True
+
+    @classmethod
+    def rotate_to_next_key(cls, provider_name: str, failed_key: Optional[str] = None) -> Optional[str]:
+        provider = _normalize_provider(provider_name)
+        with cls._lock:
+            data = cls._load_unlocked()
+            providers = data.get("providers", {})
+            norm = cls._normalize_entry(providers.get(provider))
+            if not norm or len(norm["keys"]) <= 1:
+                return None
+            keys = norm["keys"]
+            cur_idx = norm["active_index"]
+            if failed_key:
+                matched = next((i for i, k in enumerate(keys) if k["api_key"] == failed_key.strip()), None)
+                if matched is not None:
+                    cur_idx = matched
+            next_idx = (cur_idx + 1) % len(keys)
+            norm["active_index"] = next_idx
+            norm["api_key"] = keys[next_idx]["api_key"]
+            providers[provider] = norm
+            cls._save_unlocked(data)
+            return norm["api_key"]
+
+    @classmethod
+    def delete_key(cls, provider_name: str, key_id: Optional[str] = None) -> bool:
+        provider = _normalize_provider(provider_name)
+        with cls._lock:
+            data = cls._load_unlocked()
+            providers = data.get("providers", {})
+            if provider not in providers:
+                return False
+            if key_id is None:
+                del providers[provider]
+                cls._save_unlocked(data)
+                return True
+            norm = cls._normalize_entry(providers.get(provider))
+            if not norm:
+                del providers[provider]
+                cls._save_unlocked(data)
+                return True
+            remaining = [k for k in norm["keys"] if k["id"] != key_id]
+            if len(remaining) == len(norm["keys"]):
+                return False
+            if not remaining:
+                del providers[provider]
+            else:
+                new_idx = min(norm["active_index"], len(remaining) - 1)
+                providers[provider] = {
+                    "api_key": remaining[new_idx]["api_key"],
+                    "active_index": new_idx,
+                    "keys": remaining,
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                }
+            cls._save_unlocked(data)
+            return True
+
+
+class CredentialResolver:
+    """Retrieves provider credentials securely without exposing secrets."""
+
+    PROVIDER_ENV_MAP: Dict[str, tuple[str, ...]] = {
+        "ollama": ("SUNDAY_OLLAMA_API_KEY", "OLLAMA_API_KEY"),
+        "openai": ("SUNDAY_OPENAI_API_KEY", "OPENAI_API_KEY"),
+        "anthropic": ("SUNDAY_ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY"),
+        "grok": ("SUNDAY_GROK_API_KEY", "GROK_API_KEY", "XAI_API_KEY"),
+        "deepseek": ("SUNDAY_DEEPSEEK_API_KEY", "DEEPSEEK_API_KEY"),
+        "omniroute": ("SUNDAY_OMNIROUTE_API_KEY", "OMNIROUTE_API_KEY"),
+        "gemini": ("SUNDAY_GEMINI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"),
+    }
+
+    @classmethod
+    def get_api_key(cls, provider_name: str) -> Optional[str]:
+        """Resolve API key for a given provider.
+
+        Checks EncryptedCredentialStore first, then SecretSettings, then environment variables.
+        Never logs or exposes the returned key.
+        """
+        stored = EncryptedCredentialStore.get_key(provider_name)
+        if stored:
+            return stored
+
+        p = _normalize_provider(provider_name)
+        secrets = config.secret_settings
+
+        if p == "openai" and getattr(secrets, "openai_api_key", ""):
+            return secrets.openai_api_key or None
+        if p == "anthropic" and getattr(secrets, "anthropic_api_key", ""):
+            return secrets.anthropic_api_key or None
+        if p == "ollama" and getattr(secrets, "ollama_api_key", ""):
+            return secrets.ollama_api_key or None
+        if p == "grok" and getattr(secrets, "grok_api_key", ""):
+            return secrets.grok_api_key or None
+        if p == "deepseek" and getattr(secrets, "deepseek_api_key", ""):
+            return secrets.deepseek_api_key or None
+        if p == "omniroute" and getattr(secrets, "omniroute_api_key", ""):
+            return secrets.omniroute_api_key or None
+        if p == "gemini" and getattr(secrets, "gemini_api_key", ""):
+            return secrets.gemini_api_key or None
+
+        for env_name in cls.PROVIDER_ENV_MAP.get(p, ()):
+            val = os.environ.get(env_name)
+            if val and val.strip():
+                return val.strip()
+
+        raw_p = provider_name.strip().lower().replace("-", "_")
+        env_var_specific = f"SUNDAY_{raw_p.upper()}_API_KEY"
+        env_var_generic = f"{raw_p.upper()}_API_KEY"
+        val = os.environ.get(env_var_specific) or os.environ.get(env_var_generic)
+        return val.strip() if val and val.strip() else None
+
+    @classmethod
+    def has_api_key(cls, provider_name: str) -> bool:
+        """Check if an API key is available for the given provider without returning it."""
+        key = cls.get_api_key(provider_name)
+        return bool(key and key.strip())
+
+    @classmethod
+    def get_all_api_keys(cls, provider_name: str) -> List[str]:
+        """Return all stacked API keys for the provider ordered from active primary key."""
+        stored = EncryptedCredentialStore.get_all_keys(provider_name)
+        if stored:
+            return stored
+        single = cls.get_api_key(provider_name)
+        return [single] if single else []
+
+    @classmethod
+    def get_stacked_keys_metadata(cls, provider_name: str) -> List[Dict[str, Any]]:
+        """Return safe masked metadata for all stacked keys of a provider."""
+        stored_meta = EncryptedCredentialStore.get_stacked_keys_metadata(provider_name)
+        if stored_meta:
+            return stored_meta
+        single = cls.get_api_key(provider_name)
+        if single:
+            return [{"id": "env-default", "masked_key": _mask_raw_key(single), "is_primary": True, "index": 0}]
+        return []
+
+    @classmethod
+    def set_api_key(cls, provider_name: str, api_key: str, append: bool = False) -> None:
+        """Persist an API key in the encrypted credential store (optionally stacking it)."""
+        EncryptedCredentialStore.set_key(provider_name, api_key, append=append)
+
+    @classmethod
+    def set_primary_api_key(cls, provider_name: str, key_id: str) -> bool:
+        """Promote a stacked API key to primary active key for the provider."""
+        return EncryptedCredentialStore.set_primary_key(provider_name, key_id)
+
+    @classmethod
+    def rotate_api_key(cls, provider_name: str, failed_key: Optional[str] = None) -> Optional[str]:
+        """Rotate to the next stacked API key for the provider when rate-limited or exhausted."""
+        return EncryptedCredentialStore.rotate_to_next_key(provider_name, failed_key=failed_key)
+
+    @classmethod
+    def delete_api_key(cls, provider_name: str, key_id: Optional[str] = None) -> bool:
+        """Remove a stored API key (or a specific stacked key_id) for the given provider."""
+        return EncryptedCredentialStore.delete_key(provider_name, key_id=key_id)
+
+    @classmethod
+    def get_masked_key(cls, provider_name: str) -> Optional[str]:
+        """Return a safe masked preview of the configured key (never the full secret)."""
+        key = cls.get_api_key(provider_name)
+        if not key:
+            return None
+        return _mask_raw_key(key)
+
+

@@ -1,0 +1,203 @@
+"""Self-Introspection Engine for Sunday.
+
+Answers capability, limitation, offline-readiness, permission, and change-history
+questions strictly from the authoritative SelfModel, CapabilityRegistry, and
+durable CapabilityEvent history. Never fabricates capabilities.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any, Dict, List, Optional
+
+from sunday.cognition.capability_registry import CapabilityChangeRecord, CapabilityRegistry
+from sunday.cognition.self_model import SelfModel
+
+
+class IntrospectionEngine:
+    """Evidence-based introspection over Sunday's live SelfModel and change history."""
+
+    def __init__(self, registry: CapabilityRegistry) -> None:
+        self.registry = registry
+
+    @staticmethod
+    def is_introspection_query(text: str) -> bool:
+        q = (text or "").strip().lower()
+        patterns = [
+            r"\bwhat can you do\b",
+            r"\bwhat tools do you have\b",
+            r"\bwhich models can you use\b",
+            r"\bcan you operate offline\b",
+            r"\bcan you work offline\b",
+            r"\bcan you access my files\b",
+            r"\bcan you control my pc\b",
+            r"\bwhy can't you\b",
+            r"\bwhat permissions do you\b",
+            r"\bautonomy mode\b",
+            r"\bfull autonomy\b",
+            r"\brestricted mode\b",
+            r"\bcan you access my documents\b",
+            r"\bwhat capabilities have you\b",
+            r"\bwhat new capabilities\b",
+            r"\bwhich services are\b",
+            r"\bwhat are your limitations\b",
+            r"\bfeatures working\b",
+            r"\ball (of )?your features\b",
+            r"\bany degraded\b",
+            r"\bdegraded\b",
+            r"\bfailing features\b",
+            r"\bfeatures (are )?(down|broken|failing|degraded|unavailable)\b",
+            r"\bstatus of (your )?features\b",
+            r"\bhealth status\b",
+            r"\bsystem status\b",
+            r"\bcan you (browse|see my screen|control|inspect)\b",
+            r"\bbrowser automation\b",
+            r"\bdesktop automation\b",
+            r"\bvision\b.*\bcapabilit",
+            r"\b(?:is|are)\s+(?:your\s+)?memory\b",
+            r"\bmemory\s+(?:functional|working|active|enabled|persistent|status)\b",
+            r"\bcross[- ]session\s+memory\b",
+            r"\bdo\s+you\s+(?:have|store|retain|keep)\s+(?:long[- ]term\s+|cross[- ]session\s+|persistent\s+)?(?:memory|memories)\b",
+            r"\bremember\s+across\s+sessions\b",
+        ]
+        return any(re.search(p, q) for p in patterns)
+
+    def answer(
+        self,
+        question: str,
+        *,
+        self_model: SelfModel,
+        history: Optional[List[CapabilityChangeRecord]] = None,
+    ) -> Dict[str, Any]:
+        q = (question or "").strip().lower()
+        op_caps = self_model.operational_capabilities()
+        unavail_caps = self_model.unavailable_capabilities()
+        state = self_model.operational_state
+
+        if "offline" in q:
+            offline_caps = [c for c in self_model.capabilities if c.offline_supported and c.operational]
+            cloud_only = [c for c in self_model.capabilities if not c.offline_supported]
+            lines = [
+                f"Offline Lock is currently **{state.get('offline_lock', 'unlocked')}** (operating mode: **{state.get('operating_mode', 'local')}**).",
+                f"Local models available: {', '.join(state.get('local_models', [])) or 'none'}.",
+                f"Database/memory status: {state.get('memory', {}).get('status', 'unknown')}.",
+                f"Operational offline capabilities ({len(offline_caps)}): " + (", ".join(c.name for c in offline_caps) or "none"),
+            ]
+            if cloud_only:
+                lines.append("Cloud-dependent capabilities disabled when offline: " + ", ".join(c.name for c in cloud_only))
+            return {"category": "offline_readiness", "answer": "\n".join(lines), "evidence": state}
+
+        if any(k in q for k in ("gained", "changed", "new capabilities", "since the last update")):
+            hist = history if history is not None else self.registry.get_change_history(limit=15)
+            if not hist:
+                return {"category": "change_history", "answer": "No capability changes have been recorded yet.", "evidence": []}
+            lines = ["Recent capability history:"]
+            for h in hist[:10]:
+                lines.append(f"- `{h.event}`: **{h.capability_id}** v{h.version} (status={h.status}, source={h.source_module})")
+            return {"category": "change_history", "answer": "\n".join(lines), "evidence": [h.model_dump(mode="json") for h in hist[:10]]}
+
+        if any(k in q for k in ("permission", "permissions", "autonomy", "restricted mode", "full autonomy")):
+            cur_autonomy = str(state.get("autonomy_mode", "restricted")).lower()
+            cur_op = str(state.get("operating_mode", "local")).lower()
+            cur_lock = str(state.get("offline_lock", "unlocked")).lower()
+            approval_caps = [c.name for c in self_model.capabilities if c.requires_approval]
+            if cur_autonomy == "full_autonomy":
+                policy_note = "Human-in-the-loop approval pauses are bypassed while core path-safety, schema, and device-binding invariants remain enforced."
+            else:
+                policy_note = (
+                    "Side-effecting/mutating operations require explicit human approval"
+                    + (f" ({', '.join(approval_caps)})" if approval_caps else "")
+                    + ", and task execution is limited to the System Orchestrator."
+                )
+            lines = [
+                f"Current Autonomy Mode: **{cur_autonomy}** (operating_mode=**{cur_op}**, offline_lock=**{cur_lock}**).",
+                policy_note,
+            ]
+            return {"category": "permissions", "answer": "\n".join(lines), "evidence": state}
+
+        if any(
+            k in q
+            for k in (
+                "control my pc",
+                "access my files",
+                "access my documents",
+                "pc worker",
+                "files",
+                "browse",
+                "browser",
+                "desktop",
+                "window",
+                "screen",
+                "vision",
+                "ocr",
+            )
+        ):
+            target_ids = (
+                "files.operations",
+                "pc.automation",
+                "browser.automation",
+                "desktop.automation",
+                "vision.perception",
+            )
+            matched = [c for c in self_model.capabilities if c.id in target_ids]
+            worker = state.get("pc_worker", {})
+            lines = [f"PC Worker status: **{worker.get('status', 'unknown')}** ({worker.get('detail', '')})."]
+            for c in matched:
+                approval_note = " (requires explicit human approval for mutating actions)" if c.requires_approval else ""
+                lim_note = f" — Unavailable reason: {'; '.join(c.limitations)}" if not c.operational and c.limitations else ""
+                lines.append(f"- **{c.name}** (`{c.id}`): status=**{c.status}**{approval_note}{lim_note}")
+            if not matched:
+                lines.append("No PC, browser, desktop, or vision automation capabilities are currently registered.")
+            return {"category": "pc_and_files", "answer": "\n".join(lines), "evidence": [c.model_dump(mode="json") for c in matched]}
+
+        if any(k in q for k in ("limitation", "unavailable", "why can't", "degraded", "failing", "broken", "down", "working fine", "all of your features")):
+            if not self_model.limitations and not unavail_caps:
+                return {
+                    "category": "limitations",
+                    "answer": "All registered capabilities are currently operational. There are no degraded or failing features.",
+                    "evidence": [],
+                }
+            lines = ["Current system status and capability limitations:"]
+            if unavail_caps:
+                lines.append(f"Unavailable or degraded capabilities ({len(unavail_caps)}):")
+                for c in unavail_caps:
+                    reason = "; ".join(c.limitations) if c.limitations else c.status
+                    lines.append(f"- **{c.name}** (`{c.id}`): {c.status} ({reason})")
+            if self_model.limitations:
+                lines.append("Active limitations:")
+                for lim in self_model.limitations:
+                    lines.append(f"- {lim}")
+            return {"category": "limitations", "answer": "\n".join(lines), "evidence": self_model.limitations}
+
+        if any(k in q for k in ("memory", "memories", "cross-session", "across sessions")):
+            mem = state.get("memory", {})
+            mem_status = mem.get("status", "unknown")
+            lines = [
+                f"Persistent Cross-Session Memory status: **{mem_status}**.",
+                "Sunday stores cross-session conversations, extracted memories, embeddings, and user profile preferences in its SQL database scoped strictly to your account and owner ID.",
+                "Sensitive and private memories are scrubbed and automatically withheld from external/cloud models, while remaining available to local models.",
+            ]
+            return {"category": "memory", "answer": "\n".join(lines), "evidence": mem}
+
+        if "model" in q:
+            lines = [
+                f"Active model: **{state.get('active_model', 'none')}**",
+                f"Local models: {', '.join(state.get('local_models', [])) or 'none'}",
+                f"Cloud models (available when online & unlocked): {', '.join(state.get('cloud_models', [])) or 'none'}",
+            ]
+            return {"category": "models", "answer": "\n".join(lines), "evidence": state}
+
+        # General "What can you do?" / "What tools do you have?"
+        lines = [
+            f"I am **{self_model.identity.get('name', 'Sunday')}** — {self_model.identity.get('purpose', '')}",
+            f"**Operational Capabilities ({len(op_caps)}):**",
+        ]
+        for c in op_caps:
+            tools_str = f" [tools: {', '.join(c.tools[:5])}{'...' if len(c.tools) > 5 else ''}]" if c.tools else ""
+            lines.append(f"- **{c.name}** (`{c.id}`): {c.description}{tools_str}")
+        if unavail_caps:
+            lines.append(f"\n**Currently Unavailable / Degraded ({len(unavail_caps)}):**")
+            for c in unavail_caps:
+                reason = "; ".join(c.limitations) if c.limitations else c.status
+                lines.append(f"- **{c.name}** (`{c.id}`): {c.status} ({reason})")
+        return {"category": "capabilities", "answer": "\n".join(lines), "evidence": [c.model_dump(mode="json") for c in self_model.capabilities]}

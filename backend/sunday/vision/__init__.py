@@ -1,0 +1,77 @@
+"""Phase 6 (Milestone 02I) Cloud-side Visual Perception & Grounding Package."""
+
+from .contracts import (
+    BoundingBox,
+    CaptureRegionInput,
+    CaptureRegionOutput,
+    ClickGroundedInput,
+    ClickGroundedOutput,
+    GroundElementInput,
+    GroundElementOutput,
+    MonitorGeometry,
+    OcrScreenshotInput,
+    OcrScreenshotOutput,
+    OcrTextItem,
+    RedactionRegion,
+    VerifyVisualStateInput,
+    VerifyVisualStateOutput,
+    VisualElementCandidate,
+    VisualObservation,
+)
+from .coordinates import (
+    build_bounding_box,
+    compute_box_iou,
+    convert_norm1000_to_bbox,
+    convert_smart_resize_to_bbox,
+    do_boxes_overlap,
+    linear_resize,
+    norm_to_virtual_screen_px,
+    physical_to_logical_px,
+    smart_resize,
+)
+from .grounding import fuse_ocr_and_vlm_candidates, match_ocr_candidates, parse_vlm_grounding_output
+from .registry import (
+    PHASE6_VISION_TOOL_IDS,
+    PHASE6_VISION_WORKER_TOOL_IDS,
+    build_vision_tool_contracts,
+    register_vision_tools,
+)
+from .service import VisualPerceptionService
+from .verification import VisualActionVerifier
+
+__all__ = [
+    "BoundingBox",
+    "CaptureRegionInput",
+    "CaptureRegionOutput",
+    "ClickGroundedInput",
+    "ClickGroundedOutput",
+    "GroundElementInput",
+    "GroundElementOutput",
+    "MonitorGeometry",
+    "OcrScreenshotInput",
+    "OcrScreenshotOutput",
+    "OcrTextItem",
+    "PHASE6_VISION_TOOL_IDS",
+    "PHASE6_VISION_WORKER_TOOL_IDS",
+    "RedactionRegion",
+    "VerifyVisualStateInput",
+    "VerifyVisualStateOutput",
+    "VisualActionVerifier",
+    "VisualElementCandidate",
+    "VisualObservation",
+    "VisualPerceptionService",
+    "build_bounding_box",
+    "build_vision_tool_contracts",
+    "compute_box_iou",
+    "convert_norm1000_to_bbox",
+    "convert_smart_resize_to_bbox",
+    "do_boxes_overlap",
+    "fuse_ocr_and_vlm_candidates",
+    "linear_resize",
+    "match_ocr_candidates",
+    "norm_to_virtual_screen_px",
+    "parse_vlm_grounding_output",
+    "physical_to_logical_px",
+    "register_vision_tools",
+    "smart_resize",
+]

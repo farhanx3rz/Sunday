@@ -1,0 +1,22 @@
+version: '3.8'
+
+services:
+  postgres:
+    image: ankane/pgvector:latest
+    container_name: sunday-postgres
+    environment:
+      POSTGRES_USER: sunday
+      POSTGRES_PASSWORD: sunday
+      POSTGRES_DB: sunday
+    ports:
+      - "5432:5432"
+    volumes:
+      - sunday_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sunday -d sunday"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  sunday_postgres_data:

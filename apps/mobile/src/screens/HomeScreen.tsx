@@ -1,0 +1,643 @@
+import React, { useState } from 'react'
+import {
+  Activity,
+  ArrowRight,
+  ArrowUpRight,
+  ChevronRight,
+  Cpu,
+  Database,
+  Layers,
+  Lock,
+  MessageSquare,
+  Monitor,
+  Plus,
+  ShieldCheck,
+} from 'lucide-react'
+import { ApiError, apiClient } from '../api/apiClient'
+import { useSession } from '../api/session'
+import { isPastLogTask, parseUtcDate, type MobileSubView, type MobileTab, type Mode } from '../api/types'
+import { CoreSphere, type CoreAvailability, type CoreVisualState } from '../components/CoreSphere'
+import { useSundayStore } from '../state/store'
+
+interface HomeScreenProps {
+  visible?: boolean
+  onNavigateTab: (tab: MobileTab) => void
+  onOpenSubView: (view: MobileSubView) => void
+  onNewTaskClick: () => void
+}
+
+function deriveCoreState(
+  connectionState: string,
+  tasks: Array<{ status: string }>,
+  pendingApprovalsCount: number,
+  offlineLock: string,
+  mode: Mode,
+  voice: { listening: boolean; speaking: boolean; thinking: boolean },
+  currentStage: string | null = null,
+): CoreVisualState {
+  if (
+    connectionState === 'offline' ||
+    connectionState === 'disconnected' ||
+    connectionState === 'reconnecting' ||
+    connectionState === 'unauthorized'
+  ) {
+    return 'offline'
+  }
+  if (offlineLock === 'locked' && mode === 'online') {
+    return 'offline'
+  }
+  if (voice.speaking) return 'speaking'
+  if (voice.listening) return 'listening'
+  if (pendingApprovalsCount > 0 || tasks.some((t) => t.status.toLowerCase() === 'waiting_approval')) {
+    return 'waiting_approval'
+  }
+  if (
+    tasks.some((t) => ['running', 'verifying'].includes(t.status.toLowerCase())) ||
+    currentStage === 'ACT' ||
+    currentStage === 'VERIFY'
+  ) {
+    return 'executing'
+  }
+  if (tasks.some((t) => ['queued', 'planning'].includes(t.status.toLowerCase())) || currentStage === 'PLAN') {
+    return 'planning'
+  }
+  if (voice.thinking || currentStage === 'THINK' || currentStage === 'STREAM') return 'thinking'
+  return 'idle'
+}
+
+function stateBadgeLabel(state: CoreVisualState): string {
+  switch (state) {
+    case 'executing':
+      return 'Executing'
+    case 'planning':
+    case 'thinking':
+      return 'Thinking'
+    case 'listening':
+      return 'Listening'
+    case 'speaking':
+      return 'Speaking'
+    case 'waiting_approval':
+      return 'Approval'
+    case 'error':
+      return 'Attention'
+    case 'offline':
+      return 'Offline'
+    default:
+      return 'Ready'
+  }
+}
+
+function progressForState(state: CoreVisualState): number {
+  switch (state) {
+    case 'offline':
+      return 0
+    case 'listening':
+      return 45
+    case 'waiting_approval':
+      return 35
+    case 'planning':
+    case 'thinking':
+      return 58
+    case 'executing':
+      return 72
+    case 'speaking':
+      return 88
+    default:
+      return 100
+  }
+}
+
+export const HomeScreen: React.FC<HomeScreenProps> = ({
+  visible = true,
+  onNavigateTab,
+  onOpenSubView,
+  onNewTaskClick,
+}) => {
+  const { connectionState } = useSession()
+  const {
+    systemStatus,
+    tasks,
+    devices,
+    pendingApprovals,
+    currentOperation,
+    currentStage,
+    recentOperations,
+    listening,
+    speaking,
+    thinking,
+    coreEvent,
+    patchSystemStatus,
+    queueOfflineMode,
+    emitCoreSignal,
+  } = useSundayStore()
+
+  const [optimisticMode, setOptimisticMode] = useState<Mode | null>(null)
+  const [modeError, setModeError] = useState<string | null>(null)
+  const [modeNotice, setModeNotice] = useState<string | null>(null)
+
+  const currentSessionTasks = tasks.filter((t) => !isPastLogTask(t))
+  const mode: Mode = optimisticMode ?? systemStatus?.mode ?? 'local'
+  const offlineLock = systemStatus?.offline_lock ?? 'unlocked'
+  const activeProvider = systemStatus?.active_provider
+  const localProviders = new Set(['ollama', 'sensenova', 'llamacpp'])
+  const localProviderLabel =
+    activeProvider && localProviders.has(activeProvider.toLowerCase())
+      ? activeProvider
+      : 'PC Local (Ollama)'
+  const onlineProviderLabel =
+    activeProvider && !localProviders.has(activeProvider.toLowerCase())
+      ? activeProvider
+      : 'Frontier API'
+  const runningCount =
+    systemStatus?.tasks?.running ?? currentSessionTasks.filter((t) => t.status === 'running').length
+
+  const onlineDevices = devices.filter((d) => !d.revoked && d.online)
+  const activeDeviceCount = devices.filter((d) => !d.revoked).length
+  const pcOnline = onlineDevices.length > 0
+  const pcStatusLabel =
+    activeDeviceCount === 0 ? 'Unpaired' : pcOnline ? 'Online' : 'Offline'
+
+  const onlineReady = Boolean(systemStatus?.online_ready)
+  const coreAvailability: CoreAvailability =
+    mode === 'local' && !pcOnline
+      ? 'dead'
+      : mode === 'online' && !onlineReady
+        ? 'dead'
+        : mode === 'auto' && !pcOnline && !onlineReady
+          ? 'dead'
+          : mode === 'auto' && (!pcOnline || !onlineReady)
+            ? 'partial'
+            : 'full'
+
+  const coreState = deriveCoreState(
+    connectionState,
+    currentSessionTasks,
+    pendingApprovals.length,
+    offlineLock,
+    mode,
+    { listening, speaking, thinking },
+    currentStage,
+  )
+
+  const handleModeChange = async (nextMode: Mode) => {
+    if (nextMode === mode) return
+    const previousMode = systemStatus?.mode ?? 'local'
+    const previousProvider = systemStatus?.active_provider
+    const previousModel = systemStatus?.active_model
+    const targetRoute = systemStatus?.mode_routing?.[nextMode]
+    const defaultOfflineProvider = nextMode === 'local' ? 'ollama' : nextMode === 'online' ? 'grok' : 'auto'
+    setOptimisticMode(nextMode)
+    patchSystemStatus({
+      mode: nextMode,
+      active_provider: targetRoute?.provider ?? defaultOfflineProvider,
+      ...(targetRoute?.model ? { active_model: targetRoute.model } : {}),
+    })
+    emitCoreSignal({ type: 'subsystem.pulse', sector: 'mode' })
+    setModeError(null)
+    setModeNotice(null)
+
+    try {
+      const res = await apiClient.putJson<{
+        mode?: Mode
+        active_provider?: string
+        active_model?: string
+        mode_routing?: NonNullable<typeof systemStatus>['mode_routing']
+      }>('/system/modes', { mode: nextMode })
+      queueOfflineMode(null)
+      patchSystemStatus({
+        mode: res.mode ?? nextMode,
+        active_provider: res.active_provider ?? targetRoute?.provider ?? previousProvider,
+        active_model: res.active_model ?? targetRoute?.model ?? previousModel,
+        mode_routing: res.mode_routing ?? systemStatus?.mode_routing,
+      })
+    } catch (err) {
+      if (!(err instanceof ApiError)) {
+        queueOfflineMode(nextMode)
+        setModeNotice(`Switched to ${nextMode.toUpperCase()} — will sync when Sunday Core reconnects.`)
+      } else {
+        patchSystemStatus({
+          mode: previousMode,
+          active_provider: previousProvider,
+          active_model: previousModel,
+        })
+        setModeError(err.message || 'Unable to switch operating mode.')
+      }
+    } finally {
+      setOptimisticMode(null)
+    }
+  }
+
+  const modeHeadline =
+    coreState === 'offline'
+      ? offlineLock === 'locked' && mode === 'online'
+        ? 'Offline Lock active — cloud intelligence paused.'
+        : 'Waiting for Sunday Core connection.'
+      : currentOperation
+        ? currentOperation
+        : coreState === 'executing'
+          ? `Executing ${runningCount || 1} active operation${runningCount > 1 ? 's' : ''}.`
+          : coreState === 'speaking'
+            ? 'Speaking response.'
+            : coreState === 'listening'
+              ? 'Listening to voice input.'
+              : coreState === 'waiting_approval'
+                ? 'Approval required to proceed.'
+                : mode === 'local' && !pcOnline
+                  ? 'PC offline — local models unavailable.'
+                  : mode === 'auto' && !pcOnline
+                    ? 'PC offline — auto running online-only.'
+                    : 'Waiting for your next command'
+
+  const activeProviderDisplay =
+    mode === 'local'
+      ? localProviderLabel
+      : mode === 'online'
+        ? systemStatus?.online_ready
+          ? onlineProviderLabel
+          : 'No API Key'
+        : activeProvider || 'Auto Routing'
+
+  const autonomyLabel = systemStatus?.autonomy_mode === 'full_autonomy' ? 'Full Autonomy' : 'Restricted'
+  const hudProgress = progressForState(coreState)
+  const latestTask = currentSessionTasks[0]
+  const activeDevice = onlineDevices[0] ?? devices.find((d) => !d.revoked)
+
+  const breadcrumbs =
+    recentOperations.length > 0
+      ? recentOperations.slice(0, 3).map((op) => op.label).reverse()
+      : [`${mode}.route`, activeProviderDisplay, stateBadgeLabel(coreState).toLowerCase()]
+
+  return (
+    <div className="flex flex-col gap-4 pb-2 select-none">
+      {/* Intelligence State & Network Tier */}
+      <section className="flex flex-col gap-2">
+        <div
+          role="group"
+          aria-label="Operating mode"
+          className="obsidian-card flex items-center justify-between gap-2 p-1.5 rounded-2xl"
+        >
+          <div className="flex items-center gap-1">
+            {(
+              [
+                { id: 'local', label: 'Local' },
+                { id: 'online', label: 'Online' },
+                { id: 'auto', label: 'Auto' },
+              ] as const
+            ).map((item) => {
+              const active = mode === item.id
+              const activeCls = 'bg-secondary text-foreground border-[rgba(237,237,237,0.18)]'
+              const dotCls = item.id === 'online' ? 'bg-sky-400' : 'bg-[#4cc38a]'
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => void handleModeChange(item.id)}
+                  aria-pressed={active}
+                  className={`px-3 min-h-[44px] py-2 rounded-lg border font-mono text-[11.5px] font-medium sunday-press flex items-center gap-1.5 ${
+                    active
+                      ? activeCls
+                      : 'bg-transparent text-muted-foreground border-transparent hover:text-foreground'
+                  }`}
+                >
+                  {active && <span className={`size-1.5 rounded-full ${dotCls}`} />}
+                  <span>{item.label}</span>
+                </button>
+              )
+            })}
+          </div>
+
+          <div className="flex items-center gap-2 pr-2 shrink-0">
+            <div className="flex items-center gap-1.5">
+              <span
+                className={`size-1.5 rounded-full ${coreState === 'offline'
+                  ? 'bg-muted-foreground'
+                  : coreState === 'error'
+                    ? 'bg-[#e5484d]'
+                    : 'bg-[#4cc38a]'
+                  }`}
+              />
+              <span
+                className={`font-mono text-[11px] font-medium ${coreState === 'offline' ? 'text-muted-foreground' : 'text-[#4cc38a]'
+                  }`}
+              >
+                {stateBadgeLabel(coreState)}
+              </span>
+            </div>
+            <span className="font-mono text-[11px] text-muted-foreground capitalize">
+              {offlineLock === 'locked' ? (
+                <span className="inline-flex items-center gap-1 text-[#f5a623]">
+                  <Lock size={11} strokeWidth={1.5} /> Lock
+                </span>
+              ) : (
+                mode
+              )}
+            </span>
+          </div>
+        </div>
+
+        {/* Telemetry Capsule */}
+        <div className="obsidian-card flex items-center justify-between px-3.5 py-2.5 rounded-2xl font-mono text-[11px] text-muted-foreground">
+          <div className="flex items-center gap-1.5 truncate min-w-0">
+            <Cpu size={14} strokeWidth={1.5} className="text-[#f5a623] shrink-0" />
+            <span className="truncate text-foreground">
+              {activeProviderDisplay}
+              {systemStatus?.active_model ? ` (${systemStatus.active_model})` : ''}
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0 ml-2">
+            <span>{pcOnline ? `${onlineDevices[0]?.name || 'PC'} Online` : pcStatusLabel}</span>
+            <span className="size-1 rounded-full bg-border" />
+            <span className="text-[#4cc38a] font-medium">{autonomyLabel}</span>
+          </div>
+        </div>
+      </section>
+
+      {modeError && <div className="text-[12px] text-[#f28b8f] px-1">{modeError}</div>}
+      {modeNotice && <div className="text-[12px] text-sky-400 px-1">{modeNotice}</div>}
+
+      {/* Holographic Core Visualizer Stage (3D Core preserved untouched) */}
+      <section className="obsidian-card relative w-full rounded-2xl overflow-hidden flex flex-col items-center justify-between p-3">
+        {/* Live Execution HUD */}
+        <div className="relative z-10 w-full flex flex-col gap-1.5 p-3 rounded-xl bg-black/40 border border-white/[0.08]">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span
+                className={`size-2 rounded-full shrink-0 ${coreState === 'offline' ? 'bg-muted-foreground' : 'bg-[#f5a623]'
+                  }`}
+              />
+              <span
+                key={modeHeadline}
+                className="sunday-fade-swap font-mono text-[11.5px] text-foreground font-medium truncate"
+              >
+                {currentOperation || modeHeadline}
+              </span>
+            </div>
+            <span className="font-mono text-[11px] text-[#f5a623] font-medium shrink-0">
+              {currentStage || stateBadgeLabel(coreState)}
+            </span>
+          </div>
+
+          <div className="w-full h-1 bg-secondary rounded-full overflow-hidden">
+            <div
+              className="h-full bg-[#f5a623] rounded-full transition-[width] duration-300 ease-sunday"
+              style={{ width: `${hudProgress}%` }}
+            />
+          </div>
+
+          <div className="flex items-center gap-1 font-mono text-[10.5px] text-muted-foreground truncate">
+            {breadcrumbs.map((crumb, idx) => (
+              <React.Fragment key={`${crumb}-${idx}`}>
+                {idx > 0 && <ChevronRight size={11} strokeWidth={1.5} className="shrink-0 text-muted-foreground" />}
+                <span className={idx === breadcrumbs.length - 1 ? 'text-[#f5a623] truncate' : 'truncate'}>
+                  {crumb}
+                </span>
+              </React.Fragment>
+            ))}
+          </div>
+        </div>
+
+        {/* Protected 3D Visualizer Component — DO NOT MODIFY CoreSphere or holocore/ */}
+        <div className="relative w-full -my-2">
+          <CoreSphere
+            mode={mode}
+            state={coreState}
+            offlineLock={offlineLock}
+            availability={coreAvailability}
+            visible={visible}
+            eventSignal={coreEvent}
+          />
+        </div>
+
+        {/* Bottom State Pill */}
+        <div className="relative z-10 flex items-center gap-2 px-3 py-1 rounded-lg bg-card border border-border max-w-full">
+          <span
+            className={`size-2 rounded-full shrink-0 ${coreState === 'offline' ? 'bg-muted-foreground' : 'bg-[#f5a623]'
+              }`}
+          />
+          <span className="font-mono text-[11px] text-foreground truncate">
+            {stateBadgeLabel(coreState)} — {modeHeadline}
+          </span>
+        </div>
+      </section>
+
+      {/* Quick Action Command Strip */}
+      <section className="grid grid-cols-4 gap-2">
+        <button
+          type="button"
+          onClick={onNewTaskClick}
+          className="obsidian-card sunday-press flex flex-col items-center justify-center gap-1.5 p-2.5 rounded-2xl text-foreground hover:bg-white/[0.06] transition-[background-color,transform] duration-150 ease-sunday"
+        >
+          <div className="size-9 rounded-xl bg-primary text-primary-foreground flex items-center justify-center">
+            <Plus size={18} strokeWidth={1.75} />
+          </div>
+          <span className="font-mono text-[11px] text-foreground font-medium">
+            New task
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigateTab('sunday')}
+          className="obsidian-card sunday-press flex flex-col items-center justify-center gap-1.5 p-2.5 rounded-2xl text-foreground hover:bg-white/[0.06] transition-[background-color,transform] duration-150 ease-sunday"
+        >
+          <div className="size-9 rounded-xl bg-white/[0.06] border border-white/[0.08] text-foreground flex items-center justify-center">
+            <MessageSquare size={17} strokeWidth={1.5} />
+          </div>
+          <span className="font-mono text-[11px] text-foreground">Chat</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onOpenSubView('approvals')}
+          className="obsidian-card sunday-press flex flex-col items-center justify-center gap-1.5 p-2.5 rounded-2xl text-foreground hover:bg-white/[0.06] transition-[background-color,transform] duration-150 ease-sunday relative"
+        >
+          <div className="size-9 rounded-xl bg-white/[0.06] border border-white/[0.08] text-foreground flex items-center justify-center relative">
+            <ShieldCheck
+              size={17}
+              strokeWidth={1.5}
+              className={pendingApprovals.length > 0 ? 'text-[#f5a623]' : 'text-foreground'}
+            />
+            {pendingApprovals.length > 0 && (
+              <span className="absolute -top-1 -right-1 size-4 rounded-md bg-[#f5a623] text-[#141415] font-mono text-[10px] tabular-nums flex items-center justify-center font-semibold">
+                {pendingApprovals.length}
+              </span>
+            )}
+          </div>
+          <span className="font-mono text-[11px] text-foreground">Approvals</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onOpenSubView('memory')}
+          className="obsidian-card sunday-press flex flex-col items-center justify-center gap-1.5 p-2.5 rounded-2xl text-foreground hover:bg-white/[0.06] transition-[background-color,transform] duration-150 ease-sunday"
+        >
+          <div className="size-9 rounded-xl bg-white/[0.06] border border-white/[0.08] text-foreground flex items-center justify-center">
+            <Database size={17} strokeWidth={1.5} />
+          </div>
+          <span className="font-mono text-[11px] text-foreground">Memory</span>
+        </button>
+      </section>
+
+      {/* Metric Tile Pair */}
+      <section className="grid grid-cols-2 gap-2.5">
+        <button
+          type="button"
+          onClick={() => onNavigateTab('tasks')}
+          className="obsidian-card sunday-press flex flex-col justify-between p-3.5 rounded-2xl hover:bg-white/[0.06] transition-colors text-left"
+        >
+          <div className="flex items-start justify-between w-full">
+            <div className="size-8 rounded-xl bg-[#f5a623]/12 border border-[#f5a623]/25 flex items-center justify-center text-[#f5a623]">
+              <Layers size={16} strokeWidth={1.5} />
+            </div>
+            <ArrowUpRight size={15} strokeWidth={1.5} className="text-muted-foreground" />
+          </div>
+          <div className="flex flex-col gap-0.5 mt-3 min-w-0 w-full">
+            <div className="flex items-baseline gap-1.5">
+              <span className="font-display text-[20px] text-foreground font-medium tabular-nums">
+                {runningCount}
+              </span>
+              <span className="font-mono text-[11px] text-[#f5a623]">
+                running
+              </span>
+            </div>
+            <p className="text-[12px] text-muted-foreground truncate">
+              {latestTask?.user_request || 'All queues idle'}
+            </p>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigateTab('devices')}
+          className="obsidian-card sunday-press flex flex-col justify-between p-3.5 rounded-2xl hover:bg-white/[0.06] transition-colors text-left"
+        >
+          <div className="flex items-start justify-between w-full gap-1">
+            <div className="size-8 rounded-xl bg-sky-500/12 border border-sky-400/25 flex items-center justify-center text-sky-400">
+              <Monitor size={16} strokeWidth={1.5} />
+            </div>
+            <div className="flex items-center gap-1 bg-black/45 px-2 py-0.5 rounded-full border border-white/[0.08]">
+              <span
+                className={`size-1.5 rounded-full ${pcOnline ? 'bg-[#4cc38a]' : 'bg-[#f5a623]'
+                  }`}
+              />
+              <span
+                className={`font-mono text-[10.5px] font-medium ${pcOnline ? 'text-[#4cc38a]' : 'text-[#f5a623]'
+                  }`}
+              >
+                {pcStatusLabel}
+              </span>
+            </div>
+          </div>
+          <div className="flex flex-col gap-0.5 mt-3 min-w-0 w-full">
+            <span className="font-display text-[17px] text-foreground font-medium truncate">
+              {activeDevice?.name || 'Workstation'}
+            </span>
+            <p className="text-[12px] text-muted-foreground truncate">
+              {activeDevice?.os_version || (pcOnline ? 'PC Bridge Active' : 'No paired PC online')}
+            </p>
+          </div>
+        </button>
+      </section>
+
+      {/* Synthesized Runtime Context Card */}
+      <section className="obsidian-card rounded-2xl p-3.5 flex flex-col gap-1.5">
+        <div className="flex items-center justify-between text-muted-foreground font-mono text-[11px]">
+          <span>Synthesized runtime context</span>
+          <span className="text-[#f5a623]">Mode: {mode}</span>
+        </div>
+        <p className="text-[13px] text-secondary-foreground leading-snug line-clamp-2">
+          {latestTask?.result
+            ? latestTask.result
+            : `${autonomyLabel} policy active with Offline Lock ${offlineLock}. Routing via ${activeProviderDisplay}.`}
+        </p>
+      </section>
+
+      {/* Recent Activity Realtime Timeline */}
+      <section className="flex flex-col gap-2">
+        <div className="flex items-center justify-between px-0.5">
+          <div className="flex items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 font-display text-[16px] text-[#e3e2e5] font-semibold tracking-tight">
+              <Activity size={14} className="text-[#ffb77f]" />
+              Activity
+            </span>
+            <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-[#1f2022] text-[#c1c7d2]">
+              Live
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigateTab('tasks')}
+            className="flex items-center gap-0.5 text-[#ffb77f] hover:text-[#ffdcc4] transition-colors font-mono text-[11px] font-medium"
+          >
+            <span>View all</span>
+            <ArrowRight size={13} />
+          </button>
+        </div>
+
+        {currentSessionTasks.length === 0 ? (
+          <div className="obsidian-card rounded-2xl px-3.5 py-3 flex items-center justify-between text-[12px] text-[#94a3b8]">
+            <span>No recent activity</span>
+            <span className="font-mono text-[10px] text-[#64748b]">Tasks appear here</span>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-1.5">
+            {currentSessionTasks.slice(0, 4).map((t, index) => {
+              const st = t.status.toLowerCase()
+              const dotClass =
+                st === 'completed'
+                  ? 'bg-[#4edea3]'
+                  : st === 'failed' || st === 'cancelled'
+                    ? 'bg-[#ffb4ab]'
+                    : st === 'waiting_approval'
+                      ? 'bg-[#ff8a00]'
+                      : 'bg-[#87ceff]'
+              const badgeTextClass =
+                st === 'completed'
+                  ? 'text-[#4edea3]'
+                  : st === 'failed' || st === 'cancelled'
+                    ? 'text-[#ffb4ab]'
+                    : st === 'waiting_approval'
+                      ? 'text-[#ffb77f]'
+                      : 'text-[#87ceff]'
+              const timeStr = parseUtcDate(t.updated_at).toLocaleTimeString([], {
+                hour: '2-digit',
+                minute: '2-digit',
+              })
+
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => onNavigateTab('tasks')}
+                  className="obsidian-card sunday-press flex items-start gap-2.5 p-3 rounded-2xl hover:bg-white/[0.06] transition-colors text-left"
+                >
+                  <div className="flex flex-col items-center shrink-0 mt-1">
+                    <span className={`w-2 h-2 rounded-full ${dotClass}`} />
+                    {index < Math.min(currentSessionTasks.length, 4) - 1 && (
+                      <span className="w-px h-5 bg-[#343537] mt-1" />
+                    )}
+                  </div>
+                  <div className="flex-1 min-w-0 flex flex-col gap-0.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-[10px] text-[#94a3b8] truncate">
+                        {timeStr} · {t.task_type}
+                      </span>
+                      <span
+                        className={`font-mono text-[10px] px-1.5 py-0.5 rounded bg-[#151921] shrink-0 uppercase ${badgeTextClass}`}
+                      >
+                        {t.status}
+                      </span>
+                    </div>
+                    <p className="text-[12.5px] text-[#e3e2e5] font-medium truncate">
+                      {t.user_request}
+                    </p>
+                  </div>
+                </button>
+              )
+            })}
+          </div>
+        )}
+      </section>
+    </div>
+  )
+}

@@ -1,0 +1,19 @@
+# Caddy HTTPS Reverse Proxy for Sunday Mobile & Remote Clients
+#
+# Local LAN / Self-Signed TLS:
+# Replace `{$SUNDAY_DOMAIN:localhost}` with your domain (e.g. sunday.example.com)
+# for automatic Let's Encrypt certificates, or use `tls internal` on a private LAN.
+
+{$SUNDAY_DOMAIN:localhost} {
+	# Uncomment `tls internal` when terminating LAN TLS without public DNS:
+	# tls internal
+
+	encode zstd gzip
+
+	reverse_proxy {$SUNDAY_UPSTREAM:127.0.0.1:8000} {
+		header_up X-Real-IP {remote_host}
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+		flush_interval -1
+	}
+}

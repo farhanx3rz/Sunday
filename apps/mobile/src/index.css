@@ -1,0 +1,240 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+  /* Obsidian Glass Studio ramp + shadcn semantic tokens */
+  --sunday-bg: #09090b;
+  --sunday-deep: #050507;
+  --sunday-surface: rgba(17, 18, 23, 0.84);
+  --sunday-elevated: rgba(27, 29, 36, 0.9);
+  --sunday-border: rgba(255, 255, 255, 0.09);
+  --sunday-orange: #f5a623;
+  --sunday-amber: #f5a623;
+  --sunday-blue: #38bdf8;
+  --sunday-emerald: #4cc38a;
+  --sunday-text: #f4f4f6;
+  --sunday-secondary: #a1a1aa;
+  --sunday-muted: #7e808a;
+
+  --background: 240 10% 4%;
+  --foreground: 0 0% 96%;
+  --card: 228 15% 8%;
+  --card-foreground: 0 0% 96%;
+  --popover: 228 15% 9%;
+  --popover-foreground: 0 0% 96%;
+  --primary: 0 0% 96%;
+  --primary-foreground: 240 10% 4%;
+  --secondary: 228 12% 13%;
+  --secondary-foreground: 0 0% 96%;
+  --muted: 228 12% 13%;
+  --muted-foreground: 230 8% 58%;
+  --accent: 38 91% 55%;
+  --accent-foreground: 240 10% 4%;
+  --destructive: 358 75% 59%;
+  --destructive-foreground: 0 0% 98%;
+  --border: 0 0% 100% / 0.09;
+  --input: 228 12% 13%;
+  --ring: 0 0% 96% / 0.35;
+  --radius: 0.75rem;
+  --ease-enter: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-exit: cubic-bezier(0.7, 0, 0.84, 0);
+  --ease-move: cubic-bezier(0.65, 0, 0.35, 1);
+  --dur-press: 120ms;
+  --dur-transition: 220ms;
+  --dur-panel: 340ms;
+  --dur-close: 120ms;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  max-width: 100vw;
+  overflow-x: hidden;
+  background:
+    radial-gradient(120% 45% at 50% -10%, rgba(245, 166, 35, 0.08), transparent 65%),
+    radial-gradient(90% 40% at 85% 0%, rgba(56, 189, 248, 0.06), transparent 60%),
+    var(--sunday-bg);
+  color: var(--sunday-text);
+  font-family: Inter, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  font-feature-settings: 'cv11', 'tnum';
+  overscroll-behavior-y: contain;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.obsidian-card {
+  background: rgba(15, 16, 21, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  backdrop-filter: blur(18px) saturate(135%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.07),
+    0 16px 38px -18px rgba(0, 0, 0, 0.75);
+}
+
+.obsidian-dock {
+  background: rgba(12, 13, 18, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  backdrop-filter: blur(22px) saturate(140%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.09),
+    0 20px 44px -12px rgba(0, 0, 0, 0.85);
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.pb-safe {
+  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 0.5rem);
+}
+
+@keyframes sundayScreenIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.sunday-screen-swap {
+  animation: sundayScreenIn 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes sundayModalIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.sunday-modal-enter {
+  animation: sundayModalIn 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes sundayPopoverIn {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.sunday-popover-enter {
+  animation: sundayPopoverIn 160ms var(--ease-enter) both;
+}
+
+.sunday-press {
+  transition: transform var(--dur-press) var(--ease-enter), background-color var(--dur-press) var(--ease-enter);
+}
+.sunday-press:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.sunday-btn-primary {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(180deg, #ffffff 0%, #e4e4ea 100%);
+  color: #09090b;
+  font-weight: 600;
+  letter-spacing: -0.012em;
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    0 6px 20px -8px rgba(255, 255, 255, 0.35);
+  transition: transform var(--dur-press) var(--ease-enter), opacity 140ms var(--ease-enter);
+}
+.sunday-btn-primary:active:not(:disabled) {
+  transform: scale(0.97);
+}
+.sunday-btn-secondary {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(180deg, rgba(36, 39, 49, 0.92) 0%, rgba(19, 21, 27, 0.95) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  color: var(--sunday-text);
+  font-weight: 500;
+  letter-spacing: -0.012em;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 4px 14px -6px rgba(0, 0, 0, 0.65);
+  transition: transform var(--dur-press) var(--ease-enter), border-color 140ms var(--ease-enter);
+}
+.sunday-btn-secondary:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.kokonut-slide-text {
+  position: relative;
+  display: inline-block;
+  overflow: hidden;
+  line-height: 1.25;
+  height: 1.25em;
+  vertical-align: middle;
+}
+.kokonut-slide-text > span {
+  display: block;
+  transition: transform 220ms var(--ease-enter);
+}
+.kokonut-slide-text::after {
+  content: attr(data-label);
+  position: absolute;
+  left: 0;
+  top: 100%;
+  width: 100%;
+  transition: transform 220ms var(--ease-enter);
+  pointer-events: none;
+}
+button:hover:not(:disabled) .kokonut-slide-text > span {
+  transform: translateY(-105%);
+}
+button:hover:not(:disabled) .kokonut-slide-text::after {
+  transform: translateY(-100%);
+}
+
+@keyframes voicePulse {
+  0%,
+  100% {
+    transform: scaleY(0.35);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sunday-screen-swap,
+  .sunday-modal-enter,
+  .sunday-popover-enter {
+    animation: none !important;
+    transition: none !important;
+  }
+  .kokonut-slide-text::after {
+    display: none !important;
+  }
+  .kokonut-slide-text > span {
+    transform: none !important;
+    transition: none !important;
+  }
+}

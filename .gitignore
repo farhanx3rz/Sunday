@@ -1,0 +1,50 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyc
+*.egg-info/
+.env
+.venv/
+venv/
+.pytest_cache/
+.tox/
+.coverage
+htmlcov/
+
+# Node / Vite
+node_modules/
+dist/
+build/
+*.local
+.vite/
+
+# Tauri
+apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/gen/
+apps/mobile/android/app/build/
+apps/mobile/android/.gradle/
+*.pdb
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs & release binaries (distribute binaries via GitHub Releases + SHA256SUMS.txt)
+*.log
+*.exe
+*.apk
+release-assets/
+
+# Runtime databases, encrypted state, secrets, and built worker binaries
+*.db
+*.enc
+sunday_provider_credentials.enc
+sunday_security_state.json
+sunday_tokens.db
+apps/pc-worker/dist/

@@ -1,0 +1,274 @@
+"""Bounded worker dispatcher supporting diagnostics, Phase 3 filesystem/document tools, and worker command execution."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import threading
+from typing import Any, Sequence
+from uuid import uuid4
+
+from sunday.browser.registry import PHASE4_BROWSER_TOOL_IDS
+from sunday.desktop.registry import PHASE5_DESKTOP_TOOL_IDS
+from sunday.files.path_safety import PathSafetyGuard
+from sunday.tools.contracts import ToolError
+from sunday.vision.registry import PHASE6_VISION_WORKER_TOOL_IDS
+from sunday_worker.files.adapter import LocalFilesystemWorkerAdapter
+
+FIXTURE_TOOL = "worker.diagnostics"
+RUN_COMMAND_TOOL = "system.run_command"
+
+_ADAPTER_LOCK = threading.Lock()
+_BROWSER_ADAPTER: Any = None
+_DESKTOP_ADAPTER: Any = None
+_VISION_ADAPTER: Any = None
+
+_BROWSER_TOOL_SET = set(PHASE4_BROWSER_TOOL_IDS)
+_DESKTOP_TOOL_SET = set(PHASE5_DESKTOP_TOOL_IDS)
+_VISION_TOOL_SET = set(PHASE6_VISION_WORKER_TOOL_IDS)
+
+_SENSITIVE_ENV_PREFIXES = (
+    "SUNDAY_DATABASE",
+    "SUNDAY_TOKEN_DB",
+    "SUNDAY_SECRET",
+    "SUNDAY_WORKER_CREDENTIAL",
+    "SUNDAY_API_TOKEN",
+    "SUNDAY_MASTER_KEY",
+    "GROK_API_KEY",
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "GEMINI_API_KEY",
+    "OMNIROUTE_API_KEY",
+    "XAI_API_KEY",
+)
+
+_SENSITIVE_ENV_EXACT = {
+    "DATABASE_URL",
+    "SQLALCHEMY_DATABASE_URI",
+    "SUNDAY_ENCRYPTION_KEY",
+}
+
+
+def _truncate_output(text: str, limit: int = 8000) -> str:
+    if len(text) <= limit:
+        return text
+    return text[:limit] + "\n... [truncated]"
+
+
+def _scrubbed_worker_env() -> dict[str, str]:
+    """Strip Cloud Core database/API secret environment variables before subprocess execution."""
+    clean: dict[str, str] = {}
+    for k, v in os.environ.items():
+        upper = k.upper()
+        if upper in _SENSITIVE_ENV_EXACT or any(upper.startswith(p) for p in _SENSITIVE_ENV_PREFIXES):
+            continue
+        clean[k] = v
+    return clean
+
+
+_GUI_LAUNCH_BINARIES = (
+    "notepad.exe",
+    "explorer.exe",
+    "chrome.exe",
+    "msedge.exe",
+    "calc.exe",
+    "brave.exe",
+)
+
+
+def _is_detached_gui_command(command: str) -> bool:
+    """Return True when `command` spawns a Windows GUI process that should not block on stdio pipes."""
+    low = " ".join((command or "").strip().lower().split())
+    if not low:
+        return False
+    if re.search(r"\bstart-process\b", low) and " -wait" not in low:
+        return True
+    if re.search(r"(?:^|\bcmd(?:\.exe)?\s+/c\s+)start\b", low) and "/wait" not in low:
+        return True
+    if not any(
+        tok in low
+        for tok in ("taskkill", "stop-process", "get-process", "where ", "test-path", "--version", "/?", "pytest")
+    ):
+        first_tok = low.split()[0].strip("\"'")
+        first_base = os.path.basename(first_tok.replace("\\", "/"))
+        if first_base in _GUI_LAUNCH_BINARIES or first_base in {"notepad", "explorer", "calc"}:
+            return True
+    return False
+
+
+def _execute_run_command(
+    arguments: dict[str, Any],
+    approved_roots: Sequence[str | Path] | None = None,
+    autonomy_mode: str = "restricted",
+) -> dict[str, Any]:
+    command = str(arguments.get("command") or "").strip()
+    if not command:
+        raise ToolError("validation_error", "system.run_command requires a non-empty 'command'")
+
+    roots: list[str] = [str(r) for r in (approved_roots or ()) if str(r).strip()]
+    if not roots:
+        env_roots = os.environ.get("SUNDAY_WORKER_APPROVED_ROOTS", "")
+        roots = [p.strip() for p in env_roots.split(os.pathsep) if p.strip()]
+    eff_autonomy = str(autonomy_mode or os.environ.get("SUNDAY_AUTONOMY_MODE", "")).lower()
+    if eff_autonomy == "full_autonomy" or os.environ.get("SUNDAY_AUTONOMY_MODE", "").lower() == "full_autonomy":
+        from sunday.intelligence.modes import get_all_system_roots
+
+        for r in get_all_system_roots(roots[0] if roots else None):
+            if r not in roots:
+                roots.append(r)
+
+    raw_cwd = arguments.get("cwd")
+    if raw_cwd is not None and str(raw_cwd).strip():
+        guard_roots = roots or [os.getcwd()]
+        guard = PathSafetyGuard(guard_roots)
+        resolved_cwd_path = guard.resolve_and_validate(str(raw_cwd).strip(), must_exist=True)
+        if not resolved_cwd_path.is_dir():
+            raise ToolError("validation_error", f"system.run_command cwd is not a directory: {resolved_cwd_path}")
+        resolved_cwd = str(resolved_cwd_path)
+    else:
+        resolved_cwd = roots[0] if roots else os.getcwd()
+
+    raw_timeout = arguments.get("timeout")
+    try:
+        timeout = min(float(raw_timeout), 1800.0) if raw_timeout is not None else 300.0
+    except (TypeError, ValueError) as exc:
+        raise ToolError("validation_error", f"Invalid command timeout: {raw_timeout!r}") from exc
+    if timeout <= 0:
+        timeout = 300.0
+
+    env = _scrubbed_worker_env()
+    if sys.platform == "win32" and _is_detached_gui_command(command):
+        try:
+            proc = subprocess.Popen(
+                command,
+                shell=True,
+                cwd=resolved_cwd,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+                creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
+            )
+            return {
+                "command": command,
+                "return_code": 0,
+                "stdout": f"Launched detached GUI command (pid={proc.pid})",
+                "stderr": "",
+            }
+        except OSError as exc:
+            raise ToolError("execution_failed", f"Failed to launch GUI command: {exc}", retryable=False) from exc
+
+    try:
+        proc = subprocess.run(
+            command,
+            shell=True,
+            cwd=resolved_cwd,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise ToolError("timeout", f"Command timed out after {timeout:.1f}s", retryable=False) from exc
+
+    return {
+        "command": command,
+        "return_code": int(proc.returncode),
+        "stdout": _truncate_output(proc.stdout or ""),
+        "stderr": _truncate_output(proc.stderr or ""),
+    }
+
+
+def _get_adapter_singleton(
+    attr_name: str,
+    factory_fn: Any,
+    approved_roots: Sequence[str | Path] | None,
+    staging_dir: str | Path | None,
+    autonomy_mode: str,
+) -> Any:
+    with _ADAPTER_LOCK:
+        inst = globals()[attr_name]
+        if inst is None:
+            inst = factory_fn(
+                approved_roots=approved_roots,
+                staging_dir=staging_dir,
+                autonomy_mode=autonomy_mode,
+            )
+            globals()[attr_name] = inst
+        else:
+            inst.update_scope(
+                approved_roots=approved_roots,
+                staging_dir=staging_dir,
+                autonomy_mode=autonomy_mode,
+            )
+        return inst
+
+
+def reset_worker_adapters() -> None:
+    """Close and reset stateful browser/desktop/vision worker adapters."""
+    global _BROWSER_ADAPTER, _DESKTOP_ADAPTER, _VISION_ADAPTER
+    with _ADAPTER_LOCK:
+        if _BROWSER_ADAPTER is not None:
+            try:
+                _BROWSER_ADAPTER.close()
+            except Exception:
+                pass
+            _BROWSER_ADAPTER = None
+        _DESKTOP_ADAPTER = None
+        _VISION_ADAPTER = None
+
+
+def execute(
+    tool_id: str,
+    worker_id: str,
+    protocol_version: str,
+    arguments: dict[str, Any] | None = None,
+    *,
+    approved_roots: Sequence[str | Path] | None = None,
+    staging_dir: str | Path | None = None,
+    autonomy_mode: str = "restricted",
+) -> dict[str, Any]:
+    if tool_id == FIXTURE_TOOL:
+        return {
+            "worker_id": worker_id,
+            "capability": FIXTURE_TOOL,
+            "protocol_version": protocol_version,
+            "executed_at": datetime.now(timezone.utc).isoformat(),
+            "correlation": str(uuid4()),
+        }
+    if tool_id == RUN_COMMAND_TOOL:
+        return _execute_run_command(
+            dict(arguments or {}),
+            approved_roots=approved_roots,
+            autonomy_mode=autonomy_mode,
+        )
+    if tool_id in LocalFilesystemWorkerAdapter.SUPPORTED_TOOLS:
+        adapter = LocalFilesystemWorkerAdapter(
+            approved_roots=approved_roots,
+            staging_dir=staging_dir,
+            autonomy_mode=autonomy_mode,
+        )
+        return adapter.execute(tool_id, dict(arguments or {}))
+    if tool_id in _BROWSER_TOOL_SET:
+        from sunday_worker.browser.adapter import LocalBrowserWorkerAdapter
+
+        return _get_adapter_singleton(
+            "_BROWSER_ADAPTER", LocalBrowserWorkerAdapter, approved_roots, staging_dir, autonomy_mode
+        ).execute(tool_id, dict(arguments or {}))
+    if tool_id in _DESKTOP_TOOL_SET:
+        from sunday_worker.windows.desktop import LocalWindowsDesktopAdapter
+
+        return _get_adapter_singleton(
+            "_DESKTOP_ADAPTER", LocalWindowsDesktopAdapter, approved_roots, staging_dir, autonomy_mode
+        ).execute(tool_id, dict(arguments or {}))
+    if tool_id in _VISION_TOOL_SET:
+        from sunday_worker.vision.adapter import LocalVisionWorkerAdapter
+
+        return _get_adapter_singleton(
+            "_VISION_ADAPTER", LocalVisionWorkerAdapter, approved_roots, staging_dir, autonomy_mode
+        ).execute(tool_id, dict(arguments or {}))
+    raise ValueError("unregistered tool")

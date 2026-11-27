@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend-tests:
+    name: Backend Security & Phase Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest pytest-asyncio httpx
+          pip install -r backend/requirements.txt
+      - name: Run prompt-injection & core unit suites
+        env:
+          PYTHONPATH: backend:apps/pc-worker
+        run: |
+          pytest tests/security/test_prompt_injection_guards.py tests/research tests/skills tests/automation tests/voice -q
+
+  desktop-tests:
+    name: Desktop UI Tests & Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Install & test Desktop UI
+        working-directory: apps/desktop
+        run: |
+          npm ci
+          npx vitest run src/test/holocore.test.ts src/test/memoryGraph.test.tsx src/test/auth.test.tsx src/test/voiceInput.test.tsx
+          npm run build
+
+  mobile-tests:
+    name: Mobile Companion Tests & Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: apps/mobile/package-lock.json
+      - name: Install & test Mobile UI
+        working-directory: apps/mobile
+        run: |
+          npm ci
+          npm test
+          npm run build

@@ -1,0 +1,68 @@
+# Reference Cloud Core production deployment.
+# Terminate HTTPS/TLS at a trusted reverse proxy in front of port 8000; never publish PostgreSQL directly.
+services:
+  api:
+    build:
+      context: ../..
+      dockerfile: deploy/cloud/Dockerfile
+    environment:
+      SUNDAY_PROFILE: cloud
+      SUNDAY_ENV: production
+      SUNDAY_TASK_STORE: sql
+      SUNDAY_ENFORCE_HTTPS: "1"
+      SUNDAY_SHARED_PERSONAL_ACCOUNT: ${SUNDAY_SHARED_PERSONAL_ACCOUNT:-1}
+      SUNDAY_ALLOW_CLOUD_FOR_SENSITIVE: ${SUNDAY_ALLOW_CLOUD_FOR_SENSITIVE:-1}
+      SUNDAY_OLLAMA_BASE_URL: ${SUNDAY_OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      SUNDAY_DATABASE_URL: ${SUNDAY_DATABASE_URL:?set postgresql+asyncpg connection string}
+      SUNDAY_SECRET_KEY: ${SUNDAY_SECRET_KEY:?set strong 32+ char secret}
+      SUNDAY_ALLOWED_ORIGINS: ${SUNDAY_ALLOWED_ORIGINS:-["https://app.sunday.local","http://tauri.localhost","https://tauri.localhost","tauri://localhost","http://localhost","https://localhost","capacitor://localhost"]}
+      SUNDAY_ENFORCE_PROVIDER_SECRETS_SERVER_SIDE: "1"
+      SUNDAY_OMNIROUTE_BASE_URL: ${SUNDAY_OMNIROUTE_BASE_URL:-http://host.docker.internal:20128/v1}
+      SUNDAY_OMNIROUTE_API_KEY: ${SUNDAY_OMNIROUTE_API_KEY:-}
+      SUNDAY_OMNIROUTE_MODEL: ${SUNDAY_OMNIROUTE_MODEL:-auto/gpt}
+      SUNDAY_GEMINI_BASE_URL: ${SUNDAY_GEMINI_BASE_URL:-https://generativelanguage.googleapis.com/v1beta/openai}
+      SUNDAY_GEMINI_API_KEY: ${SUNDAY_GEMINI_API_KEY:-}
+      SUNDAY_GEMINI_MODEL: ${SUNDAY_GEMINI_MODEL:-gemini-2.5-flash}
+      XAI_API_KEY: ${XAI_API_KEY:-}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      SUNDAY_OPENAI_API_KEY: ${SUNDAY_OPENAI_API_KEY:-}
+      ELEVENLABS_API_KEY: ${ELEVENLABS_API_KEY:-}
+      ELEVENLABS_VOICE_ID: ${ELEVENLABS_VOICE_ID:-}
+      SUNDAY_SENSENOVA_BASE_URL: ${SUNDAY_SENSENOVA_BASE_URL:-}
+      SUNDAY_SENSENOVA_ENABLED: ${SUNDAY_SENSENOVA_ENABLED:-0}
+      SUNDAY_ROUTING_STATE_FILE: /home/sunday/.sunday/routing_state.json
+      SUNDAY_SECURITY_STATE_FILE: /home/sunday/.sunday/security_state.json
+    volumes:
+      - ./state:/home/sunday/.sunday
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    expose:
+      - "8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+  postgres:
+    image: ankane/pgvector:latest
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-sunday}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set database password}
+      POSTGRES_DB: ${POSTGRES_DB:-sunday}
+    volumes:
+      - sunday_pgdata:/var/lib/postgresql/data
+    expose:
+      - "5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-sunday} -d ${POSTGRES_DB:-sunday}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+volumes:
+  sunday_pgdata: {}

@@ -1,0 +1,591 @@
+"""Local PC Worker adapter executing Phase 3 files.* tools inside approved roots."""
+
+from __future__ import annotations
+
+import difflib
+from datetime import datetime, timezone
+import hashlib
+import os
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional
+
+from sunday.files.contracts import (
+    CompareFilesInput,
+    CompareFilesOutput,
+    CopyFileInput,
+    CopyFileOutput,
+    CreateFileInput,
+    CreateFileOutput,
+    DeleteFileInput,
+    DeleteFileOutput,
+    FileEntryInfo,
+    FileSearchInput,
+    FileSearchOutput,
+    GenerateDocumentInput,
+    GenerateDocumentOutput,
+    HashFileInput,
+    HashFileOutput,
+    ListDirectoryInput,
+    ListDirectoryOutput,
+    MoveFileInput,
+    MoveFileOutput,
+    ParseDocumentInput,
+    ReadMetadataInput,
+    ReadMetadataOutput,
+    ReadTextInput,
+    ReadTextOutput,
+    RenameFileInput,
+    RenameFileOutput,
+    TrustLevel,
+    WriteFileInput,
+    WriteFileOutput,
+)
+from sunday.files.markitdown_adapter import DocumentConversionPolicy
+from sunday.files.parsers import (
+    detect_document_format,
+    generate_document_to_staging,
+    parse_document_file,
+    parse_document_url,
+)
+from sunday.files.path_safety import PathSafetyError, PathSafetyGuard, compute_file_sha256
+from sunday.files.registry import PHASE3_FILESYSTEM_TOOL_IDS
+from sunday.files.untrusted import scan_untrusted_document_text
+from sunday.tools.contracts import ToolError
+
+
+def _iso_ts(ts: float) -> str:
+    return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
+
+
+def _resolve_approved_roots(
+    approved_roots: Optional[Iterable[str | Path]],
+    autonomy_mode: str = "restricted",
+) -> List[str]:
+    roots: List[str] = []
+    if approved_roots is not None:
+        roots = [str(r) for r in approved_roots if str(r).strip()]
+    if not roots:
+        env_roots = os.environ.get("SUNDAY_WORKER_APPROVED_ROOTS", "")
+        if env_roots.strip():
+            roots = [p.strip() for p in env_roots.split(os.pathsep) if p.strip()]
+    if (
+        str(autonomy_mode or "").lower() == "full_autonomy"
+        or os.environ.get("SUNDAY_AUTONOMY_MODE", "").lower() == "full_autonomy"
+    ):
+        from sunday.intelligence.modes import get_all_system_roots
+
+        for r in get_all_system_roots(roots[0] if roots else None):
+            if r not in roots:
+                roots.append(r)
+    if roots:
+        return roots
+    raise PathSafetyError("No approved_roots configured on PC worker", code="permission_denied")
+
+
+class LocalFilesystemWorkerAdapter:
+    """Executes allowlisted files.* tools locally on the paired PC worker within PathSafetyGuard bounds."""
+
+    SUPPORTED_TOOLS = set(PHASE3_FILESYSTEM_TOOL_IDS)
+
+    def __init__(
+        self,
+        approved_roots: Optional[Iterable[str | Path]] = None,
+        *,
+        staging_dir: Optional[str | Path] = None,
+        autonomy_mode: str = "restricted",
+    ) -> None:
+        resolved_roots = _resolve_approved_roots(approved_roots, autonomy_mode=autonomy_mode)
+        probe_guard = PathSafetyGuard(resolved_roots)
+        file_staging_dir: Optional[str | Path] = None
+        if staging_dir is not None:
+            cand_staging = Path(staging_dir).resolve(strict=False)
+            if probe_guard._matching_root(cand_staging) is not None:
+                file_staging_dir = cand_staging
+        self._guard = PathSafetyGuard(
+            resolved_roots,
+            staging_dir=file_staging_dir,
+        )
+        # Read-only inspection tools may also read quarantined browser downloads without exposing writable escapes.
+        read_roots = [*resolved_roots, str(self._guard.staging_dir / "browser_downloads")]
+        if staging_dir is not None:
+            ext_dl_staging = str(Path(staging_dir).resolve(strict=False) / "browser_downloads")
+            if ext_dl_staging not in read_roots:
+                read_roots.append(ext_dl_staging)
+        else:
+            default_dl_staging = Path(
+                os.environ.get("SUNDAY_BROWSER_STAGING_DIR", "").strip()
+                or str(Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "Sunday" / ".sunday_staging")
+            ) / "browser_downloads"
+            if str(default_dl_staging) not in read_roots:
+                read_roots.append(str(default_dl_staging))
+        self._read_guard = PathSafetyGuard(
+            read_roots,
+            staging_dir=file_staging_dir,
+        )
+
+    def execute(self, tool_id: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        handlers = {
+            "files.search": self._search,
+            "files.list_directory": self._list_directory,
+            "files.read_text": self._read_text,
+            "files.read_metadata": self._read_metadata,
+            "files.create": self._create,
+            "files.write": self._write,
+            "files.copy": self._copy,
+            "files.move": self._move,
+            "files.rename": self._rename,
+            "files.delete": self._delete,
+            "files.hash": self._hash,
+            "files.compare": self._compare,
+            "files.parse_document": self._parse_document,
+            "files.generate_document": self._generate_document,
+        }
+        fn = handlers.get(tool_id)
+        if fn is None:
+            raise ValueError("unregistered tool")
+        return fn(arguments)
+
+    def _entry_info(self, p: Path) -> FileEntryInfo:
+        st = p.stat()
+        return FileEntryInfo(
+            path=str(p),
+            name=p.name,
+            is_dir=p.is_dir(),
+            size_bytes=0 if p.is_dir() else st.st_size,
+            extension="" if p.is_dir() else p.suffix.lower(),
+            modified_at=_iso_ts(st.st_mtime),
+        )
+
+    def _search(self, raw_args: Dict[str, Any]) -> Dict[str, Any]:
+        req = FileSearchInput.model_validate(raw_args)
+        root = self._guard.revalidate_before_operation(req.root_path, must_exist=True)
+        if not root.is_dir():
+            raise ToolError("validation_error", f"Search root is not a directory: {root}")
+
+        iterator = root.rglob(req.pattern) if req.recursive else root.glob(req.pattern)
+        matches: List[FileEntryInfo] = []
+        truncated = False
+        q_lower = req.query.lower() if req.query else None
+
+        allow_desktop_ini = any(
+            tok in (req.pattern or "").lower() or tok in (q_lower or "")
+            for tok in ("desktop.ini", ".ini")
+        )
+        for item in iterator:
+            try:
+                if self._guard.staging_dir in item.parents or item == self._guard.staging_dir:
+                    continue
+                validated = self._guard.resolve_and_validate(item, must_exist=True)
+                if not allow_desktop_ini and validated.name.lower() == "desktop.ini":
+                    continue
+            except PathSafetyError:
+                continue
+
+            if q_lower:
+                name_hit = q_lower in validated.name.lower()
+                text_hit = False
+                if not name_hit and validated.is_file() and validated.stat().st_size <= 512 * 1024:
+                    try:
+                        text_hit = q_lower in validated.read_text(encoding="utf-8", errors="ignore").lower()
+                    except OSError:
+                        text_hit = False
+                if not (name_hit or text_hit):
+                    continue
+
+            matches.append(self._entry_info(validated))
+            if len(matches) >= req.max_results:
+                truncated = True
+                break
+
+        return FileSearchOutput(
+            root_path=str(root),
+            matches=matches,
+            total_matches=len(matches),
+            truncated=truncated,
+        ).model_dump(mode="json")
+
+    def _list_directory(self, raw_args: Dict[str, Any]) -> Dict[str, Any]:
+        req = ListDirectoryInput.model_validate(raw_args)
+        target = self._guard.revalidate_before_operation(req.path, must_exist=True)
+        if not target.is_dir():
+            raise ToolError("validation_error", f"Path is not a directory: {target}")
+
+        entries: List[FileEntryInfo] = []
+        truncated = False
+        for item in sorted(target.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower())):
+            if item.name == ".sunday_staging":
+                continue
+            if not req.include_hidden and item.name.startswith("."):
+                continue
+            try:
+                validated = self._guard.resolve_and_validate(item, must_exist=True)
+            except PathSafetyError:
+                continue
+            entries.append(self._entry_info(validated))
+            if len(entries) >= req.max_entries:
+                truncated = True
+                break
+
+        return ListDirectoryOutput(
+            path=str(target),
+            entries=entries,
+            total_entries=len(entries),
+            truncated=truncated,
+        ).model_dump(mode="json")
+
+    def _read_text(self, raw_args: Dict[str, Any]) -> Dict[str, Any]:
+        req = ReadTextInput.model_validate(raw_args)
+        target = self._read_guard.revalidate_before_operation(req.path, must_exist=True)
+        if not target.is_file():
+            raise ToolError("validation_error", f"Target is not a file: {target}")
+
+        size = target.stat().st_size
+        if size > req.max_bytes:
+            raise ToolError(
+                "validation_error",
+                f"File size {size} exceeds read max_bytes bound {req.max_bytes}",
+            )
+        raw_bytes = target.read_bytes()
+        sha = hashlib.sha256(raw_bytes).hexdigest()
+        full_text = raw_bytes.decode(req.encoding, errors="replace")
+        sliced = full_text[req.offset_chars : req.offset_chars + req.max_chars]
+        truncated = (req.offset_chars + len(sliced)) < len(full_text)
+        warnings = scan_untrusted_document_text(sliced)
+        return ReadTextOutput(
+            path=str(target),
+            content=sliced,
+            sha256=sha,
+            size_bytes=len(raw_bytes),
+            encoding=req.encoding,
+            truncated=truncated,
+            trust_level=TrustLevel.UNTRUSTED_DOCUMENT,
+            is_authority=False,
+            warnings=warnings,
+        ).model_dump(mode="json")
+
+    def _read_metadata(self, raw_args: Dict[str, Any]) -> Dict[str, Any]:
+        req = ReadMetadataInput.model_validate(raw_args)
+        target = self._read_guard.revalidate_before_operation(req.path, must_exist=None)
+        exists = target.exists()
+        is_file = target.is_file() if exists else False
+        is_dir = target.is_dir() if exists else False
+        st = target.stat() if exists else None
+        sha = compute_file_sha256(target) if (exists and is_file and req.compute_hash) else None
+        return ReadMetadataOutput(
+            path=str(target),
+            name=target.name,
+            exists=exists,
+            is_file=is_file,
+            is_dir=is_dir,
+            is_symlink=target.is_symlink(),
+            size_bytes=st.st_size if (st and is_file) else 0,
+            extension=target.suffix.lower() if is_file else "",
+            format=detect_document_format(target),
+            sha256=sha,
+            created_at=_iso_ts(st.st_ctime) if st else None,
+            modified_at=_iso_ts(st.st_mtime) if st else None,
+        ).model_dump(mode="json")
+
+    def _create(self, raw_args: Dict[str, Any]) -> Dict[str, Any]:
+        req = CreateFileInput.model_validate(raw_args)
+        target = self._guard.revalidate_before_operation(req.path, must_exist=False)
+        data = req.content.encode(req.encoding)
+        expected_sha = hashlib.sha256(data).hexdigest()
+        self._guard.stage_and_atomic_write(
+            target,
+            data,
+            overwrite=False,
+            create_parents=req.create_parents,
+            preserve_backup=False,
+            operation="create",
+        )
+        actual_sha = compute_file_sha256(target)
+        verified = target.is_file() and actual_sha == expected_sha
+        if not verified:
+            raise ToolError("verification_failed", f"Created file verification failed for {target}")
+        return CreateFileOutput(
+            path=str(target),
+            sha256=actual_sha,
+            size_bytes=target.stat().st_size,
+            verified=True,
+            changed_resources=[str(target)],
+        ).model_dump(mode="json")
+
+    def _write(self, raw_args: Dict[str, Any]) -> Dict[str, Any]:
+        req = WriteFileInput.model_validate(raw_args)
+        target = self._guard.revalidate_before_operation(
+            req.path,
+            must_exist=None,
+            expected_sha256=req.expected_sha256,
+        )
+        existed = target.exists()
+        data = req.content.encode(req.encoding)
+        expected_sha = hashlib.sha256(data).hexdigest()
+        rollback = self._guard.stage_and_atomic_write(
+            target,
+            data,
+            overwrite=req.overwrite,
+            create_parents=False,
+            preserve_backup=req.preserve_backup,
+            operation="write",
+        )
+        actual_sha = compute_file_sha256(target)
+        if not target.is_file() or actual_sha != expected_sha:
+            raise ToolError("verification_failed", f"Written file verification failed for {target}")
+        return WriteFileOutput(
+            path=str(target),
+            sha256=actual_sha,
+            size_bytes=target.stat().st_size,
+            verified=True,
+            overwrote_existing=existed,
+            rollback=rollback,
+            changed_resources=[str(target)],
+        ).model_dump(mode="json")
+
+    def _copy(self, raw_args: Dict[str, Any]) -> Dict[str, Any]:
+        req = CopyFileInput.model_validate(raw_args)
+        src = self._guard.revalidate_before_operation(
+            req.source_path,
+            must_exist=True,
+            expected_sha256=req.expected_source_sha256,
+        )
+        if not src.is_file():
+            raise ToolError("validation_error", f"Copy source is not a file: {src}")
+        dst = self._guard.revalidate_before_operation(req.destination_path, must_exist=None)
+        if src == dst:
+            raise ToolError("validation_error", "Source and destination paths must differ")
+        data = src.read_bytes()
+        src_sha = hashlib.sha256(data).hexdigest()
+        rollback = self._guard.stage_and_atomic_write(
+            dst,
+            data,
+            overwrite=req.overwrite,
+            create_parents=True,
+            preserve_backup=True,
+            operation="copy",
+        )
+        dst_sha = compute_file_sha256(dst)
+        if not dst.is_file() or dst_sha != src_sha:
+            raise ToolError("verification_failed", f"Copied file verification failed for {dst}")
+        return CopyFileOutput(
+            source_path=str(src),
+            destination_path=str(dst),
+            sha256=dst_sha,
+            size_bytes=dst.stat().st_size,
+            verified=True,
+            rollback=rollback,
+            changed_resources=[str(dst)],
+        ).model_dump(mode="json")
+
+    def _move(self, raw_args: Dict[str, Any]) -> Dict[str, Any]:
+        req = MoveFileInput.model_validate(raw_args)
+        src = self._guard.revalidate_before_operation(
+            req.source_path,
+            must_exist=True,
+            expected_sha256=req.expected_source_sha256,
+        )
+        if not src.is_file():
+            raise ToolError("validation_error", f"Move source is not a file: {src}")
+        dst = self._guard.revalidate_before_operation(req.destination_path, must_exist=None)
+        if src == dst:
+            raise ToolError("validation_error", "Source and destination paths must differ")
+        if dst.exists() and not req.overwrite:
+            raise PathSafetyError(f"Refusing to overwrite destination without overwrite=True: {dst}", code="already_exists")
+
+        src_sha = compute_file_sha256(src)
+        rollback = self._guard.create_rollback_backup(dst if dst.exists() else src, operation="move")
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        # Revalidate immediately before commit
+        self._guard.revalidate_before_operation(src, must_exist=True, expected_sha256=src_sha)
+        self._guard.resolve_and_validate(dst, must_exist=None)
+        os.replace(src, dst)
+
+        dst_sha = compute_file_sha256(dst)
+        if src.exists() or not dst.is_file() or dst_sha != src_sha:
+            raise ToolError("verification_failed", f"Moved file verification failed for {dst}")
+        return MoveFileOutput(
+            source_path=str(src),
+            destination_path=str(dst),
+            sha256=dst_sha,
+            size_bytes=dst.stat().st_size,
+            verified=True,
+            rollback=rollback,
+            changed_resources=[str(src), str(dst)],
+        ).model_dump(mode="json")
+
+    def _rename(self, raw_args: Dict[str, Any]) -> Dict[str, Any]:
+        req = RenameFileInput.model_validate(raw_args)
+        if any(ch in req.new_name for ch in ("/", "\\", ":", "\x00")) or req.new_name in {".", ".."}:
+            raise PathSafetyError("Invalid target filename for rename")
+        src = self._guard.revalidate_before_operation(
+            req.path,
+            must_exist=True,
+            expected_sha256=req.expected_sha256,
+        )
+        if not src.is_file():
+            raise ToolError("validation_error", f"Rename target is not a file: {src}")
+        dst = self._guard.revalidate_before_operation(src.parent / req.new_name, must_exist=None)
+        if dst.exists() and not req.overwrite:
+            raise PathSafetyError(f"Refusing to overwrite destination without overwrite=True: {dst}", code="already_exists")
+        src_sha = compute_file_sha256(src)
+        rollback = self._guard.create_rollback_backup(dst if dst.exists() else src, operation="rename")
+        os.replace(src, dst)
+        dst_sha = compute_file_sha256(dst)
+        if src.exists() or not dst.is_file() or dst_sha != src_sha:
+            raise ToolError("verification_failed", f"Renamed file verification failed for {dst}")
+        return RenameFileOutput(
+            old_path=str(src),
+            new_path=str(dst),
+            sha256=dst_sha,
+            verified=True,
+            rollback=rollback,
+            changed_resources=[str(src), str(dst)],
+        ).model_dump(mode="json")
+
+    def _delete(self, raw_args: Dict[str, Any]) -> Dict[str, Any]:
+        req = DeleteFileInput.model_validate(raw_args)
+        target = self._guard.revalidate_before_operation(
+            req.path,
+            must_exist=True,
+            expected_sha256=req.expected_sha256,
+        )
+        if not target.is_file():
+            raise ToolError("validation_error", f"Delete currently supports regular files only: {target}")
+        rollback = self._guard.create_rollback_backup(target, operation="delete") if req.preserve_backup else None
+        target.unlink()
+        if target.exists():
+            raise ToolError("verification_failed", f"Delete verification failed; path still exists: {target}")
+        return DeleteFileOutput(
+            path=str(target),
+            deleted=True,
+            verified=True,
+            rollback=rollback,
+            changed_resources=[str(target)],
+        ).model_dump(mode="json")
+
+    def _hash(self, raw_args: Dict[str, Any]) -> Dict[str, Any]:
+        req = HashFileInput.model_validate(raw_args)
+        target = self._read_guard.revalidate_before_operation(req.path, must_exist=True)
+        if not target.is_file():
+            raise ToolError("validation_error", f"Hash target is not a file: {target}")
+        h = hashlib.new(req.algorithm)
+        with target.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(65536), b""):
+                h.update(chunk)
+        return HashFileOutput(
+            path=str(target),
+            algorithm=req.algorithm,
+            digest=h.hexdigest(),
+            size_bytes=target.stat().st_size,
+        ).model_dump(mode="json")
+
+    def _compare(self, raw_args: Dict[str, Any]) -> Dict[str, Any]:
+        req = CompareFilesInput.model_validate(raw_args)
+        pa = self._read_guard.revalidate_before_operation(req.file_a, must_exist=True)
+        pb = self._read_guard.revalidate_before_operation(req.file_b, must_exist=True)
+        if not pa.is_file() or not pb.is_file():
+            raise ToolError("validation_error", "Both compare targets must be regular files")
+        sha_a = compute_file_sha256(pa)
+        sha_b = compute_file_sha256(pb)
+        identical = sha_a == sha_b
+        diff_lines: List[str] = []
+        if req.include_diff and not identical and pa.stat().st_size <= 1024 * 1024 and pb.stat().st_size <= 1024 * 1024:
+            lines_a = pa.read_text(encoding="utf-8", errors="replace").splitlines()
+            lines_b = pb.read_text(encoding="utf-8", errors="replace").splitlines()
+            diff_lines = list(
+                difflib.unified_diff(lines_a, lines_b, fromfile=pa.name, tofile=pb.name, lineterm="")
+            )[: req.max_diff_lines]
+        return CompareFilesOutput(
+            file_a=str(pa),
+            file_b=str(pb),
+            identical=identical,
+            sha256_a=sha_a,
+            sha256_b=sha_b,
+            size_a=pa.stat().st_size,
+            size_b=pb.stat().st_size,
+            diff_lines=diff_lines,
+        ).model_dump(mode="json")
+
+    def _parse_document(self, raw_args: Dict[str, Any]) -> Dict[str, Any]:
+        req = ParseDocumentInput.model_validate(raw_args)
+        policy = DocumentConversionPolicy(
+            allow_network=req.allow_network,
+            allow_ocr=req.allow_ocr,
+            allow_audio_transcription=req.allow_audio_transcription,
+            enable_plugins=False,
+            operating_mode="online" if req.allow_network else "local",
+            offline_lock="unlocked",
+        )
+        if req.url and not req.path:
+            parsed = parse_document_url(
+                req.url,
+                max_chunks=req.max_chunks,
+                policy=policy,
+            )
+            return parsed.model_dump(mode="json")
+
+        target = self._read_guard.revalidate_before_operation(req.path, must_exist=True)
+        if not target.is_file():
+            raise ToolError("validation_error", f"Parse target is not a file: {target}")
+        parsed = parse_document_file(
+            target,
+            format_hint=req.format_hint,
+            max_chunks=req.max_chunks,
+            use_docling=req.use_docling,
+            prefer_markitdown=req.prefer_markitdown,
+            policy=policy,
+        )
+        return parsed.model_dump(mode="json")
+
+    def _generate_document(self, raw_args: Dict[str, Any]) -> Dict[str, Any]:
+        req = GenerateDocumentInput.model_validate(raw_args)
+        target = self._guard.revalidate_before_operation(req.output_path, must_exist=None)
+        if target.exists() and not req.overwrite:
+            raise PathSafetyError(
+                f"Refusing to overwrite existing document without overwrite=True: {target}",
+                code="already_exists",
+            )
+        ext_map = {
+            "pdf": ".pdf",
+            "docx": ".docx",
+            "xlsx": ".xlsx",
+            "pptx": ".pptx",
+            "csv": ".csv",
+            "html": ".html",
+            "markdown": ".md",
+            "text": ".txt",
+        }
+        suffix = target.suffix or ext_map.get(req.format.value, ".tmp")
+        staged = self._guard.create_staged_temp_path(suffix=suffix)
+        try:
+            reopened_staged = generate_document_to_staging(req, staged)
+            rollback = self._guard.commit_staged_file(
+                staged,
+                target,
+                overwrite=req.overwrite,
+                preserve_backup=True,
+                operation="generate_document",
+            )
+            # Final post-commit verification by reopening committed target
+            reopened_final = parse_document_file(target, format_hint=req.format)
+            sha = compute_file_sha256(target)
+            return GenerateDocumentOutput(
+                output_path=str(target),
+                format=req.format,
+                sha256=sha,
+                size_bytes=target.stat().st_size,
+                verified=True,
+                verification_summary=(
+                    f"Generated {req.format.value} into staging, reopened {len(reopened_staged.chunks)} staged chunks "
+                    f"and {len(reopened_final.chunks)} committed chunks"
+                ),
+                reopened_chunk_count=len(reopened_final.chunks),
+                rollback=rollback,
+                changed_resources=[str(target)],
+            ).model_dump(mode="json")
+        finally:
+            if staged.exists():
+                try:
+                    staged.unlink()
+                except OSError:
+                    pass

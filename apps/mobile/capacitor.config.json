@@ -1,0 +1,28 @@
+{
+  "appId": "com.sunday.mobile",
+  "appName": "Sunday",
+  "webDir": "dist",
+  "bundledWebRuntime": false,
+  "server": {
+    "androidScheme": "http"
+  },
+  "android": {
+    "backgroundColor": "#050607",
+    "allowMixedContent": true,
+    "captureInput": true
+  },
+  "plugins": {
+    "SplashScreen": {
+      "backgroundColor": "#050607",
+      "launchShowDuration": 1200,
+      "showSpinner": false
+    },
+    "StatusBar": {
+      "style": "DARK",
+      "backgroundColor": "#050607"
+    },
+    "CapacitorUpdater": {
+      "autoUpdate": false
+    }
+  }
+}
