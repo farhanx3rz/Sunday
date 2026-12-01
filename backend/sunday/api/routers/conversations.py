@@ -2,16 +2,19 @@
 from __future__ import annotations
 
 import importlib
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 import uuid
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import or_, select
 
 from sunday.core.security import require_auth
 from sunday.db.connection import get_session_factory
 from sunday.db.models import Conversation, Message
+from sunday.memory.session_recall import get_session_recall_store
+from sunday.memory.user_model import get_dialectic_user_model
 
 router = APIRouter(tags=["conversations"])
 
@@ -100,3 +103,81 @@ async def get_conversation_messages(
             for m in msgs
         ],
     }
+
+
+class SessionIndexRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    session_id: str = Field(..., min_length=1, max_length=128)
+    role: str = Field(default="user", min_length=1, max_length=32)
+    content: str = Field(..., min_length=1, max_length=20000)
+    summary: str = Field(default="", max_length=2000)
+
+
+class UserModelUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    category: str = Field(..., min_length=1, max_length=64)
+    key: str = Field(..., min_length=1, max_length=128)
+    value: Any = True
+    note: Optional[str] = Field(default=None, max_length=500)
+
+
+@router.post("/memory/sessions/index")
+async def index_session_turn(
+    payload: SessionIndexRequest,
+    auth: Any = Depends(require_auth),
+) -> Dict[str, Any]:
+    acc_str = str(_app_mod()._account_id(auth))
+    res = get_session_recall_store().index_turn(
+        acc_str,
+        payload.session_id,
+        payload.role,
+        payload.content,
+        summary=payload.summary,
+    )
+    return {"indexed": True, "record": res}
+
+
+@router.get("/memory/sessions/search")
+async def search_session_recall(
+    q: str = Query(..., min_length=1, max_length=500),
+    session_id: Optional[str] = Query(default=None),
+    limit: int = Query(default=10, ge=1, le=50),
+    auth: Any = Depends(require_auth),
+) -> Dict[str, Any]:
+    acc_str = str(_app_mod()._account_id(auth))
+    hits = get_session_recall_store().search(acc_str, q, limit=limit, session_id=session_id)
+    return {"query": q, "results": hits}
+
+
+@router.get("/memory/sessions/{session_id}/summary")
+async def get_session_summary(
+    session_id: str,
+    auth: Any = Depends(require_auth),
+) -> Dict[str, Any]:
+    acc_str = str(_app_mod()._account_id(auth))
+    return get_session_recall_store().summarize_session(acc_str, session_id)
+
+
+@router.get("/memory/user-model")
+async def get_user_model(auth: Any = Depends(require_auth)) -> Dict[str, Any]:
+    acc_str = str(_app_mod()._account_id(auth))
+    return {"user_model": get_dialectic_user_model().get_profile(acc_str)}
+
+
+@router.post("/memory/user-model/update")
+async def update_user_model(
+    payload: UserModelUpdateRequest,
+    auth: Any = Depends(require_auth),
+) -> Dict[str, Any]:
+    acc_str = str(_app_mod()._account_id(auth))
+    try:
+        prof = get_dialectic_user_model().record_signal(
+            acc_str,
+            category=payload.category,
+            key=payload.key,
+            value=payload.value,
+            note=payload.note,
+        )
+        return {"user_model": prof}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))

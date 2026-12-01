@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from sunday.core.security import require_auth
 from sunday.skills.executor import SkillSecurityError
+from sunday.skills.learning_loop import get_skill_learning_loop
 from sunday.skills.models import SkillDefinition
 
 router = APIRouter(tags=["skills"])
@@ -179,8 +180,11 @@ async def execute_skill(
     app_mod = _app_mod()
     acc_uuid = app_mod._account_id(auth)
     svc = app_mod.get_skill_service()
-    dev_uuid = uuid.UUID(payload.device_id) if payload.device_id else None
-    app_uuid = uuid.UUID(payload.approval_id) if payload.approval_id else None
+    try:
+        dev_uuid = uuid.UUID(payload.device_id) if payload.device_id else None
+        app_uuid = uuid.UUID(payload.approval_id) if payload.approval_id else None
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={"error": "invalid_uuid", "detail": str(exc)})
     try:
         res = await svc.execute_skill(
             account_id=str(acc_uuid),
@@ -217,3 +221,94 @@ async def delete_skill(
     if not deleted:
         return JSONResponse(status_code=404, content={"error": "skill_not_found"})
     return {"deleted": True, "skill_id": skill_id}
+
+
+class SkillFeedbackRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    success: bool = True
+    latency_ms: float = 0.0
+    error_summary: Optional[str] = Field(default=None, max_length=500)
+    user_feedback: Optional[str] = Field(default=None, max_length=500)
+    refine: bool = False
+    version: Optional[str] = Field(default=None, max_length=32)
+
+
+class SkillImportMarkdownRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    markdown: str = Field(..., min_length=10, max_length=50000)
+    skill_id: Optional[str] = Field(default=None, max_length=128)
+
+
+@router.post("/skills/{skill_id}/feedback")
+async def record_skill_feedback(
+    skill_id: str,
+    payload: SkillFeedbackRequest,
+    auth: Any = Depends(require_auth),
+) -> Any:
+    app_mod = _app_mod()
+    acc_uuid = app_mod._account_id(auth)
+    svc = app_mod.get_skill_service()
+    rec = await svc.inspect_skill(str(acc_uuid), skill_id, version=payload.version)
+    if rec is None:
+        return JSONResponse(status_code=404, content={"error": "skill_not_found"})
+    loop = get_skill_learning_loop()
+    stats = loop.record_execution(
+        skill_id,
+        success=payload.success,
+        latency_ms=payload.latency_ms,
+        error_summary=payload.error_summary,
+        user_feedback=payload.user_feedback,
+    )
+    refined_rec = None
+    if payload.refine or not payload.success:
+        refined_def = loop.refine_skill_definition(
+            rec.definition,
+            failure_reason=payload.error_summary,
+            user_feedback=payload.user_feedback,
+        )
+        registered = await svc.register_skill(
+            account_id=str(acc_uuid),
+            owner_id=str(acc_uuid),
+            definition=refined_def,
+        )
+        refined_rec = registered.model_dump(mode="json")
+    return {"stats": stats, "refined_skill": refined_rec}
+
+
+@router.get("/skills/{skill_id}/export-md")
+async def export_skill_markdown(
+    skill_id: str,
+    version: Optional[str] = Query(default=None),
+    auth: Any = Depends(require_auth),
+) -> Any:
+    app_mod = _app_mod()
+    acc_uuid = app_mod._account_id(auth)
+    svc = app_mod.get_skill_service()
+    rec = await svc.inspect_skill(str(acc_uuid), skill_id, version=version)
+    if rec is None:
+        return JSONResponse(status_code=404, content={"error": "skill_not_found"})
+    md = get_skill_learning_loop().export_agentskills_md(rec.definition)
+    return {"skill_id": rec.skill_id, "version": rec.version, "format": "agentskills.io", "markdown": md}
+
+
+@router.post("/skills/import-md")
+async def import_skill_markdown(
+    payload: SkillImportMarkdownRequest,
+    auth: Any = Depends(require_auth),
+) -> Any:
+    app_mod = _app_mod()
+    acc_uuid = app_mod._account_id(auth)
+    svc = app_mod.get_skill_service()
+    definition = get_skill_learning_loop().import_agentskills_md(payload.markdown, skill_id=payload.skill_id)
+    existing = await svc.get_skill(str(acc_uuid), definition.skill_id, version=definition.version)
+    if existing is not None:
+        return JSONResponse(
+            status_code=409,
+            content={"error": "skill_already_exists", "detail": f"Skill '{definition.skill_id}' v{definition.version} exists"},
+        )
+    rec = await svc.register_skill(
+        account_id=str(acc_uuid),
+        owner_id=str(acc_uuid),
+        definition=definition,
+    )
+    return rec.model_dump(mode="json")

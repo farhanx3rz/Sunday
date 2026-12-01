@@ -10,6 +10,22 @@ import { BorderTrail, Magnetic, Spotlight } from './motion-primitives'
 import { apiClient } from '../services/apiClient'
 
 type OrbPosition = 'bottom_right' | 'bottom_left' | 'top_right' | 'top_left'
+type OrbTheme = 'sunday_orb' | 'jarvis_hud' | 'talking_dot' | 'notch_bar' | 'typing_cursor'
+
+interface VoiceIOOption {
+  id: string
+  label: string
+  description?: string
+  local?: boolean
+  available?: boolean
+}
+
+interface VoiceIOProvidersPayload {
+  themes: VoiceIOOption[]
+  wake: VoiceIOOption[]
+  stt: VoiceIOOption[]
+  tts: VoiceIOOption[]
+}
 
 interface OrbWakeConfig {
   enabled: boolean
@@ -17,6 +33,10 @@ interface OrbWakeConfig {
   hold_to_talk: boolean
   autostart_windows: boolean
   orb_position: OrbPosition
+  orb_theme?: OrbTheme
+  stt_engine?: string
+  tts_engine?: string
+  wake_engine?: string
   idle_timeout_seconds: number
   wake_monitor_running: boolean
   live_partials_enabled: boolean
@@ -82,6 +102,10 @@ const DEFAULT_CFG: OrbWakeConfig = {
   hold_to_talk: false,
   autostart_windows: true,
   orb_position: 'bottom_right',
+  orb_theme: 'sunday_orb',
+  stt_engine: 'faster_whisper',
+  tts_engine: 'kokoro_local',
+  wake_engine: 'host_vad_whisper',
   idle_timeout_seconds: 5,
   wake_monitor_running: false,
   live_partials_enabled: true,
@@ -98,6 +122,34 @@ const POSITIONS: Array<{ id: OrbPosition; label: string }> = [
   { id: 'top_right', label: 'Top Right' },
   { id: 'top_left', label: 'Top Left' },
 ]
+
+const DEFAULT_IO_PROVIDERS: VoiceIOProvidersPayload = {
+  themes: [
+    { id: 'sunday_orb', label: 'Sunday Orb', description: 'Holographic neural pill' },
+    { id: 'jarvis_hud', label: 'Jarvis HUD', description: 'Concentric rotating reticle' },
+    { id: 'talking_dot', label: 'Talking Dot', description: 'Minimal reactive orb dot' },
+    { id: 'notch_bar', label: 'Notch Bar', description: 'Top-center expanding bar' },
+    { id: 'typing_cursor', label: 'Typing Cursor', description: 'Monospace live cursor' },
+  ],
+  wake: [
+    { id: 'host_vad_whisper', label: 'Host VAD + Whisper', local: true, available: true },
+    { id: 'vosk_offline', label: 'Vosk Offline', local: true, available: true },
+    { id: 'push_to_talk', label: 'Push-to-Talk (Alt+S)', local: true, available: true },
+    { id: 'web_speech', label: 'Web Speech API', local: false, available: true },
+  ],
+  stt: [
+    { id: 'faster_whisper', label: 'Faster-Whisper (Local)', local: true, available: true },
+    { id: 'vosk_local', label: 'Vosk WASM / Local', local: true, available: true },
+    { id: 'openai_whisper', label: 'OpenAI Whisper API', local: false, available: false },
+    { id: 'web_speech', label: 'Web Speech STT', local: false, available: true },
+  ],
+  tts: [
+    { id: 'kokoro_local', label: 'Kokoro Neural TTS (Local)', local: true, available: true },
+    { id: 'elevenlabs', label: 'ElevenLabs Streaming', local: false, available: false },
+    { id: 'os_system', label: 'OS System Voice', local: true, available: true },
+    { id: 'openai_realtime', label: 'OpenAI Realtime Voice', local: false, available: false },
+  ],
+}
 
 const TIMEOUT_OPTIONS = [3, 5, 10, 15]
 
@@ -171,6 +223,7 @@ export const OrbSettingsPanel: React.FC<OrbSettingsPanelProps> = ({
     speculative_hits: 0,
   })
   const [sttEngine, setSttEngine] = useState<string>('Checking…')
+  const [ioProviders, setIoProviders] = useState<VoiceIOProvidersPayload>(DEFAULT_IO_PROVIDERS)
   const [loading, setLoading] = useState(false)
   const [savingKey, setSavingKey] = useState<string | null>(null)
   const [triggerInput, setTriggerInput] = useState('')
@@ -190,16 +243,56 @@ export const OrbSettingsPanel: React.FC<OrbSettingsPanelProps> = ({
     duration: 320,
   })
 
+  const LOCAL_FALLBACK_URL = 'http://127.0.0.1:8000'
+  const isLoopback = (url: string) => /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(url.trim().replace(/\/+$/, ''))
+
+  const requestVoice = useCallback(
+    async (path: string, init?: { method?: string; headers?: Record<string, string>; body?: string }) => {
+      // Host wake monitor, Orb UI themes, and local STT/TTS always live on the local PC backend (127.0.0.1:8000).
+      if (!isLoopback(backendUrl)) {
+        try {
+          const localRes = await apiClient.request(path, {
+            baseUrl: LOCAL_FALLBACK_URL,
+            skipAuth: true,
+            skipUnauthorizedHandler: true,
+            ...init,
+          })
+          if (localRes.ok) {
+            return localRes
+          }
+        } catch {
+          // Fall through to remote backendUrl if local backend is not running.
+        }
+      }
+      let res = await apiClient.request(path, {
+        baseUrl: backendUrl,
+        skipUnauthorizedHandler: true,
+        ...init,
+      })
+      if (res.status === 401 && isLoopback(backendUrl)) {
+        res = await apiClient.request(path, {
+          baseUrl: backendUrl,
+          skipAuth: true,
+          skipUnauthorizedHandler: true,
+          ...init,
+        })
+      }
+      return res
+    },
+    [backendUrl],
+  )
+
   const refreshAll = useCallback(async () => {
     if (!authenticated) return
     setLoading(true)
     try {
-      const [cfgRes, scRes, wtRes, stRes, mtRes] = await Promise.all([
-        apiClient.request('/voice/wake-config', { baseUrl: backendUrl, skipUnauthorizedHandler: true }),
-        apiClient.request('/voice/shortcuts', { baseUrl: backendUrl, skipUnauthorizedHandler: true }),
-        apiClient.request('/voice/watches', { baseUrl: backendUrl, skipUnauthorizedHandler: true }),
-        apiClient.request('/voice/status', { baseUrl: backendUrl, skipUnauthorizedHandler: true }),
-        apiClient.request('/voice/metrics', { baseUrl: backendUrl, skipUnauthorizedHandler: true }),
+      const [cfgRes, scRes, wtRes, stRes, mtRes, ioRes] = await Promise.all([
+        requestVoice('/voice/wake-config'),
+        requestVoice('/voice/shortcuts'),
+        requestVoice('/voice/watches'),
+        requestVoice('/voice/status'),
+        requestVoice('/voice/metrics'),
+        requestVoice('/voice/io-providers'),
       ])
       if (cfgRes.ok) {
         const d = (await cfgRes.json()) as Partial<OrbWakeConfig>
@@ -227,12 +320,23 @@ export const OrbSettingsPanel: React.FC<OrbSettingsPanelProps> = ({
           speculative_hits: Number(d.speculative_hits || 0),
         })
       }
+      if (ioRes.ok) {
+        const d = (await ioRes.json()) as Partial<VoiceIOProvidersPayload>
+        if (Array.isArray(d.themes) && Array.isArray(d.stt) && Array.isArray(d.tts) && Array.isArray(d.wake)) {
+          setIoProviders({
+            themes: d.themes,
+            wake: d.wake,
+            stt: d.stt,
+            tts: d.tts,
+          })
+        }
+      }
     } catch {
       // ignore transient errors
     } finally {
       setLoading(false)
     }
-  }, [authenticated, backendUrl])
+  }, [authenticated, requestVoice])
 
   useEffect(() => {
     void refreshAll()
@@ -243,8 +347,7 @@ export const OrbSettingsPanel: React.FC<OrbSettingsPanelProps> = ({
     setSavingKey(keyLabel)
     setConfig((prev) => ({ ...prev, ...patch }))
     try {
-      const res = await apiClient.request('/voice/wake-config', {
-        baseUrl: backendUrl,
+      const res = await requestVoice('/voice/wake-config', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(patch),
@@ -253,6 +356,8 @@ export const OrbSettingsPanel: React.FC<OrbSettingsPanelProps> = ({
         const d = (await res.json()) as Partial<OrbWakeConfig>
         setConfig((prev) => ({ ...prev, ...d }))
         setStatusMsg('Orb setting saved.')
+      } else {
+        setStatusMsg(`Failed to update Orb setting (HTTP ${res.status}).`)
       }
     } catch {
       setStatusMsg('Failed to update Orb setting.')
@@ -268,8 +373,7 @@ export const OrbSettingsPanel: React.FC<OrbSettingsPanelProps> = ({
     if (!authenticated || !trig || !cmd) return
     setSavingKey('add-shortcut')
     try {
-      const res = await apiClient.request('/voice/shortcuts', {
-        baseUrl: backendUrl,
+      const res = await requestVoice('/voice/shortcuts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ trigger: trig, command: cmd }),
@@ -294,8 +398,7 @@ export const OrbSettingsPanel: React.FC<OrbSettingsPanelProps> = ({
     if (!authenticated) return
     setSavingKey(`del-${trigger}`)
     try {
-      const res = await apiClient.request('/voice/shortcuts/delete', {
-        baseUrl: backendUrl,
+      const res = await requestVoice('/voice/shortcuts/delete', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ trigger }),
@@ -313,8 +416,7 @@ export const OrbSettingsPanel: React.FC<OrbSettingsPanelProps> = ({
     if (!authenticated) return
     setSavingKey('stop-watches')
     try {
-      const res = await apiClient.request('/voice/watches/stop', {
-        baseUrl: backendUrl,
+      const res = await requestVoice('/voice/watches/stop', {
         method: 'POST',
       })
       if (res.ok) {
@@ -564,6 +666,72 @@ export const OrbSettingsPanel: React.FC<OrbSettingsPanelProps> = ({
               ))}
             </div>
           </div>
+        </div>
+      </div>
+
+      {/* Voice UI Themes & Pluggable Voice I/O */}
+      <div className="neural-panel p-6 space-y-4">
+        <div>
+          <h3 className="text-[14px] font-medium text-white/90">Voice UI Themes &amp; Pluggable Voice I/O</h3>
+          <p className="text-[11.5px] text-white/45 mt-0.5">
+            Switch the floating Orb aesthetic and mix-and-match local or cloud Wake, STT, and TTS engines.
+          </p>
+        </div>
+
+        <div>
+          <div className="text-[12px] font-medium text-white/80 mb-2">Voice UI Theme</div>
+          <div className="grid grid-cols-2 md:grid-cols-5 gap-2">
+            {ioProviders.themes.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                disabled={!authenticated || savingKey === 'orb_theme'}
+                onClick={() => void patchWakeConfig({ orb_theme: t.id as OrbTheme }, 'orb_theme')}
+                className={`text-left rounded-lg border px-3 py-2 transition ${
+                  (config.orb_theme || 'sunday_orb') === t.id
+                    ? 'border-sky-400/60 bg-sky-500/20 text-white'
+                    : 'border-white/[0.08] bg-white/[0.02] text-white/70 hover:text-white'
+                }`}
+              >
+                <div className="text-[12px] font-medium">{t.label}</div>
+                {t.description && <div className="text-[10px] text-white/45 mt-0.5 line-clamp-2">{t.description}</div>}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          {(
+            [
+              { key: 'wake_engine', title: 'Wake Detector', items: ioProviders.wake, cur: config.wake_engine || 'host_vad_whisper' },
+              { key: 'stt_engine', title: 'Speech-to-Text (STT)', items: ioProviders.stt, cur: config.stt_engine || 'faster_whisper' },
+              { key: 'tts_engine', title: 'Text-to-Speech (TTS)', items: ioProviders.tts, cur: config.tts_engine || 'kokoro_local' },
+            ] as const
+          ).map((group) => (
+            <div key={group.key} className="rounded-lg border border-white/[0.06] bg-white/[0.02] p-3 space-y-2">
+              <div className="text-[12px] font-medium text-white/85">{group.title}</div>
+              <div className="space-y-1.5">
+                {group.items.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={!authenticated || savingKey === group.key}
+                    onClick={() => void patchWakeConfig({ [group.key]: opt.id } as Partial<OrbWakeConfig>, group.key)}
+                    className={`w-full flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-left text-[11px] transition ${
+                      group.cur === opt.id
+                        ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-200'
+                        : 'border-white/[0.06] bg-black/20 text-white/65 hover:text-white'
+                    }`}
+                  >
+                    <span className="truncate">{opt.label}</span>
+                    <span className="font-mono text-[9.5px] shrink-0 text-white/45">
+                      {opt.local ? 'Local' : opt.available ? 'Cloud' : 'Key Req'}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ))}
         </div>
       </div>
 

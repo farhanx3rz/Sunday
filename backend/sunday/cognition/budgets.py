@@ -55,22 +55,35 @@ class ExecutionBudgetGuard:
         self.time_budget_seconds = time_budget_seconds if time_budget_seconds is not None else b.time_budget_seconds
         self.max_model_calls = max_model_calls if max_model_calls is not None else b.max_model_calls
         self.max_replans = max_replans if max_replans is not None else b.max_replans
+        self.step_timeout_seconds = max(0.05, float(getattr(b, "step_timeout_seconds", 30.0) or 30.0))
+        self.loop_action_threshold = max(2, int(getattr(b, "loop_action_threshold", 3) or 3))
+        self.loop_error_threshold = max(2, int(getattr(b, "loop_error_threshold", 3) or 3))
         self.cancellation_event = cancellation_event
 
         self.tokens_used: int = 0
+        self.prompt_tokens_used: int = 0
+        self.completion_tokens_used: int = 0
         self.model_calls: int = 0
         self.replan_count: int = 0
         self.start_time: datetime = datetime.now(timezone.utc)
         self.action_history: List[str] = []
         self.error_history: List[str] = []
 
-    def record_tokens(self, tokens: int) -> None:
+    def record_tokens(
+        self,
+        tokens: int,
+        *,
+        prompt_tokens: int = 0,
+        completion_tokens: int = 0,
+    ) -> None:
         """Record token usage, sanitizing negative tokens and checking ceiling."""
         if self.max_tokens <= 0:
             raise ValueError(f"Token budget exhausted: max_tokens={self.max_tokens}")
 
         sanitized = max(0, tokens)
         self.tokens_used += sanitized
+        self.prompt_tokens_used += max(0, prompt_tokens)
+        self.completion_tokens_used += max(0, completion_tokens)
         if self.tokens_used > self.max_tokens:
             raise TokenBudgetExceededError(f"Token budget exceeded: {self.tokens_used} > {self.max_tokens}")
 
@@ -89,15 +102,17 @@ class ExecutionBudgetGuard:
             )
 
     def record_action(self, action_signature: str) -> None:
-        """Track action history and trip loop breaker on 3 consecutive identical actions."""
+        """Track action history and trip loop breaker on consecutive identical actions."""
         self.action_history.append(action_signature)
-        if len(self.action_history) >= 3 and len(set(self.action_history[-3:])) == 1:
+        n = self.loop_action_threshold
+        if len(self.action_history) >= n and len(set(self.action_history[-n:])) == 1:
             raise ActionLoopDetectedError(f"Identical action loop detected: {action_signature}")
 
     def record_error(self, error_signature: str) -> None:
-        """Track error history and trip loop breaker on 3 consecutive identical errors."""
+        """Track error history and trip loop breaker on consecutive identical errors."""
         self.error_history.append(error_signature)
-        if len(self.error_history) >= 3 and len(set(self.error_history[-3:])) == 1:
+        n = self.loop_error_threshold
+        if len(self.error_history) >= n and len(set(self.error_history[-n:])) == 1:
             raise ErrorSignatureLoopDetectedError(f"Rapid identical error loop tripped on: {error_signature}")
 
     def check_cancellation(self) -> None:
@@ -113,7 +128,7 @@ class ExecutionBudgetGuard:
     @asynccontextmanager
     async def step_timeout(self, timeout_seconds: Optional[float] = None) -> AsyncIterator[None]:
         """Async context manager enforcing a per-step timeout."""
-        t = timeout_seconds or 30.0
+        t = timeout_seconds if (timeout_seconds is not None and timeout_seconds > 0) else self.step_timeout_seconds
         try:
             async with asyncio.timeout(t):
                 yield
@@ -125,6 +140,8 @@ class ExecutionBudgetGuard:
         elapsed = (datetime.now(timezone.utc) - self.start_time).total_seconds()
         return {
             "tokens_used": self.tokens_used,
+            "prompt_tokens_used": self.prompt_tokens_used,
+            "completion_tokens_used": self.completion_tokens_used,
             "max_tokens": self.max_tokens,
             "model_calls": self.model_calls,
             "max_model_calls": self.max_model_calls,

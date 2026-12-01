@@ -193,6 +193,7 @@ class AppContainerIsolator:
             # Setup pipes for stdout/stderr capture
             h_read_out, h_write_out = wintypes.HANDLE(), wintypes.HANDLE()
             h_read_err, h_write_err = wintypes.HANDLE(), wintypes.HANDLE()
+            handles_to_close: list[wintypes.HANDLE] = []
 
             class SECURITY_ATTRIBUTES(ctypes.Structure):
                 _fields_ = [
@@ -206,8 +207,14 @@ class AppContainerIsolator:
             sa.bInheritHandle = True
             sa.lpSecurityDescriptor = None
 
-            kernel32.CreatePipe(ctypes.byref(h_read_out), ctypes.byref(h_write_out), ctypes.byref(sa), 0)
-            kernel32.CreatePipe(ctypes.byref(h_read_err), ctypes.byref(h_write_err), ctypes.byref(sa), 0)
+            if not kernel32.CreatePipe(ctypes.byref(h_read_out), ctypes.byref(h_write_out), ctypes.byref(sa), 0):
+                raise RuntimeError(f"CreatePipe(stdout) failed: {kernel32.GetLastError()}")
+            handles_to_close.extend([h_read_out, h_write_out])
+            if not kernel32.CreatePipe(ctypes.byref(h_read_err), ctypes.byref(h_write_err), ctypes.byref(sa), 0):
+                for h in handles_to_close:
+                    kernel32.CloseHandle(h)
+                raise RuntimeError(f"CreatePipe(stderr) failed: {kernel32.GetLastError()}")
+            handles_to_close.extend([h_read_err, h_write_err])
             kernel32.SetHandleInformation(h_read_out, 0x00000001, 0)
             kernel32.SetHandleInformation(h_read_err, 0x00000001, 0)
 
@@ -256,9 +263,13 @@ class AppContainerIsolator:
                     "Could not establish required containment. Refusing untrusted execution."
                 )
 
-            # Wait for process completion
+            # Wait for process completion (terminate wedged child on WAIT_TIMEOUT)
             timeout_ms = int(timeout_seconds * 1000) if timeout_seconds else 0xFFFFFFFF
             wait_res = kernel32.WaitForSingleObject(pi.hProcess, timeout_ms)
+            timed_out = wait_res == 0x00000102
+            if timed_out:
+                kernel32.TerminateProcess(pi.hProcess, 1)
+                kernel32.WaitForSingleObject(pi.hProcess, 2000)
 
             exit_code = wintypes.DWORD()
             kernel32.GetExitCodeProcess(pi.hProcess, ctypes.byref(exit_code))
@@ -274,18 +285,20 @@ class AppContainerIsolator:
                     chunks.append(buf.raw[: bytes_read.value])
                 return b"".join(chunks).decode("utf-8", errors="replace")
 
-            stdout_text = read_pipe(h_read_out)
-            stderr_text = read_pipe(h_read_err)
-
-            kernel32.CloseHandle(h_read_out)
-            kernel32.CloseHandle(h_read_err)
-            kernel32.CloseHandle(pi.hProcess)
-            kernel32.CloseHandle(pi.hThread)
+            try:
+                stdout_text = read_pipe(h_read_out)
+                stderr_text = read_pipe(h_read_err)
+            finally:
+                kernel32.CloseHandle(h_read_out)
+                kernel32.CloseHandle(h_read_err)
+                kernel32.CloseHandle(pi.hProcess)
+                kernel32.CloseHandle(pi.hThread)
 
             return {
                 "sandboxed": True,
                 "pid": pi.dwProcessId,
                 "exit_code": exit_code.value,
+                "timed_out": timed_out,
                 "stdout": stdout_text,
                 "stderr": stderr_text,
             }

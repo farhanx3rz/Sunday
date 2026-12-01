@@ -208,8 +208,14 @@ export const NeuralBrainVisualizerV2 = memo(function NeuralBrainVisualizerV2({
 
   const modeOrder: Mode[] = ['local', 'online', 'auto']
   const modeIdx = modes?.mode ? modeOrder.indexOf(modes.mode) : -1
+  const isSky =
+    intelligenceMode === 'online' ||
+    (intelligenceMode === 'auto' &&
+      !locked &&
+      Boolean(providerConfig?.online_ready) &&
+      (modelInfo?.eligible ? !modelInfo.is_local : !routingPrefs?.prefer_local))
   const modeThumbTone =
-    modeIdx > 0 && intelligenceMode === 'online' ? (onlinePoweredDown ? 'sky-dim' : 'sky') : 'neutral'
+    modeIdx > 0 && isSky ? (onlinePoweredDown ? 'sky-dim' : 'sky') : 'neutral'
   const autonomyIdx = (modes?.autonomy_mode ?? 'restricted') === 'full_autonomy' ? 1 : 0
   const zoomPct = Math.round(zoom * 100)
 
@@ -331,7 +337,6 @@ export const NeuralBrainVisualizerV2 = memo(function NeuralBrainVisualizerV2({
     },
   ]
 
-  const isSky = intelligenceMode === 'online'
   const cardCls =
     'group text-left rounded-xl border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.06] hover:border-white/[0.15] p-3 transition-[background-color,border-color,transform] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer sunday-press'
 

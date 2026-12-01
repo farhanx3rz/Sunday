@@ -21,9 +21,29 @@ interface SidebarProps {
   connected: boolean
   authenticated: boolean
   intelligenceMode?: 'local' | 'online'
+  activeProvider?: string | null
   mode: Mode | null
   offlineLock: OfflineLock | null
   runningTasks: number
+}
+
+const PROVIDER_DISPLAY: Record<string, string> = {
+  grok: 'Grok xAI',
+  xai: 'Grok xAI',
+  deepseek: 'DeepSeek',
+  gemini: 'Gemini',
+  google: 'Gemini',
+  openai: 'OpenAI',
+  anthropic: 'Anthropic',
+  openrouter: 'OpenRouter',
+}
+
+function formatProviderLabel(provider?: string | null): string {
+  const clean = (provider || '').trim()
+  if (!clean) return 'Grok xAI'
+  const mapped = PROVIDER_DISPLAY[clean.toLowerCase()]
+  if (mapped) return mapped
+  return clean.charAt(0).toUpperCase() + clean.slice(1)
 }
 
 const NAV_ITEMS: Array<{ id: NavSection; label: string; icon: React.FC<{ size?: number; className?: string }> }> = [
@@ -56,6 +76,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   connected,
   authenticated,
   intelligenceMode = 'local',
+  activeProvider,
   mode,
   offlineLock,
   runningTasks,
@@ -97,8 +118,8 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     ? `${runningTasks} active task${runningTasks > 1 ? 's' : ''}`
     : intelligenceMode === 'online'
     ? mode === 'auto'
-      ? 'Auto mode · Online (Grok xAI)'
-      : 'Online mode (Grok xAI)'
+      ? `Auto mode · Online (${formatProviderLabel(activeProvider)})`
+      : `Online mode (${formatProviderLabel(activeProvider)})`
     : `${(mode || 'local').charAt(0).toUpperCase()}${(mode || 'local').slice(1)} mode`
 
   const dotClass = !connected

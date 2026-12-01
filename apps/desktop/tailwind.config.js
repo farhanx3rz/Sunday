@@ -62,6 +62,18 @@ export default {
           500: '#d9860d',
           600: '#b36b06',
         },
+        chart: {
+          background: 'var(--chart-background)',
+          foreground: 'var(--chart-foreground)',
+          'foreground-muted': 'var(--chart-foreground-muted)',
+          label: 'var(--chart-label)',
+          'line-primary': 'var(--chart-line-primary)',
+          'line-secondary': 'var(--chart-line-secondary)',
+          crosshair: 'var(--chart-crosshair)',
+          grid: 'var(--chart-grid)',
+          'indicator-color': 'var(--chart-indicator-color)',
+          'indicator-secondary-color': 'var(--chart-indicator-secondary-color)',
+        },
       },
       borderRadius: {
         lg: 'var(--radius)',

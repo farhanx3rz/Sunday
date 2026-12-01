@@ -87,6 +87,9 @@ export const IntelligenceInspector: React.FC<IntelligenceInspectorProps> = ({
   const [capHistory, setCapHistory] = useState<CapabilityEventDTO[]>([])
   const [obsData, setObsData] = useState<Record<string, any> | null>(null)
   const [loading, setLoading] = useState(false)
+  const [recallQuery, setRecallQuery] = useState('')
+  const [recallHits, setRecallHits] = useState<Array<{ session_id: string; role: string; snippet: string; content: string; bm25_score: number }>>([])
+  const [userModel, setUserModel] = useState<Record<string, any> | null>(null)
 
   const loadMemoryAndProfile = useCallback(async () => {
     if (!authenticated) return
@@ -96,9 +99,10 @@ export const IntelligenceInspector: React.FC<IntelligenceInspectorProps> = ({
       if (searchQuery.trim()) params.set('q', searchQuery.trim())
       if (typeFilter !== 'all') params.set('memory_type', typeFilter)
 
-      const [memRes, profRes] = await Promise.all([
+      const [memRes, profRes, umRes] = await Promise.all([
         apiClient.request(`/memory/items?${params.toString()}`, { baseUrl: backendUrl }),
         apiClient.request('/memory/profile', { baseUrl: backendUrl }),
+        apiClient.request('/memory/user-model', { baseUrl: backendUrl, skipUnauthorizedHandler: true }),
       ])
       if (memRes.ok) {
         const data = await memRes.json()
@@ -109,6 +113,10 @@ export const IntelligenceInspector: React.FC<IntelligenceInspectorProps> = ({
         setProfile(data.profile || {})
         setProjectSummaries(data.project_summaries || {})
         setUnfinishedGoals(Array.isArray(data.unfinished_goals) ? data.unfinished_goals : [])
+      }
+      if (umRes.ok) {
+        const data = await umRes.json()
+        setUserModel(data.user_model || null)
       }
     } catch {
       // ignore transient fetch errors
@@ -431,6 +439,58 @@ export const IntelligenceInspector: React.FC<IntelligenceInspectorProps> = ({
                   )}
                 </div>
               ))
+            )}
+          </div>
+
+          {/* FTS5 Cross-Session Recall & Dialectic User Model */}
+          <div className="rounded-lg border border-white/[0.08] bg-white/[0.02] p-3.5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-[12.5px] font-semibold text-white/90">Cross-Session Recall (FTS5 BM25)</div>
+                <div className="text-[11px] text-white/45">Search past session transcripts &amp; inspect your dialectic user model.</div>
+              </div>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault()
+                  if (!authenticated || !recallQuery.trim()) return
+                  const r = await apiClient.request(`/memory/sessions/search?q=${encodeURIComponent(recallQuery.trim())}`, {
+                    baseUrl: backendUrl,
+                    skipUnauthorizedHandler: true,
+                  })
+                  if (r.ok) {
+                    const d = await r.json()
+                    setRecallHits(Array.isArray(d.results) ? d.results : [])
+                  }
+                }}
+                className="flex items-center gap-1.5"
+              >
+                <input
+                  type="text"
+                  value={recallQuery}
+                  onChange={(e) => setRecallQuery(e.target.value)}
+                  placeholder="Recall past sessions..."
+                  className="sunday-input px-2.5 py-1 rounded-md text-[11.5px] text-white"
+                />
+                <button type="submit" className="sunday-btn-secondary px-2.5 py-1 rounded-md text-[11.5px]">
+                  Recall
+                </button>
+              </form>
+            </div>
+            {recallHits.length > 0 && (
+              <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                {recallHits.map((hit, idx) => (
+                  <div key={`${hit.session_id}-${idx}`} className="rounded bg-black/35 px-2.5 py-1.5 text-[11px] font-mono text-white/80">
+                    <span className="text-sky-300">{hit.session_id}</span> [{hit.role}]: {hit.snippet || hit.content}
+                  </div>
+                ))}
+              </div>
+            )}
+            {userModel && (
+              <div className="text-[11px] font-mono text-white/60 flex flex-wrap gap-3 pt-1 border-t border-white/[0.06]">
+                <span>Expertise: {Object.keys(userModel.expertise || {}).length}</span>
+                <span>Preferences: {Object.keys(userModel.preferences || {}).length}</span>
+                <span>Projects: {Object.keys(userModel.active_projects || {}).length}</span>
+              </div>
             )}
           </div>
         </div>

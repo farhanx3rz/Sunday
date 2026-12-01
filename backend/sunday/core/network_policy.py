@@ -76,16 +76,25 @@ class SecurityStateStore:
         with self._lock:
             state_file_path = self._active_path()
             if not os.path.exists(state_file_path):
-                # If no state file exists yet, return default unlocked unless configured otherwise
-                return SecurityState(offline_lock=OfflineLock.UNLOCKED, reason="Initial default state")
+                # If no state file exists yet, consult config.settings.offline_lock
+                try:
+                    from sunday.core.config import settings
+
+                    cfg_lock = str(getattr(settings, "offline_lock", "unlocked") or "unlocked").strip().lower()
+                except Exception:
+                    cfg_lock = "unlocked"
+                init_lock = OfflineLock.LOCKED if cfg_lock == "locked" else OfflineLock.UNLOCKED
+                return SecurityState(offline_lock=init_lock, reason="Initial default state")
 
             for attempt in range(5):
                 try:
                     with open(state_file_path, "r", encoding="utf-8") as f:
                         data = json.load(f)
 
-                    raw_lock = data.get("offline_lock", "locked").lower()
-                    lock = OfflineLock.LOCKED if raw_lock == "locked" else OfflineLock.UNLOCKED
+                    raw_val = data.get("offline_lock", "locked")
+                    raw_lock = str(raw_val).strip().lower() if isinstance(raw_val, str) else "locked"
+                    # Fail closed on any unexpected/corrupt string value
+                    lock = OfflineLock.UNLOCKED if raw_lock == "unlocked" else OfflineLock.LOCKED
                     return SecurityState(
                         offline_lock=lock,
                         locked_at=data.get("locked_at"),
@@ -234,9 +243,12 @@ class CentralizedNetworkPolicy:
         Raises:
             NetworkEgressBlockedError: If connection is prohibited.
         """
-        # Resolve active offline lock state
+        # Resolve active offline lock state (durable disk lock always supersedes caller overrides)
         active_state = self.state_store.load()
-        lock = offline_lock or active_state.offline_lock
+        if active_state.offline_lock == OfflineLock.LOCKED or offline_lock == OfflineLock.LOCKED:
+            lock = OfflineLock.LOCKED
+        else:
+            lock = offline_lock or active_state.offline_lock
         from sunday.core.config import settings
 
         mode = operating_mode or OperatingMode(settings.operating_mode)

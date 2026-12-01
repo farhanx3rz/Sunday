@@ -249,13 +249,16 @@ class Orchestrator:
                 redact_base64=(rec != "waiting_approval"),
             )
         if getattr(result, "total_tokens_used", None) is not None:
-            updated_metadata["total_tokens_used"] = result.total_tokens_used
+            updated_metadata["total_tokens_used"] = int(updated_metadata.get("total_tokens_used") or 0) + int(result.total_tokens_used)
         if getattr(result, "total_model_calls", None) is not None:
-            updated_metadata["total_model_calls"] = result.total_model_calls
+            updated_metadata["total_model_calls"] = int(updated_metadata.get("total_model_calls") or 0) + int(result.total_model_calls)
         if getattr(result, "replan_attempts", None) is not None:
-            updated_metadata["replan_attempts"] = result.replan_attempts
+            updated_metadata["replan_attempts"] = int(updated_metadata.get("replan_attempts") or 0) + int(result.replan_attempts)
         if getattr(result, "execution_time_seconds", None) is not None:
-            updated_metadata["execution_time_seconds"] = result.execution_time_seconds
+            updated_metadata["execution_time_seconds"] = round(
+                float(updated_metadata.get("execution_time_seconds") or 0.0) + float(result.execution_time_seconds),
+                4,
+            )
 
         summary = redact_secrets(getattr(result, "summary", "") or "") or ""
 

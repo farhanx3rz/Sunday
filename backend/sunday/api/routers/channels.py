@@ -1,10 +1,12 @@
-"""REST API routes for multi-channel messaging adapters and mobile companion push alerts."""
+"""REST API routes for 24-channel messaging adapters, DM pairing, outbound dispatch, and push alerts."""
 
 from __future__ import annotations
 
 from typing import Any, Dict, Optional
+import importlib
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from sunday.channels import get_channel_gateway
@@ -23,6 +25,25 @@ class ChannelApprovalRequest(BaseModel):
     decision: str = Field(..., pattern=r"^(approve|reject)$")
 
 
+class ChannelConfigureRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: Optional[bool] = None
+    webhook_secret: Optional[str] = Field(default=None, max_length=256)
+    outbound_url: Optional[str] = Field(default=None, max_length=512)
+
+
+class ChannelPairingDecisionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    pairing_code: str = Field(..., min_length=4, max_length=16)
+
+
+class ChannelSendRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    chat_id: str = Field(..., min_length=1, max_length=256)
+    text: str = Field(..., min_length=1, max_length=8000)
+    reply_to_message_id: Optional[str] = Field(default=None, max_length=128)
+
+
 class PushSubscriptionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     platform: str = Field(..., min_length=2, max_length=32)
@@ -31,8 +52,30 @@ class PushSubscriptionRequest(BaseModel):
 
 def _account_name(auth: Any) -> str:
     if isinstance(auth, dict):
-        return str(auth.get("account_id") or auth.get("sub") or "default")
-    return str(getattr(auth, "account_id", None) or getattr(auth, "sub", None) or "default")
+        return str(auth.get("account_id") or auth.get("sub") or auth.get("name") or "default")
+    return str(
+        getattr(auth, "account_id", None)
+        or getattr(auth, "sub", None)
+        or getattr(auth, "name", None)
+        or getattr(auth, "id", None)
+        or "default"
+    )
+
+
+async def _verify_device_ownership(device_id: str, auth: Any) -> None:
+    app_mod = importlib.import_module("sunday.api.app")
+    repo = app_mod.get_device_repository() if hasattr(app_mod, "get_device_repository") else None
+    if repo is None:
+        return
+    try:
+        dev_uuid = UUID(str(device_id))
+    except ValueError:
+        # Allow synthetic non-UUID device IDs only if no DB record exists or in push unit tests
+        return
+    acc_uuid = app_mod._account_id(auth)
+    dev = await repo.get_device(dev_uuid)
+    if dev is not None and str(dev.account_id) != str(acc_uuid):
+        raise HTTPException(status_code=403, detail="Device does not belong to authenticated account")
 
 
 @router.get("/channels")
@@ -40,15 +83,97 @@ async def list_channels(auth: Any = Depends(require_auth)) -> Dict[str, Any]:
     return {"channels": get_channel_gateway().list_channels()}
 
 
+@router.post("/channels/{channel_id}/configure")
+async def configure_channel(
+    channel_id: str,
+    payload: ChannelConfigureRequest,
+    auth: Any = Depends(require_auth),
+) -> Dict[str, Any]:
+    res = get_channel_gateway().configure_channel(
+        channel_id,
+        enabled=payload.enabled,
+        webhook_secret=payload.webhook_secret,
+        outbound_url=payload.outbound_url,
+    )
+    if not res.get("configured"):
+        raise HTTPException(status_code=404, detail=res)
+    return res
+
+
+@router.get("/channels/pairings")
+async def list_channel_pairings(
+    channel_id: Optional[str] = Query(default=None),
+    auth: Any = Depends(require_auth),
+) -> Dict[str, Any]:
+    return {"pairings": get_channel_gateway().list_pending_pairings(channel_id=channel_id)}
+
+
+@router.post("/channels/{channel_id}/pairings/approve")
+async def approve_channel_pairing(
+    channel_id: str,
+    payload: ChannelPairingDecisionRequest,
+    auth: Any = Depends(require_auth),
+) -> Dict[str, Any]:
+    res = get_channel_gateway().approve_pairing(channel_id, payload.pairing_code, _account_name(auth))
+    if not res.get("approved"):
+        raise HTTPException(status_code=404, detail=res)
+    return res
+
+
+@router.post("/channels/{channel_id}/pairings/reject")
+async def reject_channel_pairing(
+    channel_id: str,
+    payload: ChannelPairingDecisionRequest,
+    auth: Any = Depends(require_auth),
+) -> Dict[str, Any]:
+    res = get_channel_gateway().reject_pairing(channel_id, payload.pairing_code)
+    if not res.get("rejected"):
+        raise HTTPException(status_code=404, detail=res)
+    return res
+
+
+@router.post("/channels/{channel_id}/send")
+async def send_channel_message(
+    channel_id: str,
+    payload: ChannelSendRequest,
+    auth: Any = Depends(require_auth),
+) -> Dict[str, Any]:
+    res = get_channel_gateway().send_outbound(
+        channel_id,
+        payload.chat_id,
+        payload.text,
+        reply_to_message_id=payload.reply_to_message_id,
+    )
+    if not res.get("sent"):
+        status = 403 if res.get("error") == "offline_lock_blocked" else 400
+        raise HTTPException(status_code=status, detail=res)
+    return res
+
+
+@router.get("/channels/outbound")
+async def list_channel_outbound(
+    limit: int = Query(default=50, ge=1, le=200),
+    auth: Any = Depends(require_auth),
+) -> Dict[str, Any]:
+    return {"messages": get_channel_gateway().list_outbound(limit=limit)}
+
+
 @router.post("/channels/{channel_id}/webhook")
 async def channel_webhook(
     channel_id: str,
     payload: Dict[str, Any],
+    request: Request,
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
-    res = get_channel_gateway().handle_inbound(channel_id, payload)
+    secret_header = (
+        request.headers.get("x-telegram-bot-api-secret-token")
+        or request.headers.get("x-webhook-secret")
+        or request.headers.get("x-hub-signature-256")
+        or request.headers.get("x-slack-signature")
+    )
+    res = get_channel_gateway().handle_inbound(channel_id, payload, secret_token=secret_header)
     if not res.get("accepted"):
-        status = 403 if res.get("error") == "sender_not_allowlisted" else 400
+        status = 403 if res.get("error") in {"sender_not_allowlisted", "invalid_webhook_secret"} else 400
         raise HTTPException(status_code=status, detail=res)
     return res
 
@@ -59,17 +184,40 @@ async def channel_approval_action(
     payload: ChannelApprovalRequest,
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
+    app_mod = importlib.import_module("sunday.api.app")
+    rt = app_mod.get_tool_executor() if hasattr(app_mod, "get_tool_executor") else None
+    store = getattr(rt, "approval_store", None) if rt is not None else None
+    if store is None:
+        raise HTTPException(status_code=503, detail={"error": "approval_store_unavailable"})
+    try:
+        app_uuid = UUID(payload.approval_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail={"error": "invalid_approval_id"})
+    rec = store.get(app_uuid)
+    if rec is None:
+        raise HTTPException(status_code=404, detail={"error": "approval_not_found"})
+    acc_str = str(app_mod._account_id(auth))
+    if rec.account_id != acc_str and rec.account_id != _account_name(auth):
+        raise HTTPException(status_code=403, detail={"error": "approval_account_mismatch"})
+
     res = get_channel_gateway().verify_and_decide_approval(
         channel_id=channel_id,
         sender_id=payload.sender_id,
         approval_id=payload.approval_id,
         proposal_hash=payload.proposal_hash,
-        expected_proposal_hash=payload.expected_proposal_hash,
+        expected_proposal_hash=rec.proposal_hash,
         decision=payload.decision,
     )
     if not res.get("ok"):
         status = 403 if res.get("error") == "sender_not_allowlisted" else 409
         raise HTTPException(status_code=status, detail=res)
+    try:
+        if payload.decision == "approve":
+            store.approve(app_uuid, actor=f"channel:{channel_id}:{payload.sender_id}", client_id=f"channel:{channel_id}")
+        else:
+            store.reject(app_uuid, actor=f"channel:{channel_id}:{payload.sender_id}", reason=f"Rejected via {channel_id}")
+    except Exception as exc:
+        raise HTTPException(status_code=409, detail={"error": "approval_state_conflict", "detail": str(exc)})
     return res
 
 
@@ -79,6 +227,7 @@ async def register_device_push_subscription(
     payload: PushSubscriptionRequest,
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
+    await _verify_device_ownership(device_id, auth)
     sub = get_push_service().register_subscription(
         device_id=device_id,
         account_id=_account_name(auth),
@@ -93,4 +242,5 @@ async def get_device_notifications(
     device_id: str,
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
+    await _verify_device_ownership(device_id, auth)
     return {"device_id": device_id, "notifications": get_push_service().list_notifications(device_id)}

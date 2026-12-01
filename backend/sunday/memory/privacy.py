@@ -28,6 +28,7 @@ SENSITIVE_CONTENT_PATTERNS = [
     re.compile(r"(?i)(?:api[\s_-]*key|access[\s_-]*token|secret[\s_-]*key|client[\s_-]*secret|pass[\s_-]*word|pass[\s_-]*wd|password|passwd|pwd)\s*(?::=|[:=])\s*(?:\"{1,3}|'{1,3})?([^\s,;'\"]{6,})(?:\"{1,3}|'{1,3})?"),
     re.compile(r"\b(?:sk-[a-zA-Z0-9]{20,}|xai-[a-zA-Z0-9]{20,}|ghp_[a-zA-Z0-9]{20,}|gho_[a-zA-Z0-9]{20,}|glpat-[a-zA-Z0-9_\-]{20,})\b"),
     re.compile(r"\bBearer\s+[a-zA-Z0-9_\-\.]{20,}\b", re.IGNORECASE),
+    re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----", re.MULTILINE),
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
     re.compile(r"\b(?:\d{4}[ -]?){3}\d{4}\b"),  # Credit card numbers
     re.compile(r"\b\d{3}-\d{2}-\d{4}\b"),         # SSN

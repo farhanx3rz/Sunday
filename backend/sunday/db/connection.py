@@ -25,6 +25,7 @@ def configure_sqlite_engine(engine: object) -> None:
             cursor.execute("PRAGMA journal_mode=WAL")
             cursor.execute("PRAGMA synchronous=NORMAL")
             cursor.execute("PRAGMA busy_timeout=30000")
+            cursor.execute("PRAGMA foreign_keys=ON")
         finally:
             cursor.close()
 
@@ -42,10 +43,18 @@ _engine_loop: asyncio.AbstractEventLoop | None = None
 def reset_engine() -> None:
     """Reset the engine and session factory for testing or reconfiguration."""
     global _engine, _session_factory, _engine_loop_id, _engine_loop
+    old_engine = _engine
     _engine = None
     _session_factory = None
     _engine_loop_id = None
     _engine_loop = None
+    if old_engine is not None:
+        try:
+            sync_eng = getattr(old_engine, "sync_engine", None)
+            if sync_eng is not None:
+                sync_eng.dispose()
+        except Exception:
+            pass
 
 
 def init_engine(database_url: Optional[str] = None) -> None:

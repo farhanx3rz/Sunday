@@ -271,7 +271,7 @@ async def test_local_mode_and_mid_session_offline_lock_browser_egress(tmp_path: 
             operating_mode="local",
             offline_lock="unlocked",
             idempotency_key=uuid4(),
-            extra_context={"require_device_connected": True, "approved_roots": [str(approved)]},
+            extra_context={"require_device_connected": True, "approved_roots": [str(approved)], "allowed_internal_hosts": ["127.0.0.1"]},
         )
         assert r_loop.success is True, r_loop.error
 
@@ -291,7 +291,7 @@ async def test_local_mode_and_mid_session_offline_lock_browser_egress(tmp_path: 
             operating_mode="local",
             offline_lock="unlocked",
             idempotency_key=uuid4(),
-            extra_context={"require_device_connected": True, "approved_roots": [str(approved)]},
+            extra_context={"require_device_connected": True, "approved_roots": [str(approved)], "allow_local_files": True},
         )
         assert r_file.success is True, r_file.error
 
@@ -459,7 +459,7 @@ async def test_local_db_redaction_secrets_passwords_and_base64_isolation(tmp_pat
         "ghp_DummyGitHubToken1234567890abcdef",
         "github_pat_11AAAAA01234567890abcdef_012345",
         "AKIAIOSFODNN7EXAMPLE",
-        "xoxb-" + "123456789012-" + "123456789012-AbCdEfGhIjKlMnOpQrStUvWx",
+        "xoxb-123456789012-123456789012-AbCdEfGhIjKlMnOpQrStUvWx",
         "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
         "sk-supersecretkey1234567890",
     ]
@@ -573,7 +573,7 @@ async def test_local_db_redaction_secrets_passwords_and_base64_isolation(tmp_pat
             account_id=str(account_id),
             device_id=dev.id,
             idempotency_key=uuid4(),
-            extra_context={"require_device_connected": True},
+            extra_context={"require_device_connected": True, "allowed_internal_hosts": ["127.0.0.1"]},
         )
         assert r1.success is True
 

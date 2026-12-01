@@ -34,7 +34,7 @@ def test_startup_discovery_and_dynamic_registration_without_editing_self_model()
     # Dynamically register a hypothetical future Phase 10 capability without editing self_model.py
     reg.register(
         {
-            "id": "automation.scheduler",
+            "id": "automation.custom_future_scheduler",
             "name": "Proactive Scheduler",
             "description": "Schedule approved recurring tasks.",
             "category": "automation",
@@ -62,7 +62,7 @@ def test_startup_discovery_and_dynamic_registration_without_editing_self_model()
     assert desktop_cap.operational is True
     vision_cap = next(c for c in sm.capabilities if c.id == "vision.perception")
     assert vision_cap.operational is True
-    sched_cap = next(c for c in sm.capabilities if c.id == "automation.scheduler")
+    sched_cap = next(c for c in sm.capabilities if c.id == "automation.custom_future_scheduler")
     assert sched_cap.operational is True
 
     # Offline Lock blocks cloud/non-offline capabilities immediately

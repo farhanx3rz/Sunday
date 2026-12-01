@@ -4,6 +4,7 @@ import {
   RefreshCw,
   Search,
   XCircle,
+  Zap,
 } from 'lucide-react'
 import { Spotlight } from './motion-primitives'
 import type {
@@ -18,6 +19,7 @@ import type {
 
 interface ModelsRoutingPanelProps {
   authenticated: boolean
+  backendUrl?: string
   intelligenceMode?: 'local' | 'online'
   providerConfig?: ProviderConfigStatus | null
   modelInfo: ModelRoutingInfo | null
@@ -38,6 +40,7 @@ interface ModelsRoutingPanelProps {
 
 export const ModelsRoutingPanel: React.FC<ModelsRoutingPanelProps> = ({
   authenticated,
+  backendUrl = 'http://127.0.0.1:8000',
   intelligenceMode = 'local',
   providerConfig = null,
   modelInfo,

@@ -70,7 +70,7 @@ class SkillValidator:
         if not _SEMVER_RE.match(definition.version):
             errors.append(f"Invalid version '{definition.version}'; expected semantic version e.g. 1.0.0")
 
-        if expected_integrity_hash:
+        if expected_integrity_hash is not None:
             actual_hash = compute_skill_integrity_hash(definition)
             if actual_hash != expected_integrity_hash:
                 errors.append(

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -95,7 +96,7 @@ def build_owner_and_daily_context(
     profile: Optional[PersonalProfile],
     recent_items: List[Any],
     *,
-    max_chars: int = 1200,
+    max_chars: int = 2400,
 ) -> str:
     """Leon-inspired compact OWNER + Daily Summary prompt tier with stale/expired filtering & recency sort."""
     lines: List[str] = ["## OWNER.md (Compact Profile)"]
@@ -110,7 +111,7 @@ def build_owner_and_daily_context(
             lines.append(f"- Preferences: {', '.join(str(x) for x in profile.communication_preferences[:4])}")
 
     now_utc = datetime.now(timezone.utc)
-    active_items: List[tuple[int, float, int, str]] = []
+    active_items: List[tuple[int, float, int, str, str]] = []
     for idx, item in enumerate(recent_items):
         is_dict = isinstance(item, dict)
         status = item.get("status") if is_dict else getattr(item, "status", None)
@@ -142,39 +143,49 @@ def build_owner_and_daily_context(
         content = item.get("content") if is_dict else getattr(item, "content", str(item))
         mtype_raw = item.get("memory_type") if is_dict else getattr(item, "memory_type", "episodic")
         mtype = str(getattr(mtype_raw, "value", mtype_raw) or "episodic").strip().lower()
-        clean = " ".join(str(content or "").split())[:140]
+        clean = " ".join(str(content or "").split())[:260]
         if clean:
             active_items.append((has_ts, ts_epoch, -idx, mtype, clean))
 
     if any(x[0] == 1 for x in active_items):
         active_items.sort(key=lambda x: (x[0], x[1], x[2]), reverse=True)
 
-    # Prioritize newest durable semantic/procedural facts (deduplicating older conflicting facts on the same subject)
+    # Prioritize newest durable semantic/procedural facts without dropping distinct attributes of the same project
     _subject_stop = {"is", "to", "in", "of", "on", "at", "by", "for", "an", "as", "or", "be", "we", "it", "the", "and", "was", "are"}
     raw_semantic = [x for x in active_items if x[3] in {"semantic", "procedural"}]
     semantic_rows: List[tuple[int, float, int, str, str]] = []
     superseded_semantic: set[str] = set()
     seen_subjects: List[set[str]] = []
+
+    def _is_same_subject_update(a: set[str], b: set[str]) -> bool:
+        if not a or not b:
+            return False
+        overlap = a & b
+        union = a | b
+        jaccard = len(overlap) / len(union) if union else 0.0
+        return jaccard >= 0.55 or (len(overlap) >= 2 and (len(overlap) / max(1, min(len(a), len(b)))) >= 0.6)
+
     for row in raw_semantic:
         toks = {t for t in re.findall(r"[a-z0-9]{2,}", row[4].lower()) if t not in _subject_stop and not t.isdigit()}
-        if any(len(toks & prev) >= 2 for prev in seen_subjects):
+        if any(_is_same_subject_update(toks, prev) for prev in seen_subjects):
             superseded_semantic.add(row[4])
             continue
         semantic_rows.append(row)
         seen_subjects.append(toks)
     episodic_rows = [x for x in active_items if x[3] not in {"semantic", "procedural"}]
-    selected: List[tuple[int, float, int, str, str]] = semantic_rows[:4] + episodic_rows[: max(2, 6 - len(semantic_rows[:4]))]
-    if len(selected) < 6:
+    max_items = 10
+    selected: List[tuple[int, float, int, str, str]] = semantic_rows[:7] + episodic_rows[: max(3, max_items - len(semantic_rows[:7]))]
+    if len(selected) < max_items:
         seen_clean = {x[4] for x in selected} | superseded_semantic
         for x in semantic_rows + episodic_rows:
             if x[4] not in seen_clean:
                 selected.append(x)
                 seen_clean.add(x[4])
-            if len(selected) >= 6:
+            if len(selected) >= max_items:
                 break
 
     lines.append("## DAILY.md (Recent Summary)")
-    for _, _, _, _, clean in selected[:6]:
+    for _, _, _, _, clean in selected[:max_items]:
         lines.append(f"- {clean}")
     joined = "\n".join(lines)
     if len(joined) > max_chars:
@@ -254,6 +265,7 @@ def _is_low_level_architecture_item(content: str, project_tag: Optional[str] = N
 def _normalize_conversation_id(
     conversation_id: Optional[str],
     account_id: Union[UUID, str],
+    owner_id: Optional[Union[UUID, str]] = None,
 ) -> str:
     """Normalize any conversation identifier into a valid UUID string for PGUILD/SQL storage."""
     raw = str(conversation_id or "").strip()
@@ -262,7 +274,8 @@ def _normalize_conversation_id(
     try:
         return str(UUID(raw))
     except ValueError:
-        return str(uuid5(NAMESPACE_URL, f"sunday-conversation:{account_id}:{raw}"))
+        scope = f"{account_id}:{owner_id}" if (owner_id is not None and str(owner_id) != str(account_id)) else f"{account_id}"
+        return str(uuid5(NAMESPACE_URL, f"sunday-conversation:{scope}:{raw}"))
 
 
 class CognitiveMemoryBridge:
@@ -316,6 +329,7 @@ class CognitiveMemoryBridge:
                 task_id=task_id,
                 min_relevance=min_relevance,
             )
+            await session.commit()
             items = list(bundle.items)
 
         # Cognee-style 1-hop graph neighbor expansion for associative recall
@@ -505,18 +519,89 @@ class CognitiveMemoryBridge:
                 except Exception as exc:
                     logger.warning("User profile memory recall degraded: %s", exc)
                     return []
-            # specific_recall: strict relevance threshold, no irrelevant high-importance fallback dump
+            # specific_recall: keep broad recall headroom for multi-fact queries and long workspace prompts
             try:
+                clean_query = re.sub(
+                    r"(?im)^\s*(?:working\s+directory|workspace(?:\s+directory)?)\s*:[^\r\n]*\r?\n?",
+                    "",
+                    message or "",
+                ).strip() or (message or "active goals and user preferences")
                 raw_recalled = await self.retrieve(
                     account_id=acc,
                     owner_id=own,
-                    query=message or "active goals and user preferences",
+                    query=clean_query,
                     is_online_model=is_online_model,
-                    limit=6,
-                    min_relevance=0.25,
+                    limit=12,
+                    min_relevance=0.18,
                     expand_graph=False,
                 )
-                return [r for r in raw_recalled if str(r.memory_type).lower() not in disabled][:6]
+                results = [r for r in raw_recalled if str(r.memory_type).lower() not in disabled][:12]
+                if re.search(
+                    r"(?<![a-z])(previous(?:ly|_value)?|prior|earlier|formerly|old|original|before|used\s+to|history|changed|updated(?:\s+from)?)(?![a-z])",
+                    clean_query,
+                    re.IGNORECASE,
+                ):
+                    try:
+                        allowed_sens = get_allowed_sensitivities(
+                            task_privacy=PrivacyLevel.INTERNAL,
+                            is_online_model=is_online_model,
+                        )
+                        now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
+                        q_toks = {t for t in re.findall(r"[a-z0-9]{3,}", clean_query.lower())}
+                        async with self.session_factory() as session:
+                            sup_stmt = (
+                                select(MemoryItem)
+                                .where(
+                                    MemoryItem.account_id == acc,
+                                    MemoryItem.owner_id == own,
+                                    MemoryItem.status.in_((MemoryStatus.ARCHIVED.value, "superseded")),
+                                    MemoryItem.sensitivity.in_(allowed_sens),
+                                    or_(MemoryItem.expires_at.is_(None), MemoryItem.expires_at > now_naive),
+                                )
+                                .order_by(MemoryItem.updated_at.desc())
+                                .limit(12)
+                            )
+                            sup_rows = list((await session.execute(sup_stmt)).scalars().all())
+                        existing_sup_ids = {str(r.id) for r in results}
+                        sup_added = 0
+                        for sup in sup_rows:
+                            sup_id = str(sup.id)
+                            sup_mtype = str(getattr(sup.memory_type, "value", sup.memory_type)).lower()
+                            if sup_id in existing_sup_ids or sup_mtype in disabled:
+                                continue
+                            sup_toks = {t for t in re.findall(r"[a-z0-9]{3,}", (sup.content or "").lower())}
+                            if q_toks and sup_toks and not (q_toks & sup_toks):
+                                continue
+                            sup_sens = str(getattr(sup.sensitivity, "value", sup.sensitivity)).lower()
+                            results.append(
+                                RecalledMemoryItem(
+                                    id=sup_id,
+                                    content=f"[Previously (superseded)]: {sup.content}",
+                                    memory_type=sup_mtype,
+                                    sensitivity=sup_sens,
+                                    importance=float(sup.importance or 0.5),
+                                    confidence=float(sup.confidence or 0.8),
+                                    score=0.72,
+                                    provenance=MemoryProvenance(
+                                        source_type="superseded_history",
+                                        source_id=sup.source_id,
+                                        created_at=sup.created_at,
+                                        confidence=float(sup.confidence or 0.8),
+                                        account_id=sup.account_id,
+                                        owner_id=sup.owner_id,
+                                    ),
+                                    created_at=sup.created_at,
+                                    updated_at=sup.updated_at,
+                                    version=int(sup.version or 1),
+                                )
+                            )
+                            existing_sup_ids.add(sup_id)
+                            sup_added += 1
+                            if sup_added >= 4:
+                                break
+                    except Exception as sup_exc:
+                        logger.warning("Superseded history recall degraded: %s", sup_exc)
+                return results
             except Exception as exc:
                 logger.warning("Conversational memory retrieval degraded: %s", exc)
                 return []
@@ -538,7 +623,7 @@ class CognitiveMemoryBridge:
             if history or not conversation_id:
                 return []
             try:
-                norm_conv_id = _normalize_conversation_id(conversation_id, acc)
+                norm_conv_id = _normalize_conversation_id(conversation_id, acc, owner_id=own)
                 async with self.session_factory() as session:
                     conv_stmt = select(Conversation).where(
                         Conversation.id == norm_conv_id,
@@ -602,7 +687,7 @@ class CognitiveMemoryBridge:
     ) -> tuple[str, str, str]:
         """Persist user & assistant messages with stable UUIDs scoped to (account_id, owner_id)."""
         acc, own = str(account_id), str(owner_id)
-        conv_id = _normalize_conversation_id(conversation_id, acc)
+        conv_id = _normalize_conversation_id(conversation_id, acc, owner_id=own)
         user_msg_id = str(uuid4())
         assistant_msg_id = str(uuid4())
 
@@ -949,7 +1034,29 @@ class CognitiveMemoryBridge:
         summary: str,
         success: bool,
     ) -> Optional[str]:
-        raw = f"Task ({'completed' if success else 'failed'}): {user_request[:180]} | Outcome: {summary[:300]}"
+        def _strip_sensitive_lines(text: str) -> str:
+            text_no_pem = re.sub(
+                r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
+                "",
+                text or "",
+                flags=re.MULTILINE,
+            )
+            kept: List[str] = []
+            for line in text_no_pem.splitlines():
+                low = line.lower()
+                if detect_sensitive_content(line) or any(
+                    tok in low for tok in ("ssn-", "do not share", "unrelated private", "medical reimbursement")
+                ):
+                    continue
+                kept.append(line)
+            return "\n".join(kept).strip()
+
+        safe_req = _strip_sensitive_lines(user_request)[:1200]
+        safe_sum = _strip_sensitive_lines(summary)[:600]
+        if not safe_req and not safe_sum:
+            logger.info("Skipping episodic memory write for task %s due to credential/private filter", task_id)
+            return None
+        raw = f"Task ({'completed' if success else 'failed'}): {safe_req} | Outcome: {safe_sum}"
         if detect_sensitive_content(raw):
             logger.info("Skipping episodic memory write for task %s due to credential pattern", task_id)
             return None
@@ -1171,7 +1278,14 @@ class CognitiveMemoryBridge:
             if not clean_text:
                 continue
             prefixed_content = f"[{source_label} | {loc}] {clean_text}"[:1800]
-            source_id = f"{source_label}#{loc}" + (f"@{sha_prefix}" if sha_prefix else "")
+            suffix = f"@{sha_prefix}" if sha_prefix else ""
+            max_prefix = 100 - len(suffix)
+            base_src = f"{source_label}#{loc}"
+            if len(base_src) > max_prefix:
+                digest = hashlib.sha256(base_src.encode("utf-8")).hexdigest()[:8]
+                keep = max(0, max_prefix - len(digest) - 1)
+                base_src = f"{base_src[:keep]}_{digest}" if keep > 0 else digest[:max_prefix]
+            source_id = f"{base_src}{suffix}"[:100]
             kg_info = extract_knowledge_triples(
                 prefixed_content,
                 memory_type="semantic",

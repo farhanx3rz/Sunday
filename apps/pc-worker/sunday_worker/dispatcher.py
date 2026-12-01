@@ -37,10 +37,15 @@ _SENSITIVE_ENV_PREFIXES = (
     "SUNDAY_WORKER_CREDENTIAL",
     "SUNDAY_API_TOKEN",
     "SUNDAY_MASTER_KEY",
+    "SUNDAY_ADMIN_TOKEN",
+    "SUNDAY_AUTH_TOKEN",
+    "SUNDAY_PASSWORD",
     "GROK_API_KEY",
     "OPENAI_API_KEY",
     "ANTHROPIC_API_KEY",
     "GEMINI_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "ELEVENLABS_API_KEY",
     "OMNIROUTE_API_KEY",
     "XAI_API_KEY",
 )
@@ -49,12 +54,18 @@ _SENSITIVE_ENV_EXACT = {
     "DATABASE_URL",
     "SQLALCHEMY_DATABASE_URI",
     "SUNDAY_ENCRYPTION_KEY",
+    "GITHUB_TOKEN",
 }
 
 
 def _truncate_output(text: str, limit: int = 8000) -> str:
     if len(text) <= limit:
         return text
+    head_len = min(2000, max(200, limit // 4))
+    tail_len = max(0, limit - head_len)
+    omitted = max(0, len(text) - head_len - tail_len)
+    if tail_len > 0:
+        return f"{text[:head_len]}\n... [truncated {omitted} chars] ...\n{text[-tail_len:]}"
     return text[:limit] + "\n... [truncated]"
 
 
@@ -140,6 +151,10 @@ def _execute_run_command(
         timeout = 300.0
 
     env = _scrubbed_worker_env()
+    if "pytest" in command.lower() and (Path(resolved_cwd) / "src").is_dir():
+        existing_pp = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = resolved_cwd + (os.pathsep + existing_pp if existing_pp else "")
+
     if sys.platform == "win32" and _is_detached_gui_command(command):
         try:
             proc = subprocess.Popen(
@@ -162,16 +177,36 @@ def _execute_run_command(
         except OSError as exc:
             raise ToolError("execution_failed", f"Failed to launch GUI command: {exc}", retryable=False) from exc
 
-    try:
-        proc = subprocess.run(
+    heredoc_match = (
+        re.match(
+            r"^\s*(?:python3?|py)\s+-\s*<<\s*['\"]?([A-Za-z0-9_]+)['\"]?\s*\r?\n(.*?)\r?\n\1\s*$",
             command,
-            shell=True,
-            cwd=resolved_cwd,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
+            flags=re.DOTALL,
         )
+        if sys.platform == "win32"
+        else None
+    )
+    try:
+        if heredoc_match is not None:
+            proc = subprocess.run(
+                [sys.executable, "-"],
+                input=heredoc_match.group(2),
+                cwd=resolved_cwd,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+        else:
+            proc = subprocess.run(
+                command,
+                shell=True,
+                cwd=resolved_cwd,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
     except subprocess.TimeoutExpired as exc:
         raise ToolError("timeout", f"Command timed out after {timeout:.1f}s", retryable=False) from exc
 

@@ -549,9 +549,26 @@ class AuditMiddleware:
             return
 
         start_time = time.time()
-        request_id = scope.get("headers", {}).get(b"x-request-id", b"").decode()
-        client_ip = scope.get("client", ("unknown", 0))[0]
-        user_agent = scope.get("headers", {}).get(b"user-agent", b"").decode()
+        raw_headers = scope.get("headers") or []
+        if isinstance(raw_headers, dict):
+            headers_map = {
+                (k.lower() if isinstance(k, bytes) else str(k).lower().encode()): (
+                    v if isinstance(v, bytes) else str(v).encode()
+                )
+                for k, v in raw_headers.items()
+            }
+        else:
+            headers_map = {}
+            for item in raw_headers:
+                if isinstance(item, (tuple, list)) and len(item) >= 2:
+                    k, v = item[0], item[1]
+                    k_b = k.lower() if isinstance(k, bytes) else str(k).lower().encode()
+                    v_b = v if isinstance(v, bytes) else str(v).encode()
+                    headers_map[k_b] = v_b
+        request_id = headers_map.get(b"x-request-id", b"").decode("utf-8", errors="replace")
+        client = scope.get("client")
+        client_ip = client[0] if isinstance(client, (tuple, list)) and len(client) > 0 else "unknown"
+        user_agent = headers_map.get(b"user-agent", b"").decode("utf-8", errors="replace")
         method = scope.get("method", "")
         path = scope.get("path", "")
 
@@ -575,7 +592,7 @@ class AuditMiddleware:
                     log_unauthorized_request(path, method, request_id, client_ip, user_agent)
                 elif status_code == 403:
                     log_cors_violation(
-                        scope.get("headers", {}).get(b"origin", b"").decode(),
+                        headers_map.get(b"origin", b"").decode("utf-8", errors="replace"),
                         path,
                         request_id,
                     )

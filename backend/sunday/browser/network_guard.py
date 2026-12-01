@@ -204,7 +204,8 @@ class BrowserNetworkGuard:
 
         is_explicit_internal = hostname in self.allowed_internal_hosts
 
-        if hostname in BLOCKED_METADATA_HOSTS and not is_explicit_internal:
+        # Metadata endpoints are ALWAYS blocked unconditionally regardless of allowed_internal_hosts
+        if hostname in BLOCKED_METADATA_HOSTS:
             raise BrowserNetworkError(
                 "ssrf_blocked",
                 f"Access to cloud metadata/internal host '{hostname}' is blocked",
@@ -227,7 +228,32 @@ class BrowserNetworkGuard:
 
         try:
             literal_ip = ipaddress.ip_address(hostname.strip("[]"))
-            if not is_explicit_internal:
+        except ValueError:
+            literal_ip = None
+            # Catch non-standard IPv4 notations (decimal 2130706433, shorthand 127.1, hex 0x7f000001, octal 0177.0.0.1)
+            if hostname.isdigit():
+                try:
+                    literal_ip = ipaddress.IPv4Address(int(hostname))
+                except ValueError:
+                    raise BrowserNetworkError(
+                        "ssrf_blocked",
+                        f"SSRF blocked for numeric IP host '{hostname}'",
+                        details={"hostname": hostname},
+                    )
+            elif all(part.startswith("0x") or part.isdigit() for part in hostname.split(".") if part) and "." in hostname:
+                try:
+                    packed = socket.inet_aton(hostname)
+                    literal_ip = ipaddress.IPv4Address(packed)
+                except OSError:
+                    pass
+            elif hostname.lower().startswith("0x"):
+                try:
+                    literal_ip = ipaddress.IPv4Address(int(hostname, 16))
+                except ValueError:
+                    pass
+
+        if literal_ip is not None:
+            if not is_explicit_internal or literal_ip.is_link_local:
                 reason = _is_forbidden_ip(str(literal_ip))
                 if reason:
                     raise BrowserNetworkError(
@@ -236,8 +262,6 @@ class BrowserNetworkGuard:
                         details={"hostname": hostname, "ip": str(literal_ip)},
                     )
             return raw, [str(literal_ip)]
-        except ValueError:
-            pass
 
         if hostname in {"localhost", "ip6-localhost", "localhost.localdomain"} and not is_explicit_internal:
             raise BrowserNetworkError(
@@ -248,7 +272,14 @@ class BrowserNetworkGuard:
 
         resolved_ips: List[str] = []
         if resolve_dns and not is_explicit_internal:
-            port = parsed.port or (443 if scheme == "https" else 80)
+            try:
+                port = parsed.port or (443 if scheme == "https" else 80)
+            except ValueError as exc:
+                raise BrowserNetworkError(
+                    "validation_error",
+                    f"URL '{raw}' has invalid port: {exc}",
+                    details={"url": raw[:256]},
+                ) from exc
             try:
                 resolved_ips = self.dns_resolver(hostname, port)
             except OSError as exc:

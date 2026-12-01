@@ -18,6 +18,8 @@ from sunday.files.contracts import (
     CreateFileOutput,
     DeleteFileInput,
     DeleteFileOutput,
+    EditFileInput,
+    EditFileOutput,
     FileEntryInfo,
     FileSearchInput,
     FileSearchOutput,
@@ -131,6 +133,7 @@ class LocalFilesystemWorkerAdapter:
             "files.read_metadata": self._read_metadata,
             "files.create": self._create,
             "files.write": self._write,
+            "files.edit": self._edit,
             "files.copy": self._copy,
             "files.move": self._move,
             "files.rename": self._rename,
@@ -241,21 +244,24 @@ class LocalFilesystemWorkerAdapter:
 
         size = target.stat().st_size
         if size > req.max_bytes:
-            raise ToolError(
-                "validation_error",
-                f"File size {size} exceeds read max_bytes bound {req.max_bytes}",
-            )
-        raw_bytes = target.read_bytes()
-        sha = hashlib.sha256(raw_bytes).hexdigest()
-        full_text = raw_bytes.decode(req.encoding, errors="replace")
-        sliced = full_text[req.offset_chars : req.offset_chars + req.max_chars]
-        truncated = (req.offset_chars + len(sliced)) < len(full_text)
+            with target.open("rb") as fh:
+                raw_bytes = fh.read(req.max_bytes)
+            sha = compute_file_sha256(target) if size <= 10 * 1024 * 1024 else hashlib.sha256(raw_bytes).hexdigest()
+            full_text = raw_bytes.decode(req.encoding, errors="replace")
+            sliced = full_text[req.offset_chars : req.offset_chars + req.max_chars]
+            truncated = True
+        else:
+            raw_bytes = target.read_bytes()
+            sha = hashlib.sha256(raw_bytes).hexdigest()
+            full_text = raw_bytes.decode(req.encoding, errors="replace")
+            sliced = full_text[req.offset_chars : req.offset_chars + req.max_chars]
+            truncated = (req.offset_chars + len(sliced)) < len(full_text)
         warnings = scan_untrusted_document_text(sliced)
         return ReadTextOutput(
             path=str(target),
             content=sliced,
             sha256=sha,
-            size_bytes=len(raw_bytes),
+            size_bytes=size,
             encoding=req.encoding,
             truncated=truncated,
             trust_level=TrustLevel.UNTRUSTED_DOCUMENT,
@@ -325,7 +331,7 @@ class LocalFilesystemWorkerAdapter:
             target,
             data,
             overwrite=req.overwrite,
-            create_parents=False,
+            create_parents=True,
             preserve_backup=req.preserve_backup,
             operation="write",
         )
@@ -338,6 +344,68 @@ class LocalFilesystemWorkerAdapter:
             size_bytes=target.stat().st_size,
             verified=True,
             overwrote_existing=existed,
+            rollback=rollback,
+            changed_resources=[str(target)],
+        ).model_dump(mode="json")
+
+    def _edit(self, raw_args: Dict[str, Any]) -> Dict[str, Any]:
+        req = EditFileInput.model_validate(raw_args)
+        target = self._guard.revalidate_before_operation(
+            req.path,
+            must_exist=True,
+            expected_sha256=req.expected_sha256,
+        )
+        if not target.is_file():
+            raise ToolError("validation_error", f"Edit target is not a file: {target}")
+
+        try:
+            original = target.read_bytes().decode(req.encoding)
+        except (UnicodeDecodeError, LookupError) as exc:
+            raise ToolError("validation_error", f"Unable to decode {target} as {req.encoding}: {exc}") from exc
+
+        match_old = req.old_text
+        match_new = req.new_text
+        occurrences = original.count(match_old)
+        if occurrences == 0 and "\r\n" in original and "\r\n" not in match_old:
+            crlf_old = match_old.replace("\n", "\r\n")
+            crlf_count = original.count(crlf_old)
+            if crlf_count > 0:
+                match_old = crlf_old
+                match_new = match_new.replace("\n", "\r\n")
+                occurrences = crlf_count
+        if occurrences == 0:
+            raise ToolError("validation_error", f"old_text not found in {target}")
+        if occurrences > 1 and not req.replace_all:
+            raise ToolError(
+                "validation_error",
+                f"old_text matched {occurrences} locations in {target}; provide more context or set replace_all=true",
+            )
+
+        updated = (
+            original.replace(match_old, match_new)
+            if req.replace_all
+            else original.replace(match_old, match_new, 1)
+        )
+        replacements = occurrences if req.replace_all else 1
+        data = updated.encode(req.encoding)
+        expected_sha = hashlib.sha256(data).hexdigest()
+        rollback = self._guard.stage_and_atomic_write(
+            target,
+            data,
+            overwrite=True,
+            create_parents=False,
+            preserve_backup=req.preserve_backup,
+            operation="edit",
+        )
+        actual_sha = compute_file_sha256(target)
+        if not target.is_file() or actual_sha != expected_sha:
+            raise ToolError("verification_failed", f"Edited file verification failed for {target}")
+        return EditFileOutput(
+            path=str(target),
+            replacements=replacements,
+            sha256=actual_sha,
+            size_bytes=target.stat().st_size,
+            verified=True,
             rollback=rollback,
             changed_resources=[str(target)],
         ).model_dump(mode="json")

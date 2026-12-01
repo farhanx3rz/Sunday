@@ -106,8 +106,8 @@ class TestTier5AdversarialLoopAndDAGHardening:
         with pytest.raises(ValueError, match="immutable"):
             engine.replan(graph, failed_step_id="2", new_steps=[mutated_s1])
 
-        # Exhaust remaining 4 replans (1 was consumed above before immutability check)
-        for i in range(4):
+        # Exhaust all 5 replans (rejected immutability violation above does not consume a replan slot)
+        for i in range(5):
             replacement = PlanStep(step_id="2", description=f"Retry {i}", depends_on=["1"], success_criteria=["ok"])
             graph = engine.replan(graph, failed_step_id="2", new_steps=[replacement])
 

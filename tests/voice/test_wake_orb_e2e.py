@@ -1978,3 +1978,37 @@ def test_host_wake_monitor_mic_recovery_and_rate_limited_no_dev_warnings(caplog:
     assert fake_winmm.close_calls >= 1
 
 
+def test_deleted_this_file_stt_tense_slip_matches_delete_selection(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+
+    monkeypatch.setattr(
+        fast_actor,
+        "_foreground_window_meta",
+        lambda: {
+            "hwnd": 303,
+            "title": "Downloads",
+            "class_name": "CabinetWClass",
+            "process_name": "explorer.exe",
+            "screen_width": 1920,
+            "screen_height": 1080,
+            "cursor": [500, 500],
+            "visible_windows": [],
+        },
+    )
+    app_mod_cur = sys.modules.get("sunday.api.app")
+    if app_mod_cur is not None and getattr(app_mod_cur, "settings", None) is not None:
+        monkeypatch.setattr(app_mod_cur.settings, "autonomy_mode", "restricted")
+    monkeypatch.setenv("SUNDAY_AUTONOMY_MODE", "restricted")
+    res_restricted = fast_actor.execute_fast_screen_command("deleted this file", dry_run=True)
+    assert res_restricted["handled_fast"] is True
+    assert res_restricted["action"] == "delete_requires_full_autonomy"
+
+    if app_mod_cur is not None and getattr(app_mod_cur, "settings", None) is not None:
+        monkeypatch.setattr(app_mod_cur.settings, "autonomy_mode", "full_autonomy")
+    monkeypatch.setenv("SUNDAY_AUTONOMY_MODE", "full_autonomy")
+    res_full = fast_actor.execute_fast_screen_command("deleted this file", dry_run=True)
+    assert res_full["handled_fast"] is True
+    assert res_full["action"] == "delete_selection"
+
+
+

@@ -1,7 +1,6 @@
 """Application configuration with security settings separated from regular settings."""
 
 import json
-import secrets
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, List, Set, Union
@@ -193,36 +192,11 @@ class Settings(BaseSettings):
         return []
 
 
-def _get_or_create_local_secret_key() -> str:
-    """Generate and persist a random local secret key on first run (never ship a static dev secret)."""
-    import os
-
-    env_val = (os.environ.get("SUNDAY_SECRET_KEY") or os.environ.get("SECRET_KEY") or "").strip()
-    if env_val:
-        return env_val
-    secret_path = Path.home() / ".sunday" / "secret_key"
-    try:
-        if secret_path.exists():
-            stored = secret_path.read_text(encoding="utf-8").strip()
-            if len(stored) >= 32:
-                return stored
-        secret_path.parent.mkdir(parents=True, exist_ok=True)
-        generated = secrets.token_hex(32)
-        secret_path.write_text(generated, encoding="utf-8")
-        try:
-            os.chmod(secret_path, 0o600)
-        except OSError:
-            pass
-        return generated
-    except OSError:
-        return secrets.token_hex(32)
-
-
 class SecretSettings(BaseSettings):
     """Sensitive settings that should never be logged or exposed in diagnostics."""
 
     secret_key: str = Field(
-        default_factory=_get_or_create_local_secret_key,
+        default="dev-secret-change-in-production",
         validation_alias=AliasChoices("SUNDAY_SECRET_KEY", "SECRET_KEY", "secret_key"),
     )
     auth_token_ttl_seconds: int = Field(

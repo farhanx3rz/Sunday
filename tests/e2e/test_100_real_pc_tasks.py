@@ -761,7 +761,12 @@ async def test_category_e_real_stt_recovery_and_tier2_plans(task_id: int, pc_san
             },
         )
         res = await voice_fast_assist(
-            {"transcript": "Sunday please run my requested multi-step workflow right now", "include_screen": False},
+            {
+                "transcript": "Sunday please run my requested multi-step workflow right now",
+                "include_screen": False,
+                "autonomy_mode": "full_autonomy",
+                "base_dir": base,
+            },
             auth=SimpleNamespace(name="desktop"),
         )
         assert res["action"] == "tool_multi_step_plan"

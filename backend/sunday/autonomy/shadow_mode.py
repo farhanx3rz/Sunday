@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 from datetime import datetime, timezone
 import difflib
 import hashlib
@@ -14,12 +15,28 @@ import threading
 from typing import Any, Dict, List, Optional
 import uuid
 
-from sunday.desktop.pc_actions import execute_pc_tool
+from sunday.desktop.pc_actions import execute_pc_tool, resolve_user_path
 from ._chain_utils import canonical_json, connect_wal, resolve_autonomy_db
 
 
 TRUSTED_SHADOW_CLASSES = frozenset({"files_mutation", "directory_ops", "code_patch"})
 DISABLED_SHADOW_CLASSES = frozenset({"external_network_mutation", "irreversible_os_admin"})
+SHADOW_ALLOWED_TOOLS = frozenset({
+    "read_file",
+    "write_file",
+    "append_file",
+    "create_dir",
+    "list_dir",
+    "find_files",
+    "search_files",
+    "copy_file",
+    "move_file",
+    "rename_path",
+    "delete_path",
+    "zip_path",
+    "unzip_path",
+    "file_info",
+})
 
 
 def _snapshot_tree(root: Path) -> Dict[str, Dict[str, Any]]:
@@ -57,7 +74,7 @@ class ShadowModeRunner:
 
     def _init_db(self) -> None:
         with self._lock:
-            with connect_wal(self.db_path) as conn:
+            with closing(connect_wal(self.db_path)) as conn:
                 conn.executescript(
                     """
                     CREATE TABLE IF NOT EXISTS shadow_runs (
@@ -81,7 +98,7 @@ class ShadowModeRunner:
         if cls_key in DISABLED_SHADOW_CLASSES or (cls_key not in TRUSTED_SHADOW_CLASSES):
             return {"enabled": False, "reason": f"Shadow simulation disabled for '{cls_key}' (insufficient prediction fidelity)."}
         with self._lock:
-            with connect_wal(self.db_path) as conn:
+            with closing(connect_wal(self.db_path)) as conn:
                 rows = conn.execute(
                     "SELECT accuracy_score FROM shadow_runs WHERE task_class = ? AND accuracy_score IS NOT NULL ORDER BY seq DESC LIMIT 20",
                     (cls_key,),
@@ -111,7 +128,7 @@ class ShadowModeRunner:
         if not gate["enabled"]:
             evidence = {"disabled_reason": gate["reason"], "files_created": [], "files_modified": [], "files_deleted": [], "steps": []}
             with self._lock:
-                with connect_wal(self.db_path) as conn:
+                with closing(connect_wal(self.db_path)) as conn:
                     conn.execute(
                         "INSERT INTO shadow_runs(shadow_id, task_class, enabled, predicted_evidence_json, created_at) VALUES (?, ?, 0, ?, ?)",
                         (sid, cls_key, canonical_json(evidence), now),
@@ -158,12 +175,29 @@ class ShadowModeRunner:
                         else {k: v for k, v in step.items() if k not in {"tool", "tool_id"}}
                     )
                 )
-                for path_key in ("path", "src", "dst", "target"):
+                if t_name not in SHADOW_ALLOWED_TOOLS:
+                    all_ok = False
+                    escape_blocked = True
+                    step_predictions.append({
+                        "step": idx,
+                        "tool": t_name,
+                        "ok": False,
+                        "predicted_summary": f"Blocked: tool '{t_name}' is not permitted inside shadow file sandbox.",
+                        "predicted_path": "",
+                    })
+                    break
+                sandbox_resolved = sandbox_root.resolve()
+                for path_key in ("path", "src", "dst", "target", "arg", "extra", "dst_zip", "dst_dir", "cwd"):
                     if path_key in raw_args and raw_args[path_key]:
-                        cand = (sandbox_root / str(raw_args[path_key])).resolve()
+                        raw_p = str(raw_args[path_key]).strip()
+                        if path_key == "extra" and t_name not in {"copy_file", "move_file", "rename_path", "zip_path", "unzip_path"}:
+                            continue
                         try:
-                            cand.relative_to(sandbox_root.resolve())
-                        except ValueError:
+                            cand_raw = (sandbox_root / raw_p).resolve()
+                            cand_user = resolve_user_path(raw_p, base_dir=str(sandbox_root)).resolve()
+                            cand_raw.relative_to(sandbox_resolved)
+                            cand_user.relative_to(sandbox_resolved)
+                        except (ValueError, OSError):
                             escape_blocked = True
                 if escape_blocked:
                     all_ok = False
@@ -229,7 +263,7 @@ class ShadowModeRunner:
                 + f"; predicted verification: {'PASS' if all_ok else 'FAIL'}."
             )
             with self._lock:
-                with connect_wal(self.db_path) as conn:
+                with closing(connect_wal(self.db_path)) as conn:
                     conn.execute(
                         "INSERT INTO shadow_runs(shadow_id, task_class, enabled, predicted_evidence_json, created_at) VALUES (?, ?, 1, ?, ?)",
                         (sid, cls_key, canonical_json(evidence), now),
@@ -257,7 +291,7 @@ class ShadowModeRunner:
         verification_passed: bool = True,
     ) -> Dict[str, Any]:
         with self._lock:
-            with connect_wal(self.db_path) as conn:
+            with closing(connect_wal(self.db_path)) as conn:
                 row = conn.execute("SELECT * FROM shadow_runs WHERE shadow_id = ?", (shadow_id,)).fetchone()
                 if row is None:
                     raise KeyError(f"Unknown shadow_id: {shadow_id}")
@@ -300,7 +334,7 @@ class ShadowModeRunner:
 
     def get_run(self, shadow_id: str) -> Optional[Dict[str, Any]]:
         with self._lock:
-            with connect_wal(self.db_path) as conn:
+            with closing(connect_wal(self.db_path)) as conn:
                 r = conn.execute("SELECT * FROM shadow_runs WHERE shadow_id = ?", (shadow_id,)).fetchone()
         if r is None:
             return None
@@ -316,7 +350,7 @@ class ShadowModeRunner:
 
     def get_accuracy_report(self, *, limit: int = 30) -> Dict[str, Any]:
         with self._lock:
-            with connect_wal(self.db_path) as conn:
+            with closing(connect_wal(self.db_path)) as conn:
                 rows = conn.execute("SELECT * FROM shadow_runs ORDER BY seq DESC LIMIT ?", (max(1, int(limit)),)).fetchall()
                 agg_rows = conn.execute(
                     "SELECT task_class, COUNT(*) as cnt, AVG(accuracy_score) as avg_acc FROM shadow_runs WHERE accuracy_score IS NOT NULL GROUP BY task_class"

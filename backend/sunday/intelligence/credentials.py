@@ -113,9 +113,17 @@ class EncryptedCredentialStore:
         serialized = json.dumps(data, separators=(",", ":")).encode("utf-8")
         token = cls._build_fernet().encrypt(serialized)
         tmp_path = path.with_suffix(path.suffix + ".tmp")
-        with open(tmp_path, "wb") as handle:
-            handle.write(token)
-        os.replace(tmp_path, path)
+        try:
+            with open(tmp_path, "wb") as handle:
+                handle.write(token)
+            os.replace(tmp_path, path)
+        except Exception:
+            try:
+                if tmp_path.exists():
+                    tmp_path.unlink()
+            except OSError:
+                pass
+            raise
         cls._payload_cache = None
 
     @classmethod

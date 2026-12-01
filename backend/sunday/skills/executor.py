@@ -194,7 +194,7 @@ class SkillService:
         rec = await self.repo.get_skill(str(account_id), skill_id, version=version)
         if rec is None:
             return None, SkillValidationResult(valid=False, errors=["Skill not found"])
-        if rec.lifecycle_state == SkillLifecycleState.REVOKED:
+        if rec.trust_state == SkillTrustState.REVOKED or rec.lifecycle_state == SkillLifecycleState.REVOKED:
             return rec, SkillValidationResult(valid=False, errors=["Skill has been revoked"])
 
         val = run_declarative_skill_tests(rec.definition, self.validator)
@@ -267,7 +267,7 @@ class SkillService:
         rec = await self.repo.get_skill(str(account_id), skill_id, version=version)
         if rec is None:
             return None
-        if rec.trust_state != SkillTrustState.APPROVED or rec.lifecycle_state == SkillLifecycleState.REVOKED:
+        if rec.trust_state != SkillTrustState.APPROVED or rec.lifecycle_state == SkillLifecycleState.REVOKED or rec.trust_state == SkillTrustState.REVOKED:
             raise SkillSecurityError("Skill must be validated and approved before enabling")
         val = run_declarative_skill_tests(rec.definition, self.validator)
         hash_check = self.validator.validate(rec.definition, expected_integrity_hash=rec.integrity_hash)
@@ -312,6 +312,11 @@ class SkillService:
         version: Optional[str] = None,
         reason: Optional[str] = None,
     ) -> Optional[SkillRecord]:
+        existing = await self.repo.get_skill(str(account_id), skill_id, version=version)
+        if existing is None:
+            return None
+        if existing.trust_state == SkillTrustState.REVOKED or existing.lifecycle_state == SkillLifecycleState.REVOKED:
+            return existing
         rec = await self.repo.update_fields(
             str(account_id),
             skill_id,
@@ -366,6 +371,11 @@ class SkillService:
         *,
         version: Optional[str] = None,
     ) -> Optional[SkillRecord]:
+        existing = await self.repo.get_skill(str(account_id), skill_id, version=version)
+        if existing is None:
+            return None
+        if existing.trust_state == SkillTrustState.REVOKED or existing.lifecycle_state == SkillLifecycleState.REVOKED:
+            raise SkillSecurityError("Cannot review a revoked skill")
         now = datetime.now(timezone.utc).replace(tzinfo=None)
         return await self.repo.update_fields(
             str(account_id),
@@ -428,8 +438,23 @@ class SkillService:
         step_outcomes: List[SkillStepOutcome] = []
         provided_inputs = dict(inputs or {})
 
+        # Pre-render and validate all step templates against escalation patterns before side effects
+        import json as _json
+        from sunday.skills.validator import _FORBIDDEN_CODE_OR_ESCALATION_PATTERNS
+
+        rendered_steps: List[tuple[Any, Dict[str, Any]]] = []
         for step in rec.definition.steps:
             rendered_args = render_skill_template(step.argument_template, provided_inputs)
+            serialized_args = _json.dumps(rendered_args, sort_keys=True, default=str)
+            for label, pat in _FORBIDDEN_CODE_OR_ESCALATION_PATTERNS:
+                if pat.search(serialized_args):
+                    raise SkillSecurityError(f"Rendered skill input failed security check ({label}) on step '{step.step_id}'")
+            rendered_steps.append((step, rendered_args))
+
+        pending_approval_id = approval_id
+        pending_approval_receipt = approval_receipt
+
+        for step, rendered_args in rendered_steps:
             proposal = ActionProposal(
                 tool_id=step.tool_id,
                 arguments=rendered_args,
@@ -444,6 +469,24 @@ class SkillService:
                 extra_ctx["approved_roots"] = list(approved_roots)
 
             step_idem_key = uuid.uuid5(resolved_task_id, f"{rec.skill_id}:{rec.version}:{step.step_id}")
+            step_app_id = None
+            step_app_rcpt = None
+            if pending_approval_id is not None or pending_approval_receipt is not None:
+                # Only attach one-time approval to a step whose contract or approval record matches it
+                contract = self.validator.tool_registry.get(step.tool_id)
+                rec_app = None
+                store = getattr(self.tool_executor, "approval_store", None)
+                if store is not None:
+                    rec_app = store.get(pending_approval_id) if pending_approval_id else store.get_by_receipt(str(pending_approval_receipt))
+                if (rec_app is not None and rec_app.tool_id == step.tool_id) or (
+                    rec_app is None and contract is not None and (contract.requires_explicit_approval or contract.side_effect_class.value != "read_only")
+                ):
+                    step_app_id = pending_approval_id
+                    step_app_rcpt = pending_approval_receipt
+                    if rec_app is None or rec_app.one_time_use:
+                        pending_approval_id = None
+                        pending_approval_receipt = None
+
             res = await self.tool_executor.execute(
                 proposal,
                 task_id=resolved_task_id,
@@ -454,8 +497,8 @@ class SkillService:
                 operating_mode=norm_mode,
                 offline_lock=offline_lock,
                 idempotency_key=step_idem_key,
-                approval_id=approval_id,
-                approval_receipt=approval_receipt,
+                approval_id=step_app_id,
+                approval_receipt=step_app_rcpt,
                 extra_context=extra_ctx,
             )
             step_outcomes.append(

@@ -754,6 +754,9 @@ class MarkItDownConversionAdapter:
 
         if resp is None:
             raise ToolError("conversion_failed", f"No response returned for '{normalized_url}'")
+        if 300 <= resp.status_code < 400 and resp.headers.get("Location"):
+            resp.close()
+            raise ToolError("conversion_failed", f"Too many redirects fetching '{normalized_url}'")
         try:
             resp.raise_for_status()
             buf = bytearray()

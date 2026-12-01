@@ -108,8 +108,9 @@ def describe_proposal_for_human(
         reversible = not overwrite
         impact = f"Modifying '{target}' ({mode_desc}, {len(str(args.get('content', '')))} chars)"
     elif tid == "files.move":
-        dst = str(args.get("destination") or args.get("dest") or "destination")
-        summary = f"Move '{args.get('source', target)}' to '{dst}' — {'overwrite' if overwrite else 'reversible, no overwrite'}"
+        src = str(args.get("source_path") or args.get("source") or target)
+        dst = str(args.get("destination_path") or args.get("destination") or args.get("dest") or "destination")
+        summary = f"Move '{src}' to '{dst}' — {'overwrite' if overwrite else 'reversible, no overwrite'}"
         reversible = not overwrite
         impact = f"Relocates file path within approved root ({'replaces target' if overwrite else 'non-destructive move'})"
     elif tid == "system.run_command":
@@ -162,7 +163,22 @@ class ApprovalStore:
         self._sync_engine = None
         self._sync_sessions: Optional[sessionmaker[Session]] = None
         if sync_db_url:
-            self._sync_engine = create_engine(to_sync_db_url(sync_db_url), pool_pre_ping=True)
+            sync_url = to_sync_db_url(sync_db_url)
+            connect_args = {"timeout": 30.0} if sync_url.startswith("sqlite") else {}
+            self._sync_engine = create_engine(sync_url, pool_pre_ping=True, connect_args=connect_args)
+            if sync_url.startswith("sqlite"):
+                from sqlalchemy import event
+
+                @event.listens_for(self._sync_engine, "connect")
+                def _set_sqlite_pragmas(dbapi_conn, _rec) -> None:
+                    cur = dbapi_conn.cursor()
+                    try:
+                        cur.execute("PRAGMA busy_timeout = 5000")
+                        cur.execute("PRAGMA journal_mode = WAL")
+                    except Exception:
+                        pass
+                    finally:
+                        cur.close()
             self._sync_sessions = sessionmaker(self._sync_engine, expire_on_commit=False)
 
     @staticmethod
@@ -338,9 +354,9 @@ class ApprovalStore:
 
     def get(self, approval_id: UUID) -> Optional[ProposalApprovalRecord]:
         with self._lock:
-            rec = self._records.get(approval_id)
+            rec = self._load_record_by_id(approval_id) if self._sync_sessions is not None else self._records.get(approval_id)
             if rec is None:
-                rec = self._load_record_by_id(approval_id)
+                rec = self._records.get(approval_id)
             if rec and rec.status == ApprovalStatus.PENDING and rec.expires_at <= self._now():
                 rec.status = ApprovalStatus.EXPIRED
                 self._persist_record(rec)
@@ -462,6 +478,8 @@ class ApprovalStore:
         target_binding: Optional[str],
         account_id: str,
         execution_location: str,
+        task_id: Optional[UUID] = None,
+        step_id: Optional[str] = None,
     ) -> ProposalApprovalRecord:
         """Recompute bound hash immediately before execution and consume one-time approval."""
         with self._lock:
@@ -478,6 +496,10 @@ class ApprovalStore:
 
             if rec.account_id != account_id:
                 raise ToolError("permission_denied", "Approval account scope mismatch")
+            if task_id is not None and rec.task_id != task_id:
+                raise ToolError("permission_denied", "Approval task scope mismatch")
+            if step_id is not None and rec.step_id != str(step_id):
+                raise ToolError("permission_denied", "Approval step scope mismatch")
 
             if approval_receipt and rec.approval_receipt != approval_receipt:
                 raise ToolError("permission_denied", "Approval receipt mismatch")

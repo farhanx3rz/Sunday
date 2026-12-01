@@ -739,7 +739,7 @@ class TestPhase3ToolContracts:
     def test_all_61_contracts_discovered_and_match_frozen_snapshot(self) -> None:
         reg = create_default_tool_registry()
         live_ids = [c.tool_id for c in reg.list_tools()]
-        assert len(live_ids) == 61, f"Expected 61 live tool contracts, found {len(live_ids)}"
+        assert len(live_ids) == 66, f"Expected 66 live tool contracts, found {len(live_ids)}"
         frozen_path = os.environ.get("SUNDAY_FROZEN_CONTRACTS_FILE", "").strip()
         if frozen_path and Path(frozen_path).is_file():
             frozen = json.loads(Path(frozen_path).read_text(encoding="utf-8"))

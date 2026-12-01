@@ -313,9 +313,9 @@ class OpenAICompatibleProvider(ProviderAdapter):
                                     break
                                 try:
                                     chunk_json = json.loads(raw_data)
-                                    choices = chunk_json.get("choices", [])
-                                    if choices:
-                                        delta = choices[0].get("delta", {})
+                                    choices = chunk_json.get("choices") or []
+                                    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+                                        delta = choices[0].get("delta") or {}
                                         delta_text = delta.get("content") or delta.get("reasoning_content") or ""
                                         finish_reason = choices[0].get("finish_reason")
                                         if delta_text:
@@ -904,6 +904,161 @@ class SenseNovaProvider(OpenAICompatibleProvider):
                 )
             )
         return entries
+
+
+class BonsaiLocalProvider(OpenAICompatibleProvider):
+    """PrismML Ternary Bonsai 2.5 (27B) local inference provider via custom llama-server."""
+
+    DEFAULT_BASE_URL = "http://127.0.0.1:11435/v1"
+    DEFAULT_MODELS = ("bonsai-2.5-27b",)
+
+    def __init__(
+        self,
+        base_url: Optional[str] = None,
+        api_key: Optional[str] = "local-bonsai",
+        timeout: float = 120.0,
+    ) -> None:
+        import os
+
+        resolved_base_url = (
+            base_url
+            or os.environ.get("SUNDAY_BONSAI_BASE_URL")
+            or self.DEFAULT_BASE_URL
+        ).rstrip("/")
+
+        super().__init__(
+            base_url=resolved_base_url,
+            api_key=api_key,
+            timeout=timeout,
+            name="bonsai_local",
+            display_name="Bonsai 2.5 (PrismML)",
+            is_local=True,
+            supported_capabilities={
+                ModelCapability.TEXT_GENERATION,
+                ModelCapability.STREAMING,
+                ModelCapability.CODE,
+                ModelCapability.TOOL_CALLING,
+                ModelCapability.STRUCTURED_OUTPUT,
+            },
+        )
+
+    @classmethod
+    def infer_capabilities(cls, model_name: str) -> List[ModelCapability]:
+        return [
+            ModelCapability.TEXT_GENERATION,
+            ModelCapability.STREAMING,
+            ModelCapability.CODE,
+            ModelCapability.TOOL_CALLING,
+            ModelCapability.STRUCTURED_OUTPUT,
+        ]
+
+    @classmethod
+    def infer_metadata(cls, model_name: str) -> dict:
+        return {
+            "reasoning": True,
+            "gui_grounding": False,
+            "parameter_size": "26.9B",
+            "quantization_level": "PQ2_0",
+            "architecture": "qwen35_ternary",
+        }
+
+    @staticmethod
+    def _normalize_thinking_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
+        call_kwargs = dict(kwargs)
+        enable_thinking = call_kwargs.pop("enable_thinking", None)
+        think = call_kwargs.pop("think", None)
+        if (enable_thinking is False or think is False) and "chat_template_kwargs" not in call_kwargs:
+            call_kwargs["chat_template_kwargs"] = {"enable_thinking": False}
+        return call_kwargs
+
+    async def generate(
+        self,
+        prompt: str,
+        model: str,
+        temperature: float = 0.7,
+        max_tokens: Optional[int] = None,
+        **kwargs: Any,
+    ) -> GenerationResult:
+        """Generate completion with optional thinking suppression for fast interactive turns."""
+        call_kwargs = self._normalize_thinking_kwargs(kwargs)
+        res = await super().generate(
+            prompt=prompt,
+            model=model,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            **call_kwargs,
+        )
+        res.text = SenseNovaProvider._strip_think_tags(res.text)
+        return res
+
+    async def stream(
+        self,
+        prompt: str,
+        model: str,
+        temperature: float = 0.7,
+        max_tokens: Optional[int] = None,
+        **kwargs: Any,
+    ) -> AsyncIterator[StreamChunk]:
+        """Stream completion while forwarding thinking toggle."""
+        call_kwargs = self._normalize_thinking_kwargs(kwargs)
+        async for chunk in super().stream(
+            prompt=prompt,
+            model=model,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            **call_kwargs,
+        ):
+            yield chunk
+
+    async def health(self, model: Optional[str] = None) -> ProviderHealth:
+        """Check PrismML llama-server availability; treat any loaded GGUF model as backing bonsai-2.5-27b."""
+        result = await super().health(model=None)
+        if not result.healthy:
+            return result
+        if model:
+            models = await self.list_models()
+            available = bool(models) and (
+                model in models
+                or model in self.DEFAULT_MODELS
+                or any("sha256-103a11c94324029d8bae3f8152f30bba414730064cfb77438f8589db72e1aa85" in m for m in models)
+            )
+            return ProviderHealth(
+                healthy=available,
+                status=HealthStatus.AVAILABLE if available else HealthStatus.UNAVAILABLE,
+                message=f"Model '{model}' {'available' if available else 'not found'}",
+                details={"models": models[:10]},
+            )
+        return result
+
+    async def discover_models(self) -> List[ModelEntry]:
+        """Discover Bonsai 2.5 (27B) from the live PrismML llama-server."""
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                response = await client.get(f"{self.base_url}/models", headers=self._get_headers())
+                response.raise_for_status()
+                data = response.json().get("data", [])
+        except Exception:
+            return []
+        if not data:
+            return []
+        first_meta = data[0].get("meta") if isinstance(data[0], dict) else {}
+        n_ctx = int(first_meta.get("n_ctx") or 4096) if isinstance(first_meta, dict) else 4096
+        return [
+            ModelEntry(
+                id="bonsai_local:bonsai-2.5-27b",
+                name="bonsai-2.5-27b",
+                provider="bonsai_local",
+                capabilities=self.infer_capabilities("bonsai-2.5-27b"),
+                is_local=True,
+                health=ModelHealth.HEALTHY,
+                health_status=HealthStatus.AVAILABLE,
+                context_window=n_ctx,
+                input_modalities=["text"],
+                estimated_vram_mb=7500,
+                metadata_source="provider",
+                metadata=self.infer_metadata("bonsai-2.5-27b"),
+            )
+        ]
 
 
 class VLLMProvider(OpenAICompatibleProvider):

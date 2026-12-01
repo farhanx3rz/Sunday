@@ -419,7 +419,7 @@ describe('Sunday Mobile Phase A — Auth, Token Rotation & Logout', () => {
 
     try {
       render(<App />)
-      fireEvent.change(screen.getByPlaceholderText('http://10.0.2.2:8000'), {
+      fireEvent.change(screen.getByPlaceholderText('https://34.131.89.215.sslip.io'), {
         target: { value: 'http://192.168.1.250:8000' },
       })
       fireEvent.change(screen.getByPlaceholderText('Enter your Sunday password'), {

@@ -34,6 +34,7 @@ export interface AuthPageProps {
   backendOnline?: boolean | null
   userName?: string
   onAuthenticated: (token: string) => void | Promise<void>
+  onLocalAuthenticated?: (localToken: string | null) => void
 }
 
 function cn(...classes: (string | undefined | false | null)[]) {
@@ -154,24 +155,19 @@ function RotateTokenDialog({
 function ConnectForm({
   backendUrl,
   onAuthenticated,
+  onLocalAuthenticated,
   onPhase,
   showAdvanced = false,
   onOpenPairing,
 }: {
   backendUrl: string
   onAuthenticated: (token: string) => void | Promise<void>
+  onLocalAuthenticated?: (localToken: string | null) => void
   onPhase?: (phase: ConnectionPhase, errorDetail?: string | null) => void
   showAdvanced?: boolean
   onOpenPairing?: () => void
 }) {
   const [tokenInput, setTokenInput] = useState('')
-  const [nameInput, setNameInput] = useState(() => {
-    try {
-      return window.localStorage?.getItem('sunday_user_name') || ''
-    } catch {
-      return ''
-    }
-  })
   const [showToken, setShowToken] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -292,19 +288,35 @@ function ConnectForm({
       const resolvedToken =
         typeof valData?.token === 'string' && valData.token.trim() ? valData.token.trim() : token
 
-      const cleanName = nameInput.trim()
-      if (cleanName) {
+      let localToken: string | null = null
+      const isLoopback = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(
+        backendUrl.trim().replace(/\/+$/, ''),
+      )
+      if (!isLoopback) {
         try {
-          window.localStorage?.setItem('sunday_user_name', cleanName)
-        } catch {}
+          const localRes = await apiPost('http://127.0.0.1:8000', '/auth/validate', { token })
+          if (localRes.ok) {
+            const localData = await localRes.json().catch(() => ({}))
+            localToken =
+              typeof localData?.token === 'string' && localData.token.trim()
+                ? localData.token.trim()
+                : token
+          }
+        } catch {
+          // Local backend may be offline; cloud login still succeeds.
+        }
+      } else {
+        localToken = resolvedToken
       }
+
       try {
-        await storeToken(resolvedToken, cleanName || 'desktop')
+        await storeToken(resolvedToken, 'desktop')
       } catch (storageErr) {
         console.warn('Storage notification warning:', storageErr)
       }
 
       try {
+        onLocalAuthenticated?.(localToken)
         await onAuthenticated(resolvedToken)
       } catch (cbErr) {
         console.error('Session transition error:', cbErr)
@@ -313,7 +325,7 @@ function ConnectForm({
         setLoading(false)
       }
     },
-    [tokenInput, loading, backendUrl, onAuthenticated],
+    [tokenInput, loading, backendUrl, onAuthenticated, onLocalAuthenticated],
   )
 
   const handleRotateConfirm = async () => {
@@ -397,19 +409,6 @@ function ConnectForm({
 
       <form onSubmit={handleConnect} className={cn('space-y-4', error && 'sunday-shake')} noValidate>
         <div>
-          <div className="mb-3">
-            <label htmlFor={`${inputId}-name`} className="block text-[13px] font-medium text-white/75 mb-1.5">
-              Your Name <span className="text-white/40 font-normal">(optional)</span>
-            </label>
-            <input
-              id={`${inputId}-name`}
-              type="text"
-              className="sunday-input w-full px-3.5 py-2 rounded-lg text-white text-sm placeholder:text-white/30"
-              placeholder="e.g. Alex"
-              value={nameInput}
-              onChange={(e) => setNameInput(e.target.value)}
-            />
-          </div>
           <label htmlFor={inputId} className="block text-[13px] font-medium text-white/75 mb-2">
             Sunday Password
           </label>
@@ -956,7 +955,7 @@ function GetTokenForm({
   )
 }
 
-export function AuthPage({ backendUrl, backendOnline = null, userName, onAuthenticated }: AuthPageProps) {
+export function AuthPage({ backendUrl, backendOnline = null, userName, onAuthenticated, onLocalAuthenticated }: AuthPageProps) {
   const resolvedUserName = getUserDisplayName(userName)
   const [activeTab, setActiveTab] = useState<Tab>('connect')
   const [showAdvanced, setShowAdvanced] = useState(false)
@@ -1099,6 +1098,7 @@ export function AuthPage({ backendUrl, backendOnline = null, userName, onAuthent
                   <ConnectForm
                     backendUrl={backendUrl}
                     onAuthenticated={onAuthenticated}
+                    onLocalAuthenticated={onLocalAuthenticated}
                     onPhase={handlePhase}
                     showAdvanced={showAdvanced}
                     onOpenPairing={() => {

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import { ShieldCheck, ShieldAlert, TrendingUp, TrendingDown, Minus, AlertTriangle, CheckCircle2 } from 'lucide-react'
+import { getStoredToken } from '../credentialService'
 import type { AutonomyCategoryCard, AutonomyDashboardResponse, CalibrationReport } from '../types'
 
 interface Props {
@@ -24,9 +25,13 @@ export function TrustLedgerPanel({ backendUrl, authenticated }: Props) {
   const refresh = useCallback(async () => {
     if (!authenticated || !backendUrl) return
     try {
+      const token = await getStoredToken().catch(() => null)
+      const reqInit: RequestInit = token
+        ? { credentials: 'include', headers: { Authorization: `Bearer ${token}` } }
+        : { credentials: 'include' }
       const [autoRes, calRes] = await Promise.all([
-        fetch(`${backendUrl}/system/autonomy`, { credentials: 'include' }).catch(() => null),
-        fetch(`${backendUrl}/system/calibration`, { credentials: 'include' }).catch(() => null),
+        fetch(`${backendUrl}/system/autonomy`, reqInit).catch(() => null),
+        fetch(`${backendUrl}/system/calibration`, reqInit).catch(() => null),
       ])
       if (autoRes && autoRes.ok) {
         const data = (await autoRes.json().catch(() => null)) as AutonomyDashboardResponse | null
@@ -54,10 +59,13 @@ export function TrustLedgerPanel({ backendUrl, authenticated }: Props) {
     setBusyCat(card.category)
     setStatusMessage(null)
     try {
+      const token = await getStoredToken().catch(() => null)
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+      if (token) headers.Authorization = `Bearer ${token}`
       const res = await fetch(`${backendUrl}/system/autonomy/${encodeURIComponent(card.category)}/demote`, {
         method: 'POST',
         credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ reason: 'user_dashboard_demote' }),
       })
       if (res.ok) {
@@ -76,10 +84,13 @@ export function TrustLedgerPanel({ backendUrl, authenticated }: Props) {
     setKillBusy(true)
     setStatusMessage(null)
     try {
+      const token = await getStoredToken().catch(() => null)
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+      if (token) headers.Authorization = `Bearer ${token}`
       const res = await fetch(`${backendUrl}/system/autonomy/kill-switch`, {
         method: 'POST',
         credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ reason: 'user_trust_ledger_kill_switch' }),
       })
       if (res.ok) {

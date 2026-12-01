@@ -76,26 +76,47 @@ async def _http_get_json(
     params: Optional[Dict[str, Any]] = None,
     retry_422_429: bool = False,
 ) -> Any:
-    _check_egress(url)
     import asyncio as _asyncio
+    from urllib.parse import urljoin
 
-    async with httpx.AsyncClient(timeout=_DEFAULT_TIMEOUT, follow_redirects=True) as client:
-        for attempt in range(2 if retry_422_429 else 1):
-            resp = await client.get(url, headers=headers, params=params)
-            if retry_422_429 and attempt == 0 and resp.status_code in {422, 429}:
-                await _asyncio.sleep(0.9)
+    current_url = url
+    current_params = params
+    async with httpx.AsyncClient(timeout=_DEFAULT_TIMEOUT, follow_redirects=False) as client:
+        for _hop in range(5):
+            _check_egress(current_url)
+            for attempt in range(2 if retry_422_429 else 1):
+                resp = await client.get(current_url, headers=headers, params=current_params)
+                if retry_422_429 and attempt == 0 and resp.status_code in {422, 429}:
+                    await _asyncio.sleep(0.9)
+                    continue
+                if 300 <= resp.status_code < 400 and resp.headers.get("Location"):
+                    current_url = urljoin(current_url, resp.headers["Location"])
+                    current_params = None
+                    break
+                resp.raise_for_status()
+                return resp.json()
+            else:
                 continue
-            resp.raise_for_status()
-            return resp.json()
-    raise RuntimeError("unreachable")
+            continue
+    raise RuntimeError(f"Too many redirects fetching '{url}'")
 
 
 async def _http_get_text(url: str, *, headers: Dict[str, str], params: Optional[Dict[str, Any]] = None) -> str:
-    _check_egress(url)
-    async with httpx.AsyncClient(timeout=_DEFAULT_TIMEOUT, follow_redirects=True) as client:
-        resp = await client.get(url, headers=headers, params=params)
-        resp.raise_for_status()
-        return resp.text
+    from urllib.parse import urljoin
+
+    current_url = url
+    current_params = params
+    async with httpx.AsyncClient(timeout=_DEFAULT_TIMEOUT, follow_redirects=False) as client:
+        for _hop in range(5):
+            _check_egress(current_url)
+            resp = await client.get(current_url, headers=headers, params=current_params)
+            if 300 <= resp.status_code < 400 and resp.headers.get("Location"):
+                current_url = urljoin(current_url, resp.headers["Location"])
+                current_params = None
+                continue
+            resp.raise_for_status()
+            return resp.text
+    raise RuntimeError(f"Too many redirects fetching '{url}'")
 
 
 async def github_search(query: str, *, kind: str = "repositories", limit: int = 6) -> Dict[str, Any]:

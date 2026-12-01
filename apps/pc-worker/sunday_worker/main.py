@@ -269,6 +269,8 @@ class WorkerRuntime:
                 return
             inv_key = str(cancel.invocation_id)
             self._cancelled_invocations.add(inv_key)
+            if len(self._cancelled_invocations) > 1024:
+                self._cancelled_invocations.pop()
             running = self._active_tasks.get(inv_key)
             if running and not running.done():
                 running.cancel()
@@ -284,6 +286,7 @@ class WorkerRuntime:
 
             inv_key = str(envelope.invocation_id)
             if inv_key in self._cancelled_invocations:
+                self._cancelled_invocations.discard(inv_key)
                 reject = DeviceTaskReject(
                     correlation_id=envelope.correlation_id,
                     device_id=envelope.device_id,
@@ -464,15 +467,18 @@ async def _run(config: WorkerConfig, credential: str) -> None:
             while transport.connected and not _offline_locked():
                 await asyncio.sleep(30)
                 if transport.connected and not _offline_locked():
-                    await send(
-                        DeviceHeartbeat(
-                            correlation_id=config.device_id,
-                            device_id=config.device_id,
-                            credential_epoch=config.credential_epoch,
-                            capabilities=runtime.advertised_capabilities(),
-                            active_invocation_ids=list(runtime._active_tasks.keys())[:16],
-                        ).model_dump(mode="json")
-                    )
+                    try:
+                        await send(
+                            DeviceHeartbeat(
+                                correlation_id=config.device_id,
+                                device_id=config.device_id,
+                                credential_epoch=config.credential_epoch,
+                                capabilities=runtime.advertised_capabilities(),
+                                active_invocation_ids=list(runtime._active_tasks.keys())[:16],
+                            ).model_dump(mode="json")
+                        )
+                    except Exception:
+                        break
 
         beats_task = asyncio.create_task(beats())
 

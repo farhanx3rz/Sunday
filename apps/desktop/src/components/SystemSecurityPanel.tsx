@@ -1,8 +1,11 @@
 import React, { useState } from 'react'
 import { IntelligenceInspector } from './IntelligenceInspector'
 import { TrustLedgerPanel } from './TrustLedgerPanel'
+import { ChannelsGatewayPanel } from './ChannelsGatewayPanel'
+import { PerformancePanel } from './PerformancePanel'
 import { Spotlight } from './motion-primitives'
 import {
+  Activity,
   KeyRound,
   Lock,
   LockOpen,
@@ -97,6 +100,7 @@ export const SystemSecurityPanel: React.FC<SystemSecurityPanelProps> = ({
   const [killPreview, setKillPreview] = useState<string | null>(null)
   const [killAudit, setKillAudit] = useState<string | null>(null)
   const [killBusy, setKillBusy] = useState(false)
+  const [activeTab, setActiveTab] = useState<'security' | 'performance'>('security')
 
   const handlePreviewKillSwitch = async () => {
     if (!authenticated) return
@@ -199,6 +203,43 @@ export const SystemSecurityPanel: React.FC<SystemSecurityPanelProps> = ({
 
   return (
     <div className="space-y-5 animate-fade-in">
+      <div className="flex items-center gap-2 border-b border-white/[0.08] pb-3" role="tablist" aria-label="System and Security Sections">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'security'}
+          data-testid="system-security-tab"
+          onClick={() => setActiveTab('security')}
+          className={`px-3.5 py-1.5 rounded-lg text-[12.5px] font-medium inline-flex items-center gap-1.5 transition cursor-pointer ${
+            activeTab === 'security'
+              ? 'bg-white/[0.10] text-white border border-white/[0.16]'
+              : 'text-white/55 hover:text-white/85 border border-transparent'
+          }`}
+        >
+          <ShieldCheck size={13} />
+          Security &amp; Governance
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'performance'}
+          data-testid="system-performance-tab"
+          onClick={() => setActiveTab('performance')}
+          className={`px-3.5 py-1.5 rounded-lg text-[12.5px] font-medium inline-flex items-center gap-1.5 transition cursor-pointer ${
+            activeTab === 'performance'
+              ? 'bg-sky-500/20 text-sky-200 border border-sky-400/40'
+              : 'text-white/55 hover:text-white/85 border border-transparent'
+          }`}
+        >
+          <Activity size={13} />
+          Performance
+        </button>
+      </div>
+
+      {activeTab === 'performance' ? (
+        <PerformancePanel backendUrl={backendUrl} authenticated={authenticated} />
+      ) : (
+        <>
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         {/* Operating Mode Governance */}
         <section className="obsidian-card relative overflow-hidden rounded-2xl p-5 sm:p-6 lg:col-span-6">
@@ -729,8 +770,13 @@ export const SystemSecurityPanel: React.FC<SystemSecurityPanelProps> = ({
       {/* Earned Autonomy & Tamper-Evident Trust Ledger */}
       <TrustLedgerPanel backendUrl={backendUrl} authenticated={authenticated} />
 
+      {/* 24-Channel Messaging Gateway & DM Pairing */}
+      <ChannelsGatewayPanel backendUrl={backendUrl} authenticated={authenticated} />
+
       {/* Personal Memory & Sunday System Intelligence */}
       <IntelligenceInspector backendUrl={backendUrl} authenticated={authenticated} />
+        </>
+      )}
     </div>
   )
 }

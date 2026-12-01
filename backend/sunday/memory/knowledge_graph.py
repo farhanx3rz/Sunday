@@ -540,6 +540,16 @@ class KnowledgeGraphEngine:
             if t_low and t_low not in title_to_peer:
                 title_to_peer[t_low] = p
 
+        async with self.session_factory() as session:
+            db_item = await session.get(MemoryItem, item.id)
+            if db_item is not None and db_item.account_id == acc and db_item.owner_id == own:
+                if not item.project_tag and db_item.project_tag:
+                    item.project_tag = db_item.project_tag
+                base_meta = self._parse_item_meta(item)
+                fresh_meta = self._parse_item_meta(db_item)
+                merged_input = {**base_meta, **fresh_meta}
+                item.metadata_json = json.dumps(merged_input)
+
         meta, extracted, pending_relations = self._compute_item_cognification(
             item=item,
             peer_items=peer_items,
@@ -553,7 +563,11 @@ class KnowledgeGraphEngine:
         async with self.session_factory() as session:
             db_item = await session.get(MemoryItem, item.id)
             if db_item is not None and db_item.account_id == acc and db_item.owner_id == own:
-                db_item.metadata_json = meta_json
+                latest_meta = self._parse_item_meta(db_item)
+                latest_meta.update(meta)
+                merged_json = json.dumps(latest_meta)
+                db_item.metadata_json = merged_json
+                item.metadata_json = merged_json
                 await session.commit()
 
         await self._ensure_relations_batch(pending_relations)

@@ -101,11 +101,11 @@ def check_raw_path_syntax(raw_path: str) -> None:
     if ":" in check_str:
         raise PathSafetyError("Colon / NTFS Alternate Data Stream syntax rejected")
 
-    # Reject Windows reserved device names (e.g., CON, NUL, COM1.txt)
+    # Reject Windows reserved device names (e.g., CON, NUL, COM1.txt, CON .txt)
     for seg in segments:
         if has_drive and seg.endswith(":") and len(seg) == 2:
             continue
-        stem = seg.split(".")[0].upper()
+        stem = seg.split(".")[0].strip().upper()
         if stem in WINDOWS_RESERVED_NAMES:
             raise PathSafetyError(f"Windows reserved device name '{seg}' rejected")
 

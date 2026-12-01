@@ -24,7 +24,7 @@ from sunday.intelligence.model_catalog import HealthStatus, ModelCapability, Mod
 from sunday.intelligence.model_gateway import ModelGateway
 from sunday.intelligence.providers.base import ProviderError
 from sunday.intelligence.providers.ollama import OllamaProvider
-from sunday.intelligence.providers.openai_compatible import SenseNovaProvider
+from sunday.intelligence.providers.openai_compatible import BonsaiLocalProvider, SenseNovaProvider
 from sunday.intelligence.types import StreamChunk
 
 api_module = importlib.import_module("sunday.api.app")
@@ -91,6 +91,134 @@ async def test_ollama_discover_models_skips_unsupported_sensenova_loop(monkeypat
     names = [e.name for e in entries]
     assert names == ["qwen3.5-9b:latest"]
     assert all("SenseNova-Loop" not in n for n in names)
+
+
+@pytest.mark.asyncio
+async def test_ollama_discover_models_skips_unsupported_ternary_bonsai(monkeypatch: pytest.MonkeyPatch):
+    """Ollama models for Ternary-Bonsai (PQ2_0 unsupported by Ollama GGUF) are excluded during discovery."""
+    sample_tags = {
+        "models": [
+            {
+                "name": "hf.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF:Q2_0",
+                "size": 7882612627,
+                "details": {
+                    "family": "qwen35",
+                    "families": ["qwen35"],
+                    "parameter_size": "26.9B",
+                    "quantization_level": "unknown",
+                },
+                "capabilities": ["completion", "vision"],
+            },
+            {
+                "name": "qwen3.5-9b:latest",
+                "size": 5627044390,
+                "details": {
+                    "family": "qwen35",
+                    "families": ["qwen35"],
+                    "parameter_size": "9.0B",
+                    "quantization_level": "Q4_K_M",
+                    "context_length": 262144,
+                },
+                "capabilities": ["tools", "thinking", "completion"],
+            },
+        ]
+    }
+
+    class FakeResp:
+        status_code = 200
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return sample_tags
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url, **kwargs):
+            return FakeResp()
+
+    monkeypatch.setattr("sunday.intelligence.providers.ollama.httpx.AsyncClient", FakeClient)
+
+    prov = OllamaProvider()
+    entries = await prov.discover_models()
+    names = [e.name for e in entries]
+    assert names == ["qwen3.5-9b:latest"]
+
+
+@pytest.mark.asyncio
+async def test_bonsai_local_provider_discovery_health_and_thinking_toggle(monkeypatch: pytest.MonkeyPatch):
+    """BonsaiLocalProvider discovers bonsai-2.5-27b, validates health with blob or alias ID, and forwards enable_thinking=False."""
+    captured_payloads = []
+
+    class FakeResp:
+        def __init__(self, payload: dict):
+            self.status_code = 200
+            self.text = json.dumps(payload)
+            self._payload = payload
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._payload
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url, **kwargs):
+            return FakeResp(
+                {
+                    "object": "list",
+                    "data": [
+                        {
+                            "id": r"C:\Users\Farhan\.ollama\models\blobs\sha256-103a11c94324029d8bae3f8152f30bba414730064cfb77438f8589db72e1aa85",
+                            "meta": {"n_ctx": 4096},
+                        }
+                    ],
+                }
+            )
+
+        async def post(self, url, json=None, **kwargs):
+            captured_payloads.append(json)
+            return FakeResp(
+                {
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": "OK"}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 1, "total_tokens": 11},
+                }
+            )
+
+    monkeypatch.setattr("sunday.intelligence.providers.openai_compatible.httpx.AsyncClient", FakeClient)
+
+    prov = BonsaiLocalProvider()
+    entries = await prov.discover_models()
+    assert len(entries) == 1
+    assert entries[0].id == "bonsai_local:bonsai-2.5-27b"
+    assert entries[0].context_window == 4096
+    assert entries[0].metadata.get("reasoning") is True
+
+    h = await prov.health(model="bonsai-2.5-27b")
+    assert h.healthy is True
+
+    res = await prov.generate(prompt="Reply OK", model="bonsai-2.5-27b", enable_thinking=False)
+    assert res.text == "OK"
+    assert captured_payloads[0]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert "bonsai-2.5-27b" in api_module._CONVERSATION_MODELS
 
 
 def test_router_prefers_qwen_for_general_and_excludes_unhealthy_models(monkeypatch: pytest.MonkeyPatch, tmp_path):

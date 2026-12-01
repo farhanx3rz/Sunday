@@ -3791,6 +3791,22 @@ def _execute_fast_core(
                 "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                 "summary": f"Switched to {tab_target} tab.",
             }
+        matched, target_hwnd = _find_tab_across_windows(tab_target)
+        if matched is not None:
+            if target_hwnd and target_hwnd != int(meta["hwnd"] or 0):
+                _force_foreground_window(target_hwnd)
+                time.sleep(0.05)
+            cx, cy = matched["center"]
+            _win32_click(cx, cy)
+            return {
+                "handled_fast": True,
+                "action": "switch_tab",
+                "target": matched["name"],
+                "coords": [cx, cy],
+                "window_title": meta["title"],
+                "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                "summary": f"Switched to {matched['name']} tab.",
+            }
         cdp_tab = _cdp_activate_tab(tab_target)
         if cdp_tab is not None:
             for w in _get_visible_windows(meta):
@@ -3807,22 +3823,6 @@ def _execute_fast_core(
                 "window_title": meta["title"],
                 "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                 "summary": f"Switched to {tab_label} tab.",
-            }
-        matched, target_hwnd = _find_tab_across_windows(tab_target)
-        if matched is not None:
-            if target_hwnd and target_hwnd != int(meta["hwnd"] or 0):
-                _force_foreground_window(target_hwnd)
-                time.sleep(0.05)
-            cx, cy = matched["center"]
-            _win32_click(cx, cy)
-            return {
-                "handled_fast": True,
-                "action": "switch_tab",
-                "target": matched["name"],
-                "coords": [cx, cy],
-                "window_title": meta["title"],
-                "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
-                "summary": f"Switched to {matched['name']} tab.",
             }
         return {
             "handled_fast": True,
@@ -4081,7 +4081,7 @@ def _execute_fast_core(
         return execute_pc_tool("rename_path", {"src": m_rename.group(1).strip(), "new_name": m_rename.group(2).strip()}, dry_run=dry_run)
 
     m_delete_sel = re.match(
-        r"^(?:yes\s*,?\s+)?(?:delete|remove)\s+(?:"
+        r"^(?:yes\s*,?\s+)?(?:deleted?|removed?)\s+(?:"
         r"(?:this|that|the)\s+(?:selected\s+)?(?:file|folder|item)(?:\s+(?:that\s+you\s+can\s+see|you\s+can\s+see|on\s+screen|here))?"
         r"|this|that|it|selected(?:\s+(?:file|folder|item))?"
         r"|this\s+.+?"
@@ -4093,6 +4093,7 @@ def _execute_fast_core(
         meta.get("class_name") == "CabinetWClass"
         or proc_fg == "explorer.exe"
         or "delete this" in low
+        or "deleted this" in low
         or "delete selected" in low
         or "delete it" in low
         or "you can see" in low
@@ -4198,20 +4199,6 @@ def _execute_fast_core(
                 "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                 "summary": "Closed current tab.",
             }
-        if not dry_run:
-            cdp_closed = _cdp_close_tab(tab_target)
-            if cdp_closed is not None:
-                closed_label = str(cdp_closed.get("title") or tab_target)
-                return {
-                    "handled_fast": True,
-                    "action": "close_named_tab",
-                    "target": closed_label,
-                    "coords": None,
-                    "method": "brave_cdp",
-                    "window_title": meta["title"],
-                    "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
-                    "summary": f"Closed {closed_label} tab.",
-                }
         controls = _collect_foreground_uia_controls(meta["hwnd"]) if (meta["hwnd"] and not dry_run) else []
         tab_controls = [c for c in controls if c.get("control_type") == "TabItem"]
         matched = _match_control(tab_target, tab_controls or controls)
@@ -4237,6 +4224,20 @@ def _execute_fast_core(
                 "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                 "summary": f"Closed {matched['name']} tab.",
             }
+        if not dry_run:
+            cdp_closed = _cdp_close_tab(tab_target)
+            if cdp_closed is not None:
+                closed_label = str(cdp_closed.get("title") or tab_target)
+                return {
+                    "handled_fast": True,
+                    "action": "close_named_tab",
+                    "target": closed_label,
+                    "coords": None,
+                    "method": "brave_cdp",
+                    "window_title": meta["title"],
+                    "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                    "summary": f"Closed {closed_label} tab.",
+                }
         if dry_run:
             return {
                 "handled_fast": True,

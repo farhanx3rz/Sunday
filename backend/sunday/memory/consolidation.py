@@ -128,6 +128,7 @@ class MemoryConsolidator:
         cand_prefix = _extract_title_prefix(candidate.content)
 
         # 1. Check for semantic/lexical duplicate or contradiction
+        contradictions: List[MemoryItem] = []
         for existing in existing_items:
             existing_prefix = _extract_title_prefix(existing.content)
             if cand_prefix and existing_prefix and cand_prefix != existing_prefix:
@@ -136,8 +137,13 @@ class MemoryConsolidator:
             existing_tokens = tokenize(existing.content)
             sim = _jaccard(cand_tokens, existing_tokens)
 
-            # Duplicate reinforcement
-            if sim >= 0.72 and existing.memory_type == candidate.memory_type and not _is_contradictory(candidate.content, existing.content):
+            # Duplicate reinforcement (only before contradictions are collected)
+            if (
+                not contradictions
+                and sim >= 0.72
+                and existing.memory_type == candidate.memory_type
+                and not _is_contradictory(candidate.content, existing.content)
+            ):
                 new_conf = min(0.99, max(existing.confidence, candidate.confidence) + 0.03)
                 new_imp = min(0.99, max(existing.importance, candidate.importance) + 0.02)
                 updated = await self.repo.update(
@@ -160,42 +166,58 @@ class MemoryConsolidator:
                         candidate.confidence,
                     )
                     return existing
+                contradictions.append(existing)
 
-                # Supersede old memory cleanly while preserving historical context
-                expires_at = (
-                    datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(hours=12)
-                    if candidate.is_temporary
-                    else datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(days=retention_days)
-                )
-                meta = {
-                    "conversation_id": conversation_id,
-                    "message_id": message_id,
-                    "evidence": candidate.evidence,
-                    "supersedes": existing.id,
-                    "is_correction": candidate.is_correction,
-                }
-                new_item = await self.repo.store(
-                    account_id=acc,
-                    owner_id=own,
-                    memory_type=candidate.memory_type,
-                    content=candidate.content,
-                    confidence=candidate.confidence,
-                    importance=candidate.importance,
-                    sensitivity="internal",
-                    source_type="conversation",
-                    source_id=conversation_id,
-                    expires_at=expires_at,
-                )
-                await self._set_extra_fields(new_item.id, candidate.project_tag, meta)
+        if contradictions:
+            expires_at = (
+                datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(hours=12)
+                if candidate.is_temporary
+                else datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(days=retention_days)
+            )
+            kg_info = extract_knowledge_triples(
+                candidate.content,
+                memory_type=candidate.memory_type,
+                project_tag=candidate.project_tag,
+                profile_bucket=candidate.profile_bucket,
+            )
+            superseded_ids = [c.id for c in contradictions]
+            meta = {
+                "conversation_id": conversation_id,
+                "message_id": message_id,
+                "evidence": candidate.evidence,
+                "supersedes": superseded_ids[0],
+                "supersedes_all": superseded_ids,
+                "is_correction": candidate.is_correction,
+                "resolves_topic": candidate.resolves_topic,
+                "profile_bucket": candidate.profile_bucket,
+                "entities": kg_info.get("entities", []),
+                "triples": kg_info.get("triples", []),
+                "hub_key": kg_info.get("hub_key"),
+                "filter_category": kg_info.get("filter_category"),
+            }
+            new_item = await self.repo.store(
+                account_id=acc,
+                owner_id=own,
+                memory_type=candidate.memory_type,
+                content=candidate.content,
+                confidence=candidate.confidence,
+                importance=candidate.importance,
+                sensitivity="internal",
+                source_type="conversation",
+                source_id=conversation_id,
+                expires_at=expires_at,
+            )
+            await self._set_extra_fields(new_item.id, candidate.project_tag, meta)
+            for old_item in contradictions:
                 await self.repo.update(
                     account_id=acc,
                     owner_id=own,
-                    memory_id=existing.id,
-                    expected_version=existing.version,
+                    memory_id=old_item.id,
+                    expected_version=old_item.version,
                     status=MemoryStatus.ARCHIVED.value,
                 )
-                await self._link_relation(new_item.id, "supersedes", existing.id, confidence=candidate.confidence)
-                return new_item
+                await self._link_relation(new_item.id, "supersedes", old_item.id, confidence=candidate.confidence)
+            return new_item
 
         # 2. Store fresh memory with Cognee entities & knowledge triples
         expires_at = (

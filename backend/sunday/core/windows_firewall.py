@@ -477,8 +477,11 @@ class SocketInterceptor:
     _installed: bool = False
     _active: bool = False
     _orig_connect = socket.socket.connect
+    _orig_connect_ex = socket.socket.connect_ex
     _orig_sendto = socket.socket.sendto
     _orig_getaddrinfo = socket.getaddrinfo
+    _orig_gethostbyname = socket.gethostbyname
+    _orig_gethostbyname_ex = socket.gethostbyname_ex
 
     @classmethod
     def is_loopback_target(cls, host: Any) -> bool:
@@ -509,9 +512,19 @@ class SocketInterceptor:
                     )
             return cls._orig_connect(self, address)
 
+        def guarded_connect_ex(self, address: Any) -> Any:
+            if cls._active:
+                host = address[0] if isinstance(address, (tuple, list)) else address
+                if not cls.is_loopback_target(host):
+                    raise PermissionError(
+                        f"OFFLINE LOCK: Outbound socket connect_ex to '{host}' blocked by OS-level network policy."
+                    )
+            return cls._orig_connect_ex(self, address)
+
         def guarded_sendto(self, data: Any, *args: Any) -> Any:
             if cls._active and args:
-                addr = args[0]
+                # socket.sendto supports sendto(bytes, address) and sendto(bytes, flags, address)
+                addr = args[-1]
                 host = addr[0] if isinstance(addr, (tuple, list)) else addr
                 if not cls.is_loopback_target(host):
                     raise PermissionError(
@@ -529,9 +542,28 @@ class SocketInterceptor:
                     )
             return cls._orig_getaddrinfo(host, port, *args, **kwargs)
 
+        def guarded_gethostbyname(hostname: str) -> str:
+            if cls._active and hostname and not cls.is_loopback_target(hostname):
+                raise socket.gaierror(
+                    -2,
+                    f"Name or service not known (OFFLINE LOCK blocked DNS resolution for '{hostname}')"
+                )
+            return cls._orig_gethostbyname(hostname)
+
+        def guarded_gethostbyname_ex(hostname: str) -> Any:
+            if cls._active and hostname and not cls.is_loopback_target(hostname):
+                raise socket.gaierror(
+                    -2,
+                    f"Name or service not known (OFFLINE LOCK blocked DNS resolution for '{hostname}')"
+                )
+            return cls._orig_gethostbyname_ex(hostname)
+
         socket.socket.connect = guarded_connect
+        socket.socket.connect_ex = guarded_connect_ex
         socket.socket.sendto = guarded_sendto
         socket.getaddrinfo = guarded_getaddrinfo
+        socket.gethostbyname = guarded_gethostbyname
+        socket.gethostbyname_ex = guarded_gethostbyname_ex
         cls._installed = True
         logger.info("SocketInterceptor installed.")
 

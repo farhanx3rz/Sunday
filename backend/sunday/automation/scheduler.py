@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+import json
 import logging
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 import uuid
@@ -588,7 +589,7 @@ class CloudSchedulerService:
                 "last_run_at": now_utc,
                 "status": next_status,
                 "enabled": next_status == ScheduleStatus.ACTIVE.value,
-                "metadata_json": __import__("json").dumps(clean_meta),
+                "metadata_json": json.dumps(clean_meta),
             },
         )
 
@@ -609,8 +610,11 @@ class CloudSchedulerService:
         except ValueError:
             tt = TaskType.AUTOMATION
 
+        from sunday.core.network_policy import network_policy
+
         eff_autonomy = self._effective_autonomy_mode(sched)
         eff_operating = str(self._operating_mode_getter() or "local").lower()
+        durable_lock = network_policy.state_store.load().offline_lock.value
         task_meta: Dict[str, Any] = {
             **clean_meta,
             "account_id": str(sched.account_id),
@@ -623,6 +627,7 @@ class CloudSchedulerService:
             "require_device_connected": bool(sched.target_device_id),
             "autonomy_mode": eff_autonomy,
             "operating_mode": eff_operating,
+            "offline_lock": durable_lock,
             "permission_policy_ref": sched.permission_policy_ref,
             "session_kind": "scheduled",
         }

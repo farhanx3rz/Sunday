@@ -604,8 +604,20 @@ def extract_conversational_memories_rules(
     from sunday.memory.privacy import detect_sensitive_content, sanitize_memory_text
 
     text = (user_message or "").strip()
-    if len(text) < 6 or detect_sensitive_content(text) or _is_pure_question(text):
+    if len(text) < 6 or _is_pure_question(text):
         return ConversationalExtractionResult(meaningful=False, candidates=[], used_model=False)
+    if detect_sensitive_content(text):
+        # Strip multi-line PEM private key blocks and lines carrying sensitive tokens/credentials
+        text_no_pem = re.sub(
+            r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
+            "",
+            text,
+            flags=re.MULTILINE,
+        )
+        safe_lines = [ln for ln in text_no_pem.splitlines() if not detect_sensitive_content(ln)]
+        text = "\n".join(safe_lines).strip()
+        if len(text) < 6 or detect_sensitive_content(text):
+            return ConversationalExtractionResult(meaningful=False, candidates=[], used_model=False)
 
     # Multi-section / multi-bullet structured inputs get dedicated per-section extraction
     structured_cands = _extract_structured_section_candidates(text)
@@ -721,7 +733,11 @@ def extract_conversational_memories_rules(
                     content=f"Project context: {snippet}",
                     confidence=0.86,
                     importance=0.80,
-                    project_tag=project_tag or (m.group(1) if m.lastindex and m.lastindex >= 1 else None),
+                    project_tag=(
+                        (project_tag or (m.group(1).strip() if m.lastindex and m.lastindex >= 1 else None)) or None
+                    )[:120]
+                    if (project_tag or (m.lastindex and m.lastindex >= 1 and m.group(1).strip()))
+                    else None,
                     is_explicit=True,
                     profile_bucket="active_projects",
                     evidence="Explicit project description",
@@ -798,6 +814,14 @@ async def extract_conversational_memories(
 
     rule_result = extract_conversational_memories_rules(user_message, assistant_message)
     text = (user_message or "").strip()
+    if detect_sensitive_content(text):
+        text_no_pem = re.sub(
+            r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
+            "",
+            text,
+            flags=re.MULTILINE,
+        )
+        text = "\n".join(ln for ln in text_no_pem.splitlines() if not detect_sensitive_content(ln)).strip()
     if len(text) < 8 or detect_sensitive_content(text):
         return rule_result
 
@@ -839,9 +863,14 @@ async def extract_conversational_memories(
         if prefer_local:
             local_provider = "ollama"
             if hasattr(gateway, "catalog"):
+                from sunday.intelligence.model_catalog import ModelCapability
+
                 enabled_local = [
                     m for m in gateway.catalog.list_local()
-                    if getattr(m, "enabled", True) and getattr(m, "id", "") != "ollama:default"
+                    if getattr(m, "enabled", True)
+                    and getattr(m, "id", "") != "ollama:default"
+                    and ModelCapability.TEXT_GENERATION in (getattr(m, "capabilities", None) or [])
+                    and not (getattr(m, "metadata", None) or {}).get("gui_grounding")
                 ]
                 ollama_qwen = [m for m in enabled_local if m.provider == "ollama" and m.name.lower().startswith("qwen")]
                 if ollama_qwen:

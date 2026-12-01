@@ -1,5 +1,6 @@
 """Ollama local inference provider adapter."""
 
+import asyncio
 import json
 import logging
 import os
@@ -114,6 +115,17 @@ DEFAULT_OLLAMA_PROFILES: Dict[str, OllamaModelProfile] = {
         supports_streaming=True,
         disable_thinking=False,
     ),
+    "bonsai": OllamaModelProfile(
+        temperature=0.4,
+        top_p=0.9,
+        repeat_penalty=1.08,
+        num_ctx=16384,
+        num_predict=2048,
+        supports_tool_calling=True,
+        supports_structured_output=True,
+        supports_streaming=True,
+        disable_thinking=True,
+    ),
     "default": OllamaModelProfile(),
 }
 
@@ -139,7 +151,7 @@ class OllamaProvider(ProviderAdapter):
     def __init__(
         self,
         base_url: Optional[str] = None,
-        timeout: float = 60.0,
+        timeout: float = 120.0,
         supported_capabilities: Optional[Set[ModelCapability]] = None,
         model_profiles: Optional[Dict[str, OllamaModelProfile]] = None,
     ) -> None:
@@ -258,11 +270,24 @@ class OllamaProvider(ProviderAdapter):
         kwargs.pop("hints", None)
         kwargs.pop("task_id", None)
 
+        resolved_num_ctx = kwargs.pop("num_ctx", None)
+        if resolved_num_ctx is None:
+            env_sunday_ctx = os.environ.get("SUNDAY_OLLAMA_NUM_CTX", "").strip()
+            if env_sunday_ctx:
+                try:
+                    parsed_ctx = int(env_sunday_ctx)
+                    if parsed_ctx > 0:
+                        resolved_num_ctx = parsed_ctx
+                except ValueError:
+                    pass
+        if resolved_num_ctx is None:
+            resolved_num_ctx = profile.num_ctx
+
         options: Dict[str, Any] = {
             "temperature": temperature if temperature is not None else profile.temperature,
             "top_p": kwargs.pop("top_p", profile.top_p),
             "repeat_penalty": kwargs.pop("repeat_penalty", profile.repeat_penalty),
-            "num_ctx": kwargs.pop("num_ctx", profile.num_ctx),
+            "num_ctx": resolved_num_ctx,
         }
         effective_max_tokens = max_tokens if max_tokens is not None else profile.num_predict
         if effective_max_tokens is not None:
@@ -328,10 +353,10 @@ class OllamaProvider(ProviderAdapter):
                 caps.append(ModelCapability.VISION)
         elif any(tok in lower_name or tok in lower_family for tok in vision_tokens):
             caps.append(ModelCapability.VISION)
-        if "tools" in declared or "devstral" in lower_name or "hermes" in lower_name or "qwen" in lower_name:
+        if "tools" in declared or "devstral" in lower_name or "hermes" in lower_name or "qwen" in lower_name or "bonsai" in lower_name:
             caps.append(ModelCapability.TOOL_CALLING)
             caps.append(ModelCapability.STRUCTURED_OUTPUT)
-        if "code" in lower_name or "coder" in lower_name or "devstral" in lower_name or "qwen" in lower_name:
+        if "code" in lower_name or "coder" in lower_name or "devstral" in lower_name or "qwen" in lower_name or "bonsai" in lower_name:
             caps.append(ModelCapability.CODE)
         return list(dict.fromkeys(caps))
 
@@ -343,7 +368,7 @@ class OllamaProvider(ProviderAdapter):
         is_gui_grounding = "ui-tars" in lower_name or "uitars" in lower_name
         is_reasoning = (
             "thinking" in declared
-            or any(tok in lower_name for tok in ("qwen3", "deepseek-r1", "-r1", ":r1", "qwq", "reasoning", "think", "o1", "o3"))
+            or any(tok in lower_name for tok in ("qwen3", "bonsai", "deepseek-r1", "-r1", ":r1", "qwq", "reasoning", "think", "o1", "o3"))
         )
         return {"reasoning": is_reasoning, "gui_grounding": is_gui_grounding}
 
@@ -367,9 +392,37 @@ class OllamaProvider(ProviderAdapter):
             )
             async with httpx.AsyncClient(timeout=self.timeout) as client:
                 await self._maybe_unload_previous_model(client, model)
-                response = await client.post(f"{self.base_url}/api/generate", json=payload)
-                if response.status_code >= 400:
-                    raise _build_ollama_http_error(response.status_code, response.text, model)
+                max_attempts = 2
+                response: Optional[httpx.Response] = None
+                for attempt in range(max_attempts):
+                    response = await client.post(f"{self.base_url}/api/generate", json=payload)
+                    if response.status_code < 400:
+                        break
+                    err = _build_ollama_http_error(response.status_code, response.text, model)
+                    if attempt + 1 < max_attempts and response.status_code in {500, 502, 503} and err.retryable:
+                        lower_msg = str(err).lower()
+                        if response.status_code == 500:
+                            opts = payload.get("options")
+                            if any(
+                                tok in lower_msg
+                                for tok in ("model runner has unexpectedly stopped", "resource", "out of memory")
+                            ):
+                                if isinstance(opts, dict) and isinstance(opts.get("num_ctx"), int) and opts["num_ctx"] > 4096:
+                                    opts["num_ctx"] = 4096
+                            elif "repeat" in lower_msg and isinstance(opts, dict):
+                                # Break greedy token repeat loops cleanly before retrying
+                                opts["repeat_penalty"] = max(float(opts.get("repeat_penalty") or 1.08), 1.2)
+                                opts["temperature"] = max(float(opts.get("temperature") or 0.0), 0.15)
+                        logger.warning(
+                            "Transient Ollama HTTP %s for %s (%s); retrying once after 2.0s",
+                            response.status_code,
+                            model,
+                            err,
+                        )
+                        await asyncio.sleep(2.0)
+                        continue
+                    raise err
+                assert response is not None
                 response.raise_for_status()
                 self._record_active_model(model, payload.get("keep_alive"))
                 data = response.json()
@@ -590,11 +643,21 @@ class OllamaProvider(ProviderAdapter):
                     families_lower = {
                         str(f).strip().lower() for f in (details.get("families") or []) if f
                     }
-                    if family_lower in UNSUPPORTED_OLLAMA_FAMILIES or (families_lower & UNSUPPORTED_OLLAMA_FAMILIES):
+                    quant_level = str(details.get("quantization_level", "")).strip()
+                    lower_name = name.lower()
+                    is_unsupported_bonsai = "ternary-bonsai" in lower_name or (
+                        "bonsai" in lower_name and (not quant_level or quant_level.lower() == "unknown")
+                    )
+                    if (
+                        family_lower in UNSUPPORTED_OLLAMA_FAMILIES
+                        or (families_lower & UNSUPPORTED_OLLAMA_FAMILIES)
+                        or is_unsupported_bonsai
+                    ):
                         logger.debug(
-                            "Skipping Ollama model '%s' with unsupported runtime family %r",
+                            "Skipping Ollama model '%s' unsupported by Ollama runtime (family=%r, quant=%r)",
                             name,
                             family_lower or sorted(families_lower),
+                            quant_level,
                         )
                         continue
                     caps = self.infer_capabilities(name, declared_caps=declared_caps, family=family)

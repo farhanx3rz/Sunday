@@ -40,6 +40,9 @@ def _uuid() -> str:
     return str(uuid.uuid4())
 
 
+UUID_STR = PGUUID(as_uuid=False).with_variant(String(36), "sqlite")
+
+
 class TimestampMixin:
     """Standard timestamp mixin for memory entities."""
 
@@ -141,13 +144,13 @@ class MemoryItem(Base, TimestampMixin):
     )
 
     id: Mapped[str] = mapped_column(
-        PGUUID(as_uuid=False), primary_key=True, default=_uuid
+        UUID_STR, primary_key=True, default=_uuid
     )
     account_id: Mapped[str] = mapped_column(
-        PGUUID(as_uuid=False), nullable=False, index=True
+        UUID_STR, nullable=False, index=True
     )
     owner_id: Mapped[str] = mapped_column(
-        PGUUID(as_uuid=False), nullable=False, index=True
+        UUID_STR, nullable=False, index=True
     )
     memory_type: Mapped[str] = mapped_column(
         String(50), nullable=False, index=True
@@ -229,10 +232,10 @@ class MemoryEmbedding(Base):
     __tablename__ = "memory_embeddings"
 
     id: Mapped[str] = mapped_column(
-        PGUUID(as_uuid=False), primary_key=True, default=_uuid
+        UUID_STR, primary_key=True, default=_uuid
     )
     memory_id: Mapped[str] = mapped_column(
-        PGUUID(as_uuid=False),
+        UUID_STR,
         ForeignKey("memory_items.id", ondelete="CASCADE"),
         nullable=False,
         index=True,
@@ -272,17 +275,17 @@ class MemoryRelation(Base):
     )
 
     id: Mapped[str] = mapped_column(
-        PGUUID(as_uuid=False), primary_key=True, default=_uuid
+        UUID_STR, primary_key=True, default=_uuid
     )
     source_memory_id: Mapped[str] = mapped_column(
-        PGUUID(as_uuid=False),
+        UUID_STR,
         ForeignKey("memory_items.id", ondelete="CASCADE"),
         nullable=False,
         index=True,
     )
     relation_type: Mapped[str] = mapped_column(String(50), nullable=False)
     target_memory_id: Mapped[str] = mapped_column(
-        PGUUID(as_uuid=False),
+        UUID_STR,
         ForeignKey("memory_items.id", ondelete="CASCADE"),
         nullable=False,
         index=True,
@@ -320,16 +323,16 @@ class MemoryAccessEvent(Base):
     __tablename__ = "memory_access_events"
 
     id: Mapped[str] = mapped_column(
-        PGUUID(as_uuid=False), primary_key=True, default=_uuid
+        UUID_STR, primary_key=True, default=_uuid
     )
     memory_id: Mapped[str] = mapped_column(
-        PGUUID(as_uuid=False),
+        UUID_STR,
         ForeignKey("memory_items.id", ondelete="CASCADE"),
         nullable=False,
         index=True,
     )
     task_id: Mapped[Optional[str]] = mapped_column(
-        PGUUID(as_uuid=False), nullable=True, index=True
+        UUID_STR, nullable=True, index=True
     )
     access_purpose: Mapped[str] = mapped_column(String(100), nullable=False)
     accessed_at: Mapped[datetime] = mapped_column(
@@ -360,13 +363,13 @@ class PersonalProfileRecord(Base, TimestampMixin):
     )
 
     id: Mapped[str] = mapped_column(
-        PGUUID(as_uuid=False), primary_key=True, default=_uuid
+        UUID_STR, primary_key=True, default=_uuid
     )
     account_id: Mapped[str] = mapped_column(
-        PGUUID(as_uuid=False), nullable=False, index=True
+        UUID_STR, nullable=False, index=True
     )
     owner_id: Mapped[str] = mapped_column(
-        PGUUID(as_uuid=False), nullable=False, index=True
+        UUID_STR, nullable=False, index=True
     )
     profile_json: Mapped[str] = mapped_column(
         Text, default="{}", nullable=False
@@ -393,7 +396,7 @@ class CapabilityEvent(Base):
     __tablename__ = "capability_events"
 
     id: Mapped[str] = mapped_column(
-        PGUUID(as_uuid=False), primary_key=True, default=_uuid
+        UUID_STR, primary_key=True, default=_uuid
     )
     event_type: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
     capability_id: Mapped[str] = mapped_column(String(160), nullable=False, index=True)

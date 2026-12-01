@@ -2,13 +2,16 @@ import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { Eye, X } from 'lucide-react'
-import { apiClient } from '../services/apiClient'
+import { ApiError, apiClient } from '../services/apiClient'
 import { isTauriEnvironment } from '../credentialService'
 import { useSpringEntrance, useStaggerReveal } from '../lib/animeMotion'
 import { BorderTrail, Magnetic, TextShimmer } from './motion-primitives'
 
+export type OrbTheme = 'sunday_orb' | 'jarvis_hud' | 'talking_dot' | 'notch_bar' | 'typing_cursor'
+
 interface WakeWordOrbProps {
   authenticated: boolean
+  authToken?: string | null
   backendUrl: string
   onSynthesizeSpeech: (text: string) => Promise<Blob>
   onModeSwitched?: (mode: 'local' | 'online' | 'auto') => void
@@ -17,6 +20,7 @@ interface WakeWordOrbProps {
   enabled?: boolean
   overlayMode?: boolean
   idleTimeoutMs?: number
+  initialTheme?: OrbTheme
 }
 
 interface FastAssistResponse {
@@ -82,6 +86,7 @@ function encodeWavMono(chunks: Float32Array[], sampleRate: number): Blob {
 
 export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
   authenticated,
+  authToken,
   backendUrl,
   onSynthesizeSpeech,
   onModeSwitched,
@@ -90,6 +95,7 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
   enabled = true,
   overlayMode = false,
   idleTimeoutMs = 5000,
+  initialTheme = 'sunday_orb',
 }) => {
   const [awake, setAwake] = useState(false)
   const [wakeEnabled] = useState(true)
@@ -105,6 +111,10 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
   const [pttActive, setPttActive] = useState(false)
   const [holdToTalk, setHoldToTalk] = useState(false)
   const [orbPosition, setOrbPosition] = useState<'bottom_right' | 'bottom_left' | 'top_right' | 'top_left'>('bottom_right')
+  const [orbTheme, setOrbTheme] = useState<OrbTheme>(initialTheme)
+  const [liveCallMode, setLiveCallMode] = useState(false)
+  const liveCallModeRef = useRef(false)
+  liveCallModeRef.current = liveCallMode
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const audioLevelRef = useRef(0)
@@ -392,7 +402,12 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
           .postJson(
             '/voice/barge-in',
             { reason: clean, session_id: 'voice-orb', deactivate: false },
-            { baseUrl: backendUrl, skipAuth: !authenticated, skipUnauthorizedHandler: true },
+            {
+              baseUrl: backendUrl,
+              ...(authToken !== undefined ? { token: authToken } : {}),
+              skipAuth: !authenticated || authToken === null,
+              skipUnauthorizedHandler: true,
+            },
           )
           .catch(() => {})
         return
@@ -426,17 +441,80 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
         }
 
         const isAuthed = onCheckAuth ? await onCheckAuth() : authenticated
+        const effectiveSkipAuth = !isAuthed || authToken === null
         setStatusLine(`"${clean}"`)
-        const res = await apiClient.postJson<FastAssistResponse>(
-          '/voice/fast-assist',
-          {
-            transcript: clean,
-            execute_actions: isAuthed,
-            include_screen: isAuthed,
-            awake: effectiveAwake,
-          },
-          { baseUrl: backendUrl, skipAuth: !isAuthed, skipUnauthorizedHandler: !isAuthed },
-        )
+        const reqBody = {
+          transcript: clean,
+          execute_actions: isAuthed,
+          include_screen: isAuthed,
+          awake: effectiveAwake,
+        }
+        const reqOpts = {
+          baseUrl: backendUrl,
+          ...(authToken !== undefined ? { token: authToken } : {}),
+          skipAuth: effectiveSkipAuth,
+          skipUnauthorizedHandler: effectiveSkipAuth,
+        }
+        let res: FastAssistResponse | null = null
+        if (liveCallModeRef.current) {
+          try {
+            const streamRes = await apiClient.request('/voice/live-stream', {
+              ...reqOpts,
+              method: 'POST',
+              body: JSON.stringify(reqBody),
+            })
+            if (streamRes.ok && streamRes.body && typeof streamRes.body.getReader === 'function') {
+              const reader = streamRes.body.getReader()
+              const decoder = new TextDecoder()
+              let buf = ''
+              let streamedText = ''
+              while (true) {
+                const { done, value } = await reader.read()
+                if (done) break
+                buf += decoder.decode(value, { stream: true })
+                const lines = buf.split('\n')
+                buf = lines.pop() ?? ''
+                for (const line of lines) {
+                  const trimmed = line.trim()
+                  if (!trimmed) continue
+                  try {
+                    const ev = JSON.parse(trimmed) as { type?: string; text?: string; result?: FastAssistResponse }
+                    if (ev.type === 'sentence' && ev.text) {
+                      streamedText = streamedText ? `${streamedText} ${ev.text}` : ev.text
+                      setStatusLine(streamedText)
+                    } else if (ev.type === 'done' && ev.result) {
+                      res = ev.result
+                    }
+                  } catch {
+                    // ignore malformed line
+                  }
+                }
+              }
+            }
+          } catch {
+            res = null
+          }
+        }
+        if (!res) {
+          res = await apiClient.postJson<FastAssistResponse>('/voice/fast-assist', reqBody, reqOpts)
+        }
+        if (isAuthed && (res.requires_auth || res.action === 'open_app_auth')) {
+          try {
+            const syncRes = await apiClient.request('/voice/desktop-session', {
+              baseUrl: backendUrl,
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ authenticated: true }),
+              skipAuth: true,
+              skipUnauthorizedHandler: true,
+            })
+            if (syncRes.ok) {
+              res = await apiClient.postJson<FastAssistResponse>('/voice/fast-assist', reqBody, reqOpts)
+            }
+          } catch {
+            // keep original response
+          }
+        }
         lastActivityAtRef.current = Date.now()
 
         if (res.action === 'ignore_background_audio') {
@@ -519,7 +597,13 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
           }
         }
       } catch (err) {
-        setStatusLine(err instanceof Error ? err.message : 'Assist unavailable')
+        if (err instanceof ApiError && err.status === 401) {
+          onRequireAuth?.()
+          setLastActionMeta('Sign in required')
+          setStatusLine('Please sign in to Sunday.')
+        } else {
+          setStatusLine(err instanceof Error ? err.message : 'Assist unavailable')
+        }
       } finally {
         busyRef.current = false
         setBusy(false)
@@ -532,6 +616,7 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
       }
     },
     [
+      authToken,
       authenticated,
       backendUrl,
       dismissOrb,
@@ -778,6 +863,7 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
     let chunks: Float32Array[] = []
     let speechActive = false
     let lastSpeechAt = 0
+    let bargeFrames = 0
 
     const startWebAudioMic = async () => {
       if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) return
@@ -807,6 +893,36 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
           }
 
           const now = performance.now()
+          if (speakingRef.current && liveCallModeRef.current) {
+            if (rms > 0.038) {
+              bargeFrames += 1
+              if (bargeFrames >= 3) {
+                bargeFrames = 0
+                interruptPlayback()
+                void apiClient
+                  .postJson(
+                    '/voice/barge-in',
+                    { reason: 'live_voice_barge_in', session_id: 'voice-orb', deactivate: false },
+                    {
+                      baseUrl: backendUrl,
+                      ...(authToken !== undefined ? { token: authToken } : {}),
+                      skipAuth: !authenticated || authToken === null,
+                      skipUnauthorizedHandler: true,
+                    },
+                  )
+                  .catch(() => {})
+                speechActive = true
+                chunks = [...preroll, new Float32Array(input)]
+                lastSpeechAt = now
+                lastActivityAtRef.current = Date.now()
+                return
+              }
+            } else {
+              bargeFrames = 0
+            }
+          } else {
+            bargeFrames = 0
+          }
           if (rms > 0.005 && !speakingRef.current) {
             if (!speechActive) {
               speechActive = true
@@ -834,8 +950,9 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
                       'X-Sunday-Wake-Probe': '1',
                     },
                     body: wav,
-                    skipAuth: !authenticated,
-                    skipUnauthorizedHandler: !authenticated,
+                    ...(authToken !== undefined ? { token: authToken } : {}),
+                    skipAuth: !authenticated || authToken === null,
+                    skipUnauthorizedHandler: !authenticated || authToken === null,
                   })
                   .then((r) => (r.ok ? r.json() : null))
                   .then((d: { text?: string } | null) => {
@@ -865,6 +982,8 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
       always_on?: boolean
       hold_to_talk?: boolean
       orb_position?: 'bottom_right' | 'bottom_left' | 'top_right' | 'top_left'
+      orb_theme?: OrbTheme
+      live_call_mode?: boolean
       ptt_active?: boolean
       partial_transcript?: string
       live_steps?: string[]
@@ -894,6 +1013,12 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
       if (d.orb_position) {
         setOrbPosition(d.orb_position)
       }
+      if (d.orb_theme) {
+        setOrbTheme(d.orb_theme)
+      }
+      if (typeof d.live_call_mode === 'boolean') {
+        setLiveCallMode(d.live_call_mode)
+      }
       if (typeof d.ptt_active === 'boolean') {
         setPttActive(d.ptt_active)
       }
@@ -920,7 +1045,12 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
                 .postJson(
                   '/voice/speculative',
                   { partial_transcript: cleanPartial, session_id: 'voice-orb' },
-                  { baseUrl: backendUrl, skipAuth: !authenticated, skipUnauthorizedHandler: true },
+                  {
+                    baseUrl: backendUrl,
+                    ...(authToken !== undefined ? { token: authToken } : {}),
+                    skipAuth: !authenticated || authToken === null,
+                    skipUnauthorizedHandler: true,
+                  },
                 )
                 .catch(() => {})
             }, 650)
@@ -986,7 +1116,9 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
       }
       try {
         const wsBase = backendUrl.replace(/^http/i, 'ws').replace(/\/$/, '')
-        const ws = new WebSocket(`${wsBase}/voice/ws?since=${lastHandledSeqRef.current}`)
+        const wsUrl = `${wsBase}/voice/ws?since=${lastHandledSeqRef.current}`
+        const trimmedTok = authToken?.trim()
+        const ws = trimmedTok ? new WebSocket(wsUrl, [`bearer.${trimmedTok}`]) : new WebSocket(wsUrl)
         hostWs = ws
         ws.onmessage = (ev) => {
           if (stopped) return
@@ -1029,6 +1161,9 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
           }
           if (data.orb_position) {
             setOrbPosition(data.orb_position)
+          }
+          if (data.orb_theme) {
+            setOrbTheme(data.orb_theme)
           }
           if (typeof data.latest_seq === 'number') {
             lastHandledSeqRef.current = Math.max(lastHandledSeqRef.current, data.latest_seq)
@@ -1074,27 +1209,50 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
     return null
   }
 
-  const posClass = overlayMode
-    ? 'fixed bottom-3 right-3 z-[9999] flex flex-col items-end gap-2 pointer-events-none'
-    : orbPosition === 'bottom_left'
-      ? 'fixed bottom-5 left-5 z-[9999] flex flex-col items-start gap-2 pointer-events-none'
-      : orbPosition === 'top_right'
-        ? 'fixed top-5 right-5 z-[9999] flex flex-col items-end gap-2 pointer-events-none'
-        : orbPosition === 'top_left'
-          ? 'fixed top-5 left-5 z-[9999] flex flex-col items-start gap-2 pointer-events-none'
-          : 'fixed bottom-5 right-5 z-[9999] flex flex-col items-end gap-2 pointer-events-none'
+  const posClass =
+    orbTheme === 'notch_bar'
+      ? 'fixed top-0 left-1/2 -translate-x-1/2 z-[9999] flex flex-col items-center gap-2 pointer-events-none'
+      : overlayMode
+        ? 'fixed bottom-3 right-3 z-[9999] flex flex-col items-end gap-2 pointer-events-none'
+        : orbPosition === 'bottom_left'
+          ? 'fixed bottom-5 left-5 z-[9999] flex flex-col items-start gap-2 pointer-events-none'
+          : orbPosition === 'top_right'
+            ? 'fixed top-5 right-5 z-[9999] flex flex-col items-end gap-2 pointer-events-none'
+            : orbPosition === 'top_left'
+              ? 'fixed top-5 left-5 z-[9999] flex flex-col items-start gap-2 pointer-events-none'
+              : 'fixed bottom-5 right-5 z-[9999] flex flex-col items-end gap-2 pointer-events-none'
+
+  const cardShellClass =
+    orbTheme === 'notch_bar'
+      ? 'relative overflow-hidden min-w-[280px] max-w-[360px] rounded-b-2xl border border-t-0 border-sky-400/35 bg-[#060910]/95 backdrop-blur-xl px-4 py-2.5 shadow-2xl text-center'
+      : orbTheme === 'typing_cursor'
+        ? 'relative overflow-hidden max-w-[300px] rounded-lg border border-emerald-400/35 bg-[#05080b]/95 font-mono px-3.5 py-2.5 shadow-2xl text-left'
+        : orbTheme === 'jarvis_hud'
+          ? 'relative overflow-hidden max-w-[270px] rounded-2xl border border-cyan-300/40 bg-[#04101c]/92 backdrop-blur-xl px-3.5 py-2.5 shadow-[0_0_28px_rgba(34,211,238,0.22)] text-right'
+          : orbTheme === 'talking_dot'
+            ? 'relative overflow-hidden max-w-[230px] rounded-full border border-sky-300/30 bg-[#0b101b]/90 backdrop-blur-xl px-3.5 py-1.5 shadow-xl text-right'
+            : 'relative overflow-hidden max-w-[260px] rounded-2xl border border-sky-400/30 bg-[#0b101b]/95 backdrop-blur-xl px-3.5 py-2.5 shadow-2xl text-right'
 
   return (
     <div
       data-testid="wake-word-orb-root"
+      data-orb-theme={orbTheme}
       className={posClass}
     >
       {awake ? (
         <div
           ref={orbAwakeRef}
-          className={overlayMode ? 'pointer-events-none flex items-end gap-3' : 'pointer-events-auto flex items-end gap-3'}
+          className={
+            orbTheme === 'notch_bar'
+              ? overlayMode
+                ? 'pointer-events-none flex flex-col items-center gap-1.5'
+                : 'pointer-events-auto flex flex-col items-center gap-1.5'
+              : overlayMode
+                ? 'pointer-events-none flex items-end gap-3'
+                : 'pointer-events-auto flex items-end gap-3'
+          }
         >
-          <div className="relative overflow-hidden max-w-[260px] rounded-2xl border border-sky-400/30 bg-[#0b101b]/95 backdrop-blur-xl px-3.5 py-2.5 shadow-2xl text-right">
+          <div className={cardShellClass}>
             {(busy || pttActive) && (
               <BorderTrail
                 size={56}
@@ -1132,7 +1290,12 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
                       .postJson(
                         '/voice/barge-in',
                         { reason: 'ui_stop', session_id: 'voice-orb', deactivate: false },
-                        { baseUrl: backendUrl, skipAuth: !authenticated, skipUnauthorizedHandler: true },
+                        {
+                          baseUrl: backendUrl,
+                          ...(authToken !== undefined ? { token: authToken } : {}),
+                          skipAuth: !authenticated || authToken === null,
+                          skipUnauthorizedHandler: true,
+                        },
                       )
                       .catch(() => {})
                   }}
@@ -1142,6 +1305,36 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
                   Stop
                 </button>
               )}
+              <button
+                type="button"
+                data-testid="orb-live-mode-btn"
+                aria-pressed={liveCallMode}
+                title="Toggle Sunday Live Call Mode (streaming + auto barge-in)"
+                onClick={() => {
+                  const next = !liveCallMode
+                  setLiveCallMode(next)
+                  activeTimeoutMsRef.current = next ? 30000 : idleTimeoutMs
+                  void apiClient
+                    .postJson(
+                      '/voice/wake-config',
+                      { live_call_mode: next },
+                      {
+                        baseUrl: backendUrl,
+                        ...(authToken !== undefined ? { token: authToken } : {}),
+                        skipAuth: !authenticated || authToken === null,
+                        skipUnauthorizedHandler: true,
+                      },
+                    )
+                    .catch(() => {})
+                }}
+                className={`pointer-events-auto cursor-pointer ml-1 px-1.5 py-0.5 rounded text-[9.5px] font-mono border transition ${
+                  liveCallMode
+                    ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
+                    : 'border-white/15 bg-white/[0.04] text-white/55 hover:text-white'
+                }`}
+              >
+                {liveCallMode ? 'LIVE' : 'Live'}
+              </button>
               <button
                 ref={closeBtnRef}
                 type="button"
@@ -1159,6 +1352,9 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
             </div>
             <div className="mt-1 text-[12px] text-white/90 leading-snug line-clamp-3">
               {partialTranscript && !busy && !speaking ? partialTranscript : statusLine}
+              {orbTheme === 'typing_cursor' && (
+                <span className="inline-block ml-1 w-2 h-3.5 align-middle bg-emerald-400 animate-pulse" aria-hidden="true" />
+              )}
             </div>
             {liveSteps.length > 0 && (
               <div ref={stepsRef} className="mt-1.5 flex flex-wrap justify-end gap-1" data-testid="orb-live-steps">
@@ -1196,19 +1392,55 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              setAwake(false)
-              notifyWakeActivate(false)
-            }}
-            aria-label="Sunday voice orb"
-            title="Sunday active (click to return to background)"
-            className="relative w-24 h-24 rounded-full overflow-hidden shadow-[0_0_32px_rgba(37,99,235,0.55)] ring-2 ring-sky-300/40 transition-transform duration-150"
-            style={{ transform: `scale(${1 + Math.min(0.16, audioLevel * 0.16)})` }}
-          >
-            <canvas ref={canvasRef} width={160} height={160} className="w-full h-full block" />
-          </button>
+          {orbTheme === 'jarvis_hud' ? (
+            <button
+              type="button"
+              onClick={() => {
+                setAwake(false)
+                notifyWakeActivate(false)
+              }}
+              aria-label="Sunday voice orb"
+              title="Sunday HUD active (click to return to background)"
+              className="relative w-24 h-24 rounded-full flex items-center justify-center bg-[#04101c]/90 border border-cyan-300/45 shadow-[0_0_36px_rgba(34,211,238,0.45)] transition-transform duration-150"
+              style={{ transform: `scale(${1 + Math.min(0.16, audioLevel * 0.16)})` }}
+            >
+              <span className="absolute inset-1 rounded-full border border-dashed border-cyan-300/60 animate-spin" style={{ animationDuration: '9s' }} />
+              <span className="absolute inset-3 rounded-full border-2 border-t-sky-300 border-r-transparent border-b-cyan-400 border-l-transparent animate-spin" style={{ animationDuration: '4s' }} />
+              <canvas ref={canvasRef} width={160} height={160} className="w-16 h-16 rounded-full block opacity-85" />
+            </button>
+          ) : orbTheme === 'talking_dot' ? (
+            <button
+              type="button"
+              onClick={() => {
+                setAwake(false)
+                notifyWakeActivate(false)
+              }}
+              aria-label="Sunday voice orb"
+              title="Sunday Dot active"
+              className="relative w-12 h-12 rounded-full flex items-center justify-center bg-gradient-to-br from-sky-400 to-cyan-300 shadow-[0_0_28px_rgba(56,189,248,0.75)] ring-2 ring-white/40 transition-transform duration-100"
+              style={{ transform: `scale(${1 + Math.min(0.35, audioLevel * 0.4)})` }}
+            >
+              <canvas ref={canvasRef} width={96} height={96} className="w-8 h-8 rounded-full opacity-50" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setAwake(false)
+                notifyWakeActivate(false)
+              }}
+              aria-label="Sunday voice orb"
+              title="Sunday active (click to return to background)"
+              className={
+                orbTheme === 'notch_bar'
+                  ? 'hidden'
+                  : 'relative w-24 h-24 rounded-full overflow-hidden shadow-[0_0_32px_rgba(37,99,235,0.55)] ring-2 ring-sky-300/40 transition-transform duration-150'
+              }
+              style={{ transform: `scale(${1 + Math.min(0.16, audioLevel * 0.16)})` }}
+            >
+              <canvas ref={canvasRef} width={160} height={160} className="w-full h-full block" />
+            </button>
+          )}
         </div>
       ) : (
         <Magnetic intensity={0.18} range={90}>

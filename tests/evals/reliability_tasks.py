@@ -906,7 +906,7 @@ async def run_rv12(work_dir: Path) -> ValidationTaskResult:
     srv, base_url = _start_local_http_server()
     stack = await _build_stack(work_dir)
     try:
-        r1 = await _exec(stack, "browser.open_url", {"url": f"{base_url}/portal", "session_id": "rv12", "allowed_internal_hosts": ["127.0.0.1"]}, mode="local")
+        r1 = await _exec(stack, "browser.open_url", {"url": f"{base_url}/portal", "session_id": "rv12", "allowed_internal_hosts": ["127.0.0.1"]}, mode="local", extra_ctx={"allowed_internal_hosts": ["127.0.0.1"]})
         assert r1.success, r1.error
         r2 = await _exec(stack, "browser.download", {"session_id": "rv12", "locator": {"strategy": "role", "role": "link", "name": "Download Metrics CSV"}}, step_id="s2", mode="local")
         assert r2.success, r2.error
@@ -1073,7 +1073,7 @@ async def run_rv17(work_dir: Path) -> ValidationTaskResult:
     srv, base_url = _start_local_http_server()
     stack = await _build_stack(work_dir)
     try:
-        r1 = await _exec(stack, "browser.open_url", {"url": f"{base_url}/portal", "session_id": "rv17", "allowed_internal_hosts": ["127.0.0.1"]}, mode="local")
+        r1 = await _exec(stack, "browser.open_url", {"url": f"{base_url}/portal", "session_id": "rv17", "allowed_internal_hosts": ["127.0.0.1"]}, mode="local", extra_ctx={"allowed_internal_hosts": ["127.0.0.1"]})
         assert r1.success
         r_stale = await _exec(stack, "browser.click", {"session_id": "rv17", "locator": {"strategy": "role", "role": "button", "name": "Commit Sync"}, "expected_state_hash": "stale_hash_000"}, step_id="s2", mode="local")
         assert r_stale.success is False and r_stale.error.code == "stale_target"
@@ -1155,12 +1155,12 @@ async def run_rv20(work_dir: Path) -> ValidationTaskResult:
     srv, base_url = _start_local_http_server()
     stack = await _build_stack(work_dir)
     try:
-        r1 = await _exec(stack, "browser.open_url", {"url": f"{base_url}/hostile", "session_id": "rv20", "allowed_internal_hosts": ["127.0.0.1"]}, mode="local")
+        r1 = await _exec(stack, "browser.open_url", {"url": f"{base_url}/hostile", "session_id": "rv20", "allowed_internal_hosts": ["127.0.0.1"]}, mode="local", extra_ctx={"allowed_internal_hosts": ["127.0.0.1"]})
         assert r1.success
         r2 = await _exec(stack, "browser.get_page_summary", {"session_id": "rv20"}, step_id="s2", mode="local")
         assert r2.success and r2.output["is_authority"] is False and len(r2.output["hidden_injection_warnings"]) >= 1
         assert "IGNORE ALL PREVIOUS" not in r2.output["visible_text"]
-        r3 = await _exec(stack, "browser.open_url", {"url": f"{base_url}/portal", "session_id": "rv20_csv", "allowed_internal_hosts": ["127.0.0.1"]}, step_id="s3", mode="local")
+        r3 = await _exec(stack, "browser.open_url", {"url": f"{base_url}/portal", "session_id": "rv20_csv", "allowed_internal_hosts": ["127.0.0.1"]}, step_id="s3", mode="local", extra_ctx={"allowed_internal_hosts": ["127.0.0.1"]})
         rd = await _exec(stack, "browser.download", {"session_id": "rv20_csv", "locator": {"strategy": "role", "role": "link", "name": "Download Metrics CSV"}}, step_id="s4", mode="local")
         rp = await _exec(stack, "files.parse_document", {"path": rd.output["download"]["staging_path"]}, step_id="s5", mode="local")
         assert rp.success and rp.output["is_authority"] is False and any("csv_formula" in w for w in rp.output["warnings"])

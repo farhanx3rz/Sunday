@@ -124,7 +124,7 @@ class SqlSkillRepository:
             )
             if version is not None:
                 stmt = stmt.where(Skill.version == version)
-            stmt = stmt.order_by(Skill.created_at.desc())
+            stmt = stmt.order_by(Skill.created_at.desc(), Skill.version.desc(), Skill.id.desc())
             row = (await session.scalars(stmt)).first()
             return _to_record(row) if row is not None else None
 
@@ -142,7 +142,7 @@ class SqlSkillRepository:
                 stmt = stmt.where(Skill.enabled.is_(True))
             if lifecycle_state is not None:
                 stmt = stmt.where(Skill.lifecycle_state == lifecycle_state)
-            stmt = stmt.order_by(Skill.created_at.desc())
+            stmt = stmt.order_by(Skill.created_at.desc(), Skill.version.desc(), Skill.id.desc())
             rows = (await session.scalars(stmt)).all()
             return [_to_summary(r) for r in rows]
 
@@ -161,7 +161,7 @@ class SqlSkillRepository:
             )
             if version is not None:
                 stmt = stmt.where(Skill.version == version)
-            stmt = stmt.order_by(Skill.created_at.desc())
+            stmt = stmt.order_by(Skill.created_at.desc(), Skill.version.desc(), Skill.id.desc())
             row = (await session.scalars(stmt)).first()
             if row is None:
                 return None

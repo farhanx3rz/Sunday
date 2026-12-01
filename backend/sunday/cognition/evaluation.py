@@ -70,6 +70,18 @@ class MetacognitiveEvaluator:
                 "reasoning": f"Tool execution failed with exit code {effective_exit_code}",
             }
 
+        # 2a. Explicit tool failure override (even if exit_code == 0 or stdout looks empty/benign)
+        if getattr(observation, "success", None) is False:
+            err_detail = str(getattr(observation, "error", "") or obs_text or "Tool reported failure")
+            return {
+                "outcome": "FAILURE",
+                "score": 0.0,
+                "passed": False,
+                "error": err_detail,
+                "recommendation": "Inspect tool error and adjust arguments",
+                "reasoning": "Tool observation explicitly reported success=False",
+            }
+
         # 2b. Rule: Structured successful tool dict output bypasses substring heuristics
         if (
             hasattr(observation, "output")

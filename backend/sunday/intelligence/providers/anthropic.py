@@ -83,6 +83,12 @@ class AnthropicProvider(ProviderAdapter):
         if not key:
             raise AuthenticationError("API key not configured for Anthropic", "anthropic")
 
+        kwargs.pop("images", None)
+        kwargs.pop("hints", None)
+        kwargs.pop("task_id", None)
+        kwargs.pop("images", None)
+        kwargs.pop("hints", None)
+        kwargs.pop("task_id", None)
         headers = self._get_headers()
         payload: dict[str, Any] = {
             "model": model,
@@ -96,7 +102,10 @@ class AnthropicProvider(ProviderAdapter):
             async with httpx.AsyncClient(timeout=self.timeout) as client:
                 response = await client.post(f"{self.base_url}/messages", json=payload, headers=headers)
                 if response.status_code in {401, 403}:
-                    raise AuthenticationError(f"Anthropic authentication failed: {response.text}", "anthropic")
+                    raise AuthenticationError(
+                        redact_secrets(f"Anthropic authentication failed: {response.text}") or "Anthropic authentication failed",
+                        "anthropic",
+                    )
                 if response.status_code == 429:
                     retry_after = None
                     if "retry-after" in response.headers:
@@ -140,6 +149,9 @@ class AnthropicProvider(ProviderAdapter):
         if not key:
             raise AuthenticationError("API key not configured for Anthropic", "anthropic")
 
+        kwargs.pop("images", None)
+        kwargs.pop("hints", None)
+        kwargs.pop("task_id", None)
         headers = self._get_headers()
         payload: dict[str, Any] = {
             "model": model,
@@ -194,6 +206,9 @@ class AnthropicProvider(ProviderAdapter):
                 message="API key not configured",
             )
 
+        kwargs.pop("images", None)
+        kwargs.pop("hints", None)
+        kwargs.pop("task_id", None)
         headers = self._get_headers()
         try:
             async with httpx.AsyncClient(timeout=5.0) as client:
@@ -251,6 +266,9 @@ class AnthropicProvider(ProviderAdapter):
         key = self._resolve_api_key()
         if not key:
             return []
+        kwargs.pop("images", None)
+        kwargs.pop("hints", None)
+        kwargs.pop("task_id", None)
         headers = self._get_headers()
         try:
             async with httpx.AsyncClient(timeout=5.0) as client:

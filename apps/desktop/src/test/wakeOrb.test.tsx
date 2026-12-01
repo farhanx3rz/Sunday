@@ -327,4 +327,27 @@ describe('WakeWordOrb timeouts, overlay click-through, and host TTS dedup', () =
     })
     expect(getByTestId('wake-word-orb-root')).toBeTruthy()
   })
+
+  it('hydrates and renders Jarvis HUD, Notch Bar, Talking Dot, and Typing Cursor themes', async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ always_on: true, running: false, orb_theme: 'jarvis_hud', events: [] }), { status: 200 }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    const onSynth = vi.fn().mockResolvedValue(new Blob(['wav'], { type: 'audio/wav' }))
+
+    const { getByTestId, rerender } = render(
+      <WakeWordOrb authenticated backendUrl="http://127.0.0.1:8000" initialTheme="notch_bar" onSynthesizeSpeech={onSynth} />,
+    )
+    expect(getByTestId('wake-word-orb-root').getAttribute('data-orb-theme')).toBe('notch_bar')
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(getByTestId('wake-word-orb-root').getAttribute('data-orb-theme')).toBe('jarvis_hud')
+
+    rerender(<WakeWordOrb authenticated backendUrl="http://127.0.0.1:8000" initialTheme="typing_cursor" onSynthesizeSpeech={onSynth} />)
+    expect(getByTestId('wake-word-orb-root')).toBeTruthy()
+  })
 })

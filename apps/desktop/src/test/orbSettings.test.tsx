@@ -202,5 +202,18 @@ describe('OrbSettingsPanel', () => {
       await Promise.resolve()
     })
     expect(queryByText(/Order Page/)).toBeNull()
+
+    // Select Voice UI theme and pluggable Voice I/O engine
+    await act(async () => {
+      fireEvent.click(getByText('Jarvis HUD'))
+      await Promise.resolve()
+    })
+    expect(calls.some((c) => c.url.endsWith('/voice/wake-config') && c.method === 'POST' && (c.body as any).orb_theme === 'jarvis_hud')).toBe(true)
+
+    await act(async () => {
+      fireEvent.click(getByText('Vosk WASM / Local'))
+      await Promise.resolve()
+    })
+    expect(calls.some((c) => c.url.endsWith('/voice/wake-config') && c.method === 'POST' && (c.body as any).stt_engine === 'vosk_local')).toBe(true)
   })
 })

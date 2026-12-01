@@ -14,10 +14,12 @@ import { isPastLogTask, isPriorSessionTask, parseUtcDate, type ProposalApproval,
 import { ApprovalsTray } from './ApprovalsTray'
 import { MarkdownContent } from './MarkdownContent'
 import { SpeechControls } from './SpeechControls'
+import { CodingOrchestratorPanel } from './CodingOrchestratorPanel'
 
 interface TasksWorkspaceProps {
   mode: 'compact' | 'full'
   authenticated: boolean
+  backendUrl?: string
   tasks: Task[]
   wsEvents: WsEventEntry[]
   selectedTaskId: string | null
@@ -133,6 +135,7 @@ function statusPillClass(status: string): string {
 export const TasksWorkspace: React.FC<TasksWorkspaceProps> = React.memo(({
   mode,
   authenticated,
+  backendUrl = 'http://127.0.0.1:8000',
   tasks,
   wsEvents,
   selectedTaskId,
@@ -676,6 +679,9 @@ export const TasksWorkspace: React.FC<TasksWorkspaceProps> = React.memo(({
           )}
         </div>
       </section>
+      {mode === 'full' && (
+        <CodingOrchestratorPanel backendUrl={backendUrl} authenticated={authenticated} />
+      )}
     </div>
   )
 })

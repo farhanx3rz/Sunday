@@ -1,5 +1,6 @@
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
+import { emit, listen } from '@tauri-apps/api/event'
 import {
   Bell,
   Command,
@@ -136,7 +137,7 @@ async function cancelTaskData(taskId: string, token: string | null, backendUrl: 
   })
 }
 
-const CLOUD_BACKEND_URL = ''
+const CLOUD_BACKEND_URL = 'https://34.131.89.215.sslip.io'
 const LOCAL_BACKEND_URL = 'http://127.0.0.1:8000'
 
 export function App() {
@@ -240,6 +241,7 @@ export function App() {
   const authenticatedRef = useRef(authenticated)
   authenticatedRef.current = authenticated
   const connectWsRef = useRef<((token: string, backendUrl: string) => void) | null>(null)
+  const localTokenRef = useRef<string | null>(null)
   const conversationAbortRef = useRef<AbortController | null>(null)
   const activeChatTaskIdRef = useRef<string | null>(null)
   // Synthesis stays ordered, but it must not wait for previous playback. That
@@ -915,7 +917,19 @@ export function App() {
 
   useEffect(() => {
     checkAuthStatus()
+    let unlistenReq: (() => void) | undefined
+    if (isTauriEnvironment()) {
+      void listen('sunday:request-local-token', () => {
+        void emit('sunday:local-token', {
+          token: localTokenRef.current,
+          authenticated: authenticatedRef.current,
+        }).catch(() => {})
+      }).then((fn) => {
+        unlistenReq = fn
+      })
+    }
     return () => {
+      unlistenReq?.()
       if (wsRef.current) {
         wsRef.current.onclose = null
         wsRef.current.close()
@@ -940,9 +954,14 @@ export function App() {
   useEffect(() => {
     if (!authenticated) return
     let cancelled = false
+    const voiceBase = isTauriEnvironment() && !isLoopbackBackend(authStatus.backendUrl)
+      ? LOCAL_BACKEND_URL
+      : authStatus.backendUrl
+    const voiceSkipAuth = isTauriEnvironment() && !isLoopbackBackend(authStatus.backendUrl)
     void apiClient
       .request('/voice/wake-config', {
-        baseUrl: authStatus.backendUrl,
+        baseUrl: voiceBase,
+        skipAuth: voiceSkipAuth,
         skipUnauthorizedHandler: true,
       })
       .then((res) => (res.ok ? res.json() : null))
@@ -968,9 +987,15 @@ export function App() {
       if (!authenticated || alwaysOnBusy) return
       setAlwaysOnBusy(true)
       setAlwaysOn(next)
+      const voiceBase = isTauriEnvironment() && !isLoopbackBackend(authStatus.backendUrl)
+        ? LOCAL_BACKEND_URL
+        : authStatus.backendUrl
+      const voiceSkipAuth = isTauriEnvironment() && !isLoopbackBackend(authStatus.backendUrl)
       try {
         const res = await apiClient.request('/voice/wake-config', {
-          baseUrl: authStatus.backendUrl,
+          baseUrl: voiceBase,
+          skipAuth: voiceSkipAuth,
+          skipUnauthorizedHandler: voiceSkipAuth,
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -1002,9 +1027,15 @@ export function App() {
       if (!authenticated || holdToTalkBusy) return
       setHoldToTalkBusy(true)
       setHoldToTalk(next)
+      const voiceBase = isTauriEnvironment() && !isLoopbackBackend(authStatus.backendUrl)
+        ? LOCAL_BACKEND_URL
+        : authStatus.backendUrl
+      const voiceSkipAuth = isTauriEnvironment() && !isLoopbackBackend(authStatus.backendUrl)
       try {
         const res = await apiClient.request('/voice/wake-config', {
-          baseUrl: authStatus.backendUrl,
+          baseUrl: voiceBase,
+          skipAuth: voiceSkipAuth,
+          skipUnauthorizedHandler: voiceSkipAuth,
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ hold_to_talk: next }),
@@ -1027,10 +1058,64 @@ export function App() {
     [authenticated, holdToTalkBusy, authStatus.backendUrl],
   )
 
+  const handleLocalAuthenticated = useCallback((localToken: string | null) => {
+    localTokenRef.current = localToken
+    if (isTauriEnvironment()) {
+      void emit('sunday:local-token', {
+        token: localToken,
+        authenticated: Boolean(localToken || authenticatedRef.current),
+      }).catch(() => {})
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!isTauriEnvironment()) return
+    let cancelled = false
+    void emit('sunday:local-token', {
+      token: localTokenRef.current,
+      authenticated,
+    }).catch(() => {})
+
+    const syncLocalDesktopSession = async () => {
+      for (let attempt = 0; attempt < 30 && !cancelled; attempt += 1) {
+        try {
+          const res = await apiClient.request('/voice/desktop-session', {
+            baseUrl: LOCAL_BACKEND_URL,
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ authenticated }),
+            skipAuth: true,
+            skipUnauthorizedHandler: true,
+          })
+          if (res.ok) {
+            void emit('sunday:local-token', {
+              token: localTokenRef.current,
+              authenticated,
+            }).catch(() => {})
+            return
+          }
+        } catch {
+          // Local backend on port 8000 may still be starting up; retry shortly.
+        }
+        await new Promise((r) => window.setTimeout(r, 1000))
+      }
+    }
+    void syncLocalDesktopSession()
+    return () => {
+      cancelled = true
+    }
+  }, [authenticated])
+
   const handleAuthenticated = useCallback(
     async (token: string) => {
       try {
         const backendUrl = await getBackendUrl()
+        if (isLoopbackBackend(backendUrl)) {
+          localTokenRef.current = token
+          if (isTauriEnvironment()) {
+            void emit('sunday:local-token', { token }).catch(() => {})
+          }
+        }
         setAuthStatus({ hasToken: true, tokenName: 'desktop', backendUrl })
         authenticatedRef.current = true
         setAuthenticated(true)
@@ -1056,6 +1141,20 @@ export function App() {
           skipUnauthorizedHandler: true,
         })
         .catch(() => {})
+      if (localTokenRef.current && !isLoopbackBackend(authStatus.backendUrl)) {
+        await apiClient
+          .request('/auth/logout', {
+            baseUrl: LOCAL_BACKEND_URL,
+            method: 'POST',
+            token: localTokenRef.current,
+            skipUnauthorizedHandler: true,
+          })
+          .catch(() => {})
+      }
+      localTokenRef.current = null
+      if (isTauriEnvironment()) {
+        void emit('sunday:local-token', { token: null }).catch(() => {})
+      }
       await clearToken()
       if (wsRef.current) {
         wsRef.current.onclose = null
@@ -1307,7 +1406,7 @@ export function App() {
       catalogModels
         .filter((m) => {
           const isLocalProv =
-            m.is_local === true || ['ollama', 'sensenova', 'llamacpp'].includes(m.provider)
+            m.is_local === true || ['ollama', 'sensenova', 'llamacpp', 'bonsai_local'].includes(m.provider)
           if (!isLocalProv || m.enabled === false) {
             return false
           }
@@ -1325,6 +1424,7 @@ export function App() {
       || conversationModel === 'qwen3.5-9b:latest'
       || conversationModel === 'devstral-small-2:latest'
       || conversationModel === 'SenseNova-Loop-9B'
+      || conversationModel === 'bonsai-2.5-27b'
     if (!isOnlineIntelligenceActive && isSelectedOnline) {
       setConversationModel('auto')
     } else if (modes?.mode === 'online' && isOnlineIntelligenceActive && isSelectedLocal && !isSelectedOnline) {
@@ -1678,7 +1778,8 @@ export function App() {
     } else if (mode === 'online' && !isLocked && providerConfig?.online_ready) {
       setModelInfo((prev) => ({
         eligible: true,
-        provider: 'grok',
+        provider: providerConfig.active_provider || 'grok',
+        selected_provider: providerConfig.active_provider || 'grok',
         model: providerConfig.active_model || 'grok-3-mini',
         is_local: false,
         reason: prev?.reason || 'Cloud execution prioritized in ONLINE mode',
@@ -1686,7 +1787,8 @@ export function App() {
     } else if (mode === 'auto' && !isLocked && providerConfig?.online_ready && !routingPrefs.prefer_local) {
       setModelInfo((prev) => ({
         eligible: true,
-        provider: 'grok',
+        provider: providerConfig.active_provider || 'grok',
+        selected_provider: providerConfig.active_provider || 'grok',
         model: providerConfig.active_model || 'grok-3-mini',
         is_local: false,
         reason: prev?.reason || 'Balanced cloud route',
@@ -2243,6 +2345,7 @@ export function App() {
           backendOnline={backendOnline}
           userName={userDisplayName}
           onAuthenticated={handleAuthenticated}
+          onLocalAuthenticated={handleLocalAuthenticated}
         />
         {wakeOrb}
       </>
@@ -2279,6 +2382,11 @@ export function App() {
           connected={connected}
           authenticated={authenticated}
           intelligenceMode={visualizerIntelligenceMode}
+          activeProvider={
+            (modelInfo?.eligible && !modelInfo.is_local ? modelInfo.selected_provider : null) ||
+            providerConfig?.active_provider ||
+            null
+          }
           mode={modes?.mode ?? status?.mode ?? null}
           offlineLock={modes?.offline_lock ?? status?.offline_lock ?? null}
           runningTasks={status?.tasks.running ?? 0}
@@ -2777,6 +2885,7 @@ export function App() {
             <TasksWorkspace
               mode="full"
               authenticated={authenticated}
+              backendUrl={authStatus.backendUrl}
               tasks={tasks}
               wsEvents={wsEvents}
               selectedTaskId={selectedTaskId}
@@ -2820,6 +2929,7 @@ export function App() {
           {activeSection === 'models' && (
             <ModelsRoutingPanel
               authenticated={authenticated}
+              backendUrl={authStatus.backendUrl}
               intelligenceMode={visualizerIntelligenceMode}
               providerConfig={providerConfig}
               modelInfo={modelInfo}

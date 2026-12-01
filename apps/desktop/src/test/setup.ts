@@ -25,6 +25,46 @@ if (typeof window !== 'undefined') {
     }
   }
 
+  class MockWebSocket {
+    static readonly CONNECTING = 0
+    static readonly OPEN = 1
+    static readonly CLOSING = 2
+    static readonly CLOSED = 3
+
+    readonly CONNECTING = 0
+    readonly OPEN = 1
+    readonly CLOSING = 2
+    readonly CLOSED = 3
+
+    url: string
+    protocol = ''
+    readyState = 0
+    onopen: ((ev: Event) => void) | null = null
+    onmessage: ((ev: MessageEvent) => void) | null = null
+    onerror: ((ev: Event) => void) | null = null
+    onclose: ((ev: CloseEvent) => void) | null = null
+
+    constructor(url: string | URL, _protocols?: string | string[]) {
+      this.url = String(url)
+    }
+
+    send(_data: string | ArrayBufferLike | Blob | ArrayBufferView): void {}
+    addEventListener(): void {}
+    removeEventListener(): void {}
+    dispatchEvent(): boolean {
+      return false
+    }
+    close(): void {
+      this.readyState = 3
+    }
+  }
+
+  Object.defineProperty(globalThis, 'WebSocket', {
+    writable: true,
+    configurable: true,
+    value: MockWebSocket,
+  })
+
   if (typeof HTMLCanvasElement !== 'undefined') {
     const noop = () => {}
     const createGrad = () => ({ addColorStop: noop })

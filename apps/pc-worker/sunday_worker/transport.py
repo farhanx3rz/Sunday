@@ -69,9 +69,11 @@ class WorkerTransport:
                     # established connection alive indefinitely after lock.
                     while True:
                         if self.offline_locked():
-                            await socket.close(code=1008, reason="OFFLINE LOCK")
-                            self.connected = False
-                            self._trigger_offline_lock_cleanup()
+                            try:
+                                await socket.close(code=1008, reason="OFFLINE LOCK")
+                            finally:
+                                self.connected = False
+                                self._trigger_offline_lock_cleanup()
                             break
                         try:
                             message = await asyncio.wait_for(socket.recv(), timeout=1.0)

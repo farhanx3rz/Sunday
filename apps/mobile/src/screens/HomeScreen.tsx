@@ -139,7 +139,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const mode: Mode = optimisticMode ?? systemStatus?.mode ?? 'local'
   const offlineLock = systemStatus?.offline_lock ?? 'unlocked'
   const activeProvider = systemStatus?.active_provider
-  const localProviders = new Set(['ollama', 'sensenova', 'llamacpp'])
+  const localProviders = new Set(['ollama', 'sensenova', 'llamacpp', 'bonsai_local'])
   const localProviderLabel =
     activeProvider && localProviders.has(activeProvider.toLowerCase())
       ? activeProvider

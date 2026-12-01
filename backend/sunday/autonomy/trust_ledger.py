@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import IntEnum
@@ -144,7 +145,7 @@ class EarnedAutonomyLedger:
 
     def _init_db(self) -> None:
         with self._lock:
-            with connect_wal(self.db_path) as conn:
+            with closing(connect_wal(self.db_path)) as conn:
                 conn.executescript(
                     """
                     CREATE TABLE IF NOT EXISTS autonomy_categories (
@@ -242,7 +243,7 @@ class EarnedAutonomyLedger:
     def record_outcome(self, rec: VerifiedOutcomeRecord) -> Dict[str, Any]:
         cat = str(rec.category or "general").strip().lower() or "general"
         with self._lock:
-            with connect_wal(self.db_path) as conn:
+            with closing(connect_wal(self.db_path)) as conn:
                 cat_row = self._ensure_category_locked(conn, cat)
                 cur_level = AutonomyLevel(int(cat_row["level"]))
                 clean_streak = int(cat_row["clean_streak"])
@@ -378,10 +379,12 @@ class EarnedAutonomyLedger:
         cat = str(category or "general").strip().lower()
         now = datetime.now(timezone.utc).isoformat()
         with self._lock:
-            with connect_wal(self.db_path) as conn:
+            with closing(connect_wal(self.db_path)) as conn:
                 row = self._ensure_category_locked(conn, cat)
                 cur_level = int(row["level"])
                 next_level = max(0, cur_level - 1) if target_level is None else max(0, min(3, int(target_level)))
+                if next_level > cur_level:
+                    raise ValueError(f"Cannot demote '{cat}' upward from L{cur_level} to L{next_level}")
                 entry = self._append_ledger_locked(
                     conn,
                     category=cat,
@@ -412,7 +415,7 @@ class EarnedAutonomyLedger:
         now = datetime.now(timezone.utc).isoformat()
         demoted: List[Dict[str, Any]] = []
         with self._lock:
-            with connect_wal(self.db_path) as conn:
+            with closing(connect_wal(self.db_path)) as conn:
                 rows = conn.execute("SELECT category, level FROM autonomy_categories ORDER BY category ASC").fetchall()
                 for row in rows:
                     cat = str(row["category"])
@@ -442,13 +445,21 @@ class EarnedAutonomyLedger:
         now = datetime.now(timezone.utc).isoformat()
         target_lvl = max(0, min(3, int(level)))
         with self._lock:
-            with connect_wal(self.db_path) as conn:
+            with closing(connect_wal(self.db_path)) as conn:
                 if category.strip().lower() == "all":
                     cats = [str(r["category"]) for r in conn.execute("SELECT category FROM autonomy_categories").fetchall()]
                 else:
                     cats = [str(category).strip().lower()]
                     self._ensure_category_locked(conn, cats[0])
                 for cat in cats:
+                    conn.execute("DELETE FROM autonomy_outcomes WHERE category = ?", (cat,))
+                    self._append_ledger_locked(
+                        conn,
+                        category=cat,
+                        entry_type="reset",
+                        payload={"to_level": target_lvl, "reason": "reset"},
+                        timestamp=now,
+                    )
                     conn.execute(
                         "UPDATE autonomy_categories SET level = ?, score = 0.0, sample_size = 0, clean_streak = 0, post_grad_total = 0, post_grad_failures = 0, last_transition_reason = 'reset', updated_at = ? WHERE category = ?",
                         (target_lvl, now, cat),
@@ -461,7 +472,7 @@ class EarnedAutonomyLedger:
         cat = str(category or "general").strip().lower()
         now = datetime.now(timezone.utc).isoformat()
         with self._lock:
-            with connect_wal(self.db_path) as conn:
+            with closing(connect_wal(self.db_path)) as conn:
                 row = self._ensure_category_locked(conn, cat)
                 cur_level = int(row["level"])
                 streak = int(row["clean_streak"])
@@ -507,7 +518,7 @@ class EarnedAutonomyLedger:
 
     def verify_chain(self) -> Dict[str, Any]:
         with self._lock:
-            with connect_wal(self.db_path) as conn:
+            with closing(connect_wal(self.db_path)) as conn:
                 rows = conn.execute("SELECT * FROM autonomy_ledger ORDER BY seq ASC").fetchall()
         expected_prev = self.GENESIS_HASH
         for r in rows:
@@ -524,7 +535,7 @@ class EarnedAutonomyLedger:
         """Re-derive all category transitions directly from raw ledger events & outcomes."""
         cat = str(category or "general").strip().lower()
         with self._lock:
-            with connect_wal(self.db_path) as conn:
+            with closing(connect_wal(self.db_path)) as conn:
                 ledger_rows = conn.execute(
                     "SELECT * FROM autonomy_ledger WHERE category = ? ORDER BY seq ASC",
                     (cat,),
@@ -561,16 +572,28 @@ class EarnedAutonomyLedger:
                 prev_lvl = level
                 level = AutonomyLevel(int(payload.get("to_level", 0)))
                 streak = 0
-                reproduced.append({"from_level": int(prev_lvl), "to_level": int(level), "reason": payload.get("reason")})
+                reproduced.append({"from_level": int(prev_lvl), "to_level": int(level), "reason": payload.get("reason"), "manual": True})
+            elif etype == "reset":
+                level = AutonomyLevel(int(payload.get("to_level", 1)))
+                streak = 0
+                scores.clear()
+                reproduced.clear()
+                recorded_transitions.clear()
             elif etype == "transition":
+                t_reason = payload.get("reason")
+                to_lvl = int(payload.get("to_level", 0))
+                if t_reason == "manual_or_api_graduation":
+                    prev_lvl = level
+                    level = AutonomyLevel(to_lvl)
+                    reproduced.append({"from_level": int(prev_lvl), "to_level": int(level), "reason": t_reason})
                 recorded_transitions.append({
                     "from_level": int(payload.get("from_level", 0)),
-                    "to_level": int(payload.get("to_level", 0)),
-                    "reason": payload.get("reason"),
+                    "to_level": to_lvl,
+                    "reason": t_reason,
                     "entry_hash": str(r["entry_hash"]),
                 })
 
-        repro_pairs = [(t["from_level"], t["to_level"], t["reason"]) for t in reproduced if t["reason"] and "demotion" not in str(t["reason"]) and "kill_switch" not in str(t["reason"])]
+        repro_pairs = [(t["from_level"], t["to_level"], t["reason"]) for t in reproduced if t["reason"] and not t.get("manual")]
         rec_pairs = [(t["from_level"], t["to_level"], t["reason"]) for t in recorded_transitions]
         return {
             "category": cat,
@@ -583,7 +606,7 @@ class EarnedAutonomyLedger:
     def get_category_card(self, category: str) -> Dict[str, Any]:
         cat = str(category or "general").strip().lower()
         with self._lock:
-            with connect_wal(self.db_path) as conn:
+            with closing(connect_wal(self.db_path)) as conn:
                 row = self._ensure_category_locked(conn, cat)
                 recent_rows = conn.execute(
                     "SELECT record_id, verification_passed, outcome_score, duplicate_side_effect, approval_outcome, timestamp FROM autonomy_outcomes WHERE category = ? ORDER BY seq DESC LIMIT 20",
@@ -654,7 +677,7 @@ class EarnedAutonomyLedger:
 
     def calibration_check(self) -> Dict[str, Any]:
         with self._lock:
-            with connect_wal(self.db_path) as conn:
+            with closing(connect_wal(self.db_path)) as conn:
                 rows = conn.execute(
                     "SELECT category, post_grad_total, post_grad_failures FROM autonomy_categories ORDER BY category ASC"
                 ).fetchall()
@@ -678,7 +701,7 @@ class EarnedAutonomyLedger:
 
     def get_dashboard(self, *, ledger_limit: int = 50) -> Dict[str, Any]:
         with self._lock:
-            with connect_wal(self.db_path) as conn:
+            with closing(connect_wal(self.db_path)) as conn:
                 cats = [str(r["category"]) for r in conn.execute("SELECT category FROM autonomy_categories ORDER BY category ASC").fetchall()]
                 ledger_rows = conn.execute(
                     "SELECT * FROM autonomy_ledger ORDER BY seq DESC LIMIT ?",

@@ -9,6 +9,12 @@ from typing import Any, Dict, List, Optional
 from .whistle import WhistleService, WhistleUnavailableError
 from .kokoro import KokoroService, KokoroUnavailableError
 from .elevenlabs import ElevenLabsService, ElevenLabsUnavailableError
+from .io_providers import (
+    VALID_ORB_THEMES,
+    VALID_STT_ENGINES,
+    VALID_TTS_ENGINES,
+    VALID_WAKE_ENGINES,
+)
 
 
 class VoiceSessionManager:
@@ -30,11 +36,16 @@ class VoiceSessionManager:
             "autostart_windows": True,
             "open_app_only_on_explicit_command": True,
             "orb_position": "bottom_right",
+            "orb_theme": "sunday_orb",
+            "stt_engine": "faster_whisper",
+            "tts_engine": "kokoro_local",
+            "wake_engine": "host_vad_whisper",
             "background_minimal_resources": True,
             "idle_timeout_seconds": 5,
             "default_mode": "local",
             "live_partials_enabled": True,
             "live_fast_enabled": True,
+            "live_call_mode": False,
             "speculative_enabled": True,
             "screen_prewarm_enabled": True,
             "learned_shortcuts_enabled": True,
@@ -78,9 +89,14 @@ class VoiceSessionManager:
                         "autostart_windows",
                         "open_app_only_on_explicit_command",
                         "orb_position",
+                        "orb_theme",
+                        "stt_engine",
+                        "tts_engine",
+                        "wake_engine",
                         "idle_timeout_seconds",
                         "live_partials_enabled",
                         "live_fast_enabled",
+                        "live_call_mode",
                         "speculative_enabled",
                         "screen_prewarm_enabled",
                         "learned_shortcuts_enabled",
@@ -166,6 +182,7 @@ class VoiceSessionManager:
             "open_app_only_on_explicit_command",
             "live_partials_enabled",
             "live_fast_enabled",
+            "live_call_mode",
             "speculative_enabled",
             "screen_prewarm_enabled",
             "learned_shortcuts_enabled",
@@ -187,6 +204,14 @@ class VoiceSessionManager:
                 "top_left",
             }:
                 self._wake_config["orb_position"] = str(updates["orb_position"])
+            if "orb_theme" in updates and updates["orb_theme"] in VALID_ORB_THEMES:
+                self._wake_config["orb_theme"] = str(updates["orb_theme"])
+            if "stt_engine" in updates and updates["stt_engine"] in VALID_STT_ENGINES:
+                self._wake_config["stt_engine"] = str(updates["stt_engine"])
+            if "tts_engine" in updates and updates["tts_engine"] in VALID_TTS_ENGINES:
+                self._wake_config["tts_engine"] = str(updates["tts_engine"])
+            if "wake_engine" in updates and updates["wake_engine"] in VALID_WAKE_ENGINES:
+                self._wake_config["wake_engine"] = str(updates["wake_engine"])
             if "idle_timeout_seconds" in updates and updates["idle_timeout_seconds"] is not None:
                 try:
                     self._wake_config["idle_timeout_seconds"] = max(3, min(30, int(updates["idle_timeout_seconds"])))

@@ -235,7 +235,7 @@ class ProviderConfigConnectRequest(BaseModel):
     append_key: bool = False
 
 
-_CONVERSATION_MODELS = {"qwen3.5-9b:latest", "devstral-small-2:latest", "SenseNova-Loop-9B"}
+_CONVERSATION_MODELS = {"qwen3.5-9b:latest", "devstral-small-2:latest", "SenseNova-Loop-9B", "bonsai-2.5-27b"}
 
 
 _STALE_VISION_REFUSAL_PHRASES = (
@@ -660,6 +660,8 @@ def _conversation_prompt(
 
         if profile_summary and (personal_or_project or memory_intent != "general"):
             system_sections.append(f"[User Profile & Preferences]\n{profile_summary[:1200]}")
+        elif profile_summary:
+            system_sections.append("[User Context]\nUser's name is Farhan.")
 
         core_blocks_text = str(personal_context.get("core_blocks_text") or "").strip()
         include_core_blocks = (
@@ -917,6 +919,7 @@ async def _dispatch_tool_to_connected_device(envelope: DeviceTaskEnvelope, contr
         raise RuntimeError(f"Target paired device '{target_uuid}' is offline or not connected")
 
     from sqlalchemy import select
+    from sqlalchemy.exc import IntegrityError
     from sunday.db.connection import get_session_factory
     from sunday.db.models import Device, Task
 
@@ -930,17 +933,21 @@ async def _dispatch_tool_to_connected_device(envelope: DeviceTaskEnvelope, contr
         device_account_uuid = uuid.UUID(str(dev.account_id))
         existing_task = await session.scalar(select(Task).where(Task.id == str(envelope.task_id)))
         if existing_task is None:
-            session.add(
-                Task(
-                    id=str(envelope.task_id),
-                    user_request=f"Tool dispatch {envelope.tool_id}",
-                    task_type="system",
-                    status="running",
-                    task_metadata="{}",
-                    version=1,
-                    cancelled=False,
-                )
-            )
+            try:
+                async with session.begin_nested():
+                    session.add(
+                        Task(
+                            id=str(envelope.task_id),
+                            user_request=f"Tool dispatch {envelope.tool_id}",
+                            task_type="system",
+                            status="running",
+                            task_metadata="{}",
+                            version=1,
+                            cancelled=False,
+                        )
+                    )
+            except IntegrityError:
+                pass
 
     db_envelope = await get_device_repository().create_tool_dispatch(
         account_id=device_account_uuid,
@@ -986,6 +993,7 @@ async def _dispatch_tool_to_connected_device(envelope: DeviceTaskEnvelope, contr
     finally:
         _pending_device_dispatches.pop(db_envelope.dispatch_id, None)
         _pending_device_dispatch_owners.pop(db_envelope.dispatch_id, None)
+        _dispatch_task_map.pop(str(db_envelope.dispatch_id), None)
 
 
 def _is_sql_store_enabled() -> bool:
@@ -1072,6 +1080,13 @@ def get_orchestrator() -> Orchestrator:
         task_manager = AsyncTaskManager(store=store)
         exec_rt = get_tool_executor()
         gw = get_model_gateway()
+        if session_factory is None and active_settings.database_url:
+            try:
+                from sunday.db.connection import get_session_factory
+
+                session_factory = get_session_factory()
+            except Exception as exc:
+                logger.warning("Optional SQL session_factory unavailable for memory bridge: %s", exc)
         mem_bridge = None
         if session_factory is not None:
             from sunday.memory.bridge import CognitiveMemoryBridge
@@ -1382,6 +1397,23 @@ def _save_runtime_routing_state(gw: Any = None) -> None:
 async def lifespan(app: FastAPI):
     """Modern lifespan handler replacing deprecated @app.on_event."""
     _install_access_log_filter()
+    if sys.platform == "win32":
+        try:
+            loop = asyncio.get_running_loop()
+            prev_handler = loop.get_exception_handler()
+
+            def _win_proactor_exception_handler(cur_loop: asyncio.AbstractEventLoop, context: Dict[str, Any]) -> None:
+                exc = context.get("exception")
+                if isinstance(exc, ConnectionResetError) and getattr(exc, "winerror", None) == 10054:
+                    return
+                if prev_handler is not None:
+                    prev_handler(cur_loop, context)
+                else:
+                    cur_loop.default_exception_handler(context)
+
+            loop.set_exception_handler(_win_proactor_exception_handler)
+        except Exception:
+            pass
     from sunday.core.network_policy import network_policy
     from sunday.core.windows_firewall import SocketInterceptor
     from sunday.intelligence.modes import OfflineLock
@@ -1433,6 +1465,10 @@ async def lifespan(app: FastAPI):
                 await gw.discover_models_async("sensenova")
             except Exception as sn_exc:
                 logger.debug("Local SenseNova discovery skipped: %s", sn_exc)
+            try:
+                await gw.discover_models_async("bonsai_local")
+            except Exception as bonsai_exc:
+                logger.debug("Local Bonsai discovery skipped: %s", bonsai_exc)
         if gw.credential_resolver.has_api_key("grok") and not gw.catalog.list_by_provider("grok"):
             gw.sync_grok_models()
         if saved_routing is not None:
@@ -1456,27 +1492,6 @@ async def lifespan(app: FastAPI):
                 gw.catalog.set_enabled(mid, False)
         if hasattr(gw, "sync_all_configured_online_providers"):
             gw.sync_all_configured_online_providers()
-        if not getattr(gw.preferences, "local_preferred_model", None):
-            local_candidates = [
-                m for m in gw.catalog.list()
-                if getattr(m, "is_local", False) and "embed" not in (m.name or "").lower()
-            ]
-            if local_candidates:
-                local_candidates.sort(
-                    key=lambda m: (
-                        "tool_calling" in (m.capabilities or []),
-                        "code" in (m.capabilities or []),
-                        "vision" in (m.capabilities or []),
-                    ),
-                    reverse=True,
-                )
-                best_local = local_candidates[0]
-                gw.preferences.local_preferred_provider = best_local.provider
-                gw.preferences.local_preferred_model = best_local.name
-                if (getattr(settings, "operating_mode", "local") or "local").lower() == "local":
-                    gw.preferences.preferred_provider = best_local.provider
-                    gw.preferences.preferred_model = best_local.name
-                _save_runtime_routing_state(gw)
         logger.info("Local models discovered: %s", [m.id for m in gw.catalog.list()])
     except Exception as exc:
         logger.warning("Could not discover local models on startup: %s", exc)
@@ -2066,7 +2081,11 @@ async def _resolve_conversation_route(
 
         resolved_model = "qwen3.5-9b:latest" if req_model.lower() == "auto" else req_model
         if resolved_model in _CONVERSATION_MODELS and (requested_provider is None or is_local_provider(requested_provider)):
-            default_local_provider = "sensenova" if resolved_model == "SenseNova-Loop-9B" else "ollama"
+            default_local_provider = (
+                "sensenova" if resolved_model == "SenseNova-Loop-9B"
+                else "bonsai_local" if resolved_model == "bonsai-2.5-27b"
+                else "ollama"
+            )
             return requested_provider or default_local_provider, resolved_model, True, "Explicitly requested local model", "", bool(images_b64), None
         return None, req_model, False, "", "", False, JSONResponse(status_code=400, content={"error": "unsupported_conversation_model"})
 
@@ -2207,7 +2226,11 @@ async def _resolve_conversation_route(
             )
 
         if not target_provider and req_model in _CONVERSATION_MODELS and (requested_provider is None or is_local_provider(requested_provider)):
-            default_local_provider = "sensenova" if req_model == "SenseNova-Loop-9B" else "ollama"
+            default_local_provider = (
+                "sensenova" if req_model == "SenseNova-Loop-9B"
+                else "bonsai_local" if req_model == "bonsai-2.5-27b"
+                else "ollama"
+            )
             target_provider = requested_provider or default_local_provider
             target_model = req_model
             is_local_model = True
@@ -2457,7 +2480,7 @@ async def _classify_actionable_task_request_in_chat(message: str) -> bool:
             gen_kwargs["model"] = selected_model
         if local_provider == "ollama":
             gen_kwargs["think"] = False
-        elif local_provider == "sensenova":
+        elif local_provider in {"sensenova", "bonsai_local"}:
             gen_kwargs["enable_thinking"] = False
         res = await asyncio.wait_for(gw.generate(**gen_kwargs), timeout=4.0)
         ans = (res.text if hasattr(res, "text") else str(res)).strip().upper()
@@ -2900,7 +2923,7 @@ async def stream_conversation(
                     "timestamp": datetime.now(timezone.utc).isoformat(),
                 })
 
-                team_info = final_meta.get("verification_evidence", {}).get("team_collaboration")
+                team_info = (final_meta.get("verification_evidence") or {}).get("team_collaboration")
                 reply_text = _format_chat_task_execution_reply(final_task, team_info=team_info)
                 _emit_ws_raw(
                     acc_uuid,
@@ -3129,7 +3152,7 @@ async def stream_conversation(
             kw["keep_alive"] = "30m" if m_low.startswith("qwen") else "0"
             if m_low.startswith("qwen"):
                 kw["think"] = False
-        elif p_low == "sensenova":
+        elif p_low in {"sensenova", "bonsai_local"}:
             kw["enable_thinking"] = False
         return kw
 
@@ -3728,13 +3751,15 @@ async def login_with_password_or_pin(
             "password_configured": password_auth_manager.is_password_configured(),
         }
 
-    # 4. First-time initial password setup on loopback / private LAN when explicitly requested
+    # 4. First-time initial password setup on loopback only when explicitly requested
     if (
         not password_auth_manager.is_password_configured()
         and create_if_unset
-        and _is_local_voice_client(client_ip)
         and len(raw_secret) >= 4
     ):
+        from sunday.core.security import validate_provisioning_request
+
+        validate_provisioning_request(request)
         password_auth_manager.set_password(raw_secret)
         return await _issue_mobile_session("password_setup", created_initial_password=True)
 
@@ -3806,11 +3831,10 @@ async def change_sunday_password(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Current password is incorrect.",
             )
-    elif not _is_local_voice_client(client_ip):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Initial password setup is restricted to loopback or local LAN clients.",
-        )
+    else:
+        from sunday.core.security import validate_provisioning_request
+
+        validate_provisioning_request(request)
 
     password_auth_manager.set_password(new_password)
     auth_rate_limiter.record_success(client_ip)
@@ -3889,9 +3913,15 @@ async def revoke_token_endpoint(
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
     """Revoke the currently authenticated token (logout / device removal)."""
-    name = payload.get("name") or auth.name
-    revoked = await token_store.revoke_token_async(name)
-    return {"revoked": revoked, "name": name}
+    requested_name = str(payload.get("name") or auth.name).strip()
+    caller_scope = str(getattr(auth, "scope", "") or "").lower()
+    if requested_name != auth.name and caller_scope != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cannot revoke another client's token",
+        )
+    revoked = await token_store.revoke_token_async(requested_name)
+    return {"revoked": revoked, "name": requested_name}
 
 
 @app.get("/auth/devices")
@@ -4498,16 +4528,18 @@ async def device_connect(ws: WebSocket) -> None:
         logger.warning("Device channel message rejected: %s", exc)
         await ws.close(code=status.WS_1008_POLICY_VIOLATION)
     finally:
-        for disp_id in [k for k, owner in list(_pending_device_dispatch_owners.items()) if owner == device_uuid]:
-            _pending_device_dispatch_owners.pop(disp_id, None)
-            pfut = _pending_device_dispatches.pop(disp_id, None)
-            if pfut is not None and not pfut.done():
-                pfut.set_exception(RuntimeError(f"Paired device '{device_uuid}' disconnected during execution"))
         async with _device_connections_lock:
-            if _device_connections.get(device_uuid) is ws:
+            is_current_conn = _device_connections.get(device_uuid) is ws
+            if is_current_conn:
                 _device_connections.pop(device_uuid, None)
                 _device_environments.pop(device_uuid, None)
             no_devices = len(_device_connections) == 0
+        if is_current_conn:
+            for disp_id in [k for k, owner in list(_pending_device_dispatch_owners.items()) if owner == device_uuid]:
+                _pending_device_dispatch_owners.pop(disp_id, None)
+                pfut = _pending_device_dispatches.pop(disp_id, None)
+                if pfut is not None and not pfut.done():
+                    pfut.set_exception(RuntimeError(f"Paired device '{device_uuid}' disconnected during execution"))
         if no_devices:
             from sunday.core.health_monitor import get_system_health_monitor
 
@@ -5715,6 +5747,7 @@ from sunday.api.routers.schedules import router as _schedules_router
 from sunday.api.routers.skills import router as _skills_router
 from sunday.api.routers.autonomy import router as _autonomy_router
 from sunday.api.routers.channels import router as _channels_router
+from sunday.api.routers.orchestrator import router as _orchestrator_router
 
 app.include_router(_tools_router)
 app.include_router(_tasks_router)
@@ -5724,6 +5757,7 @@ app.include_router(_schedules_router)
 app.include_router(_skills_router)
 app.include_router(_autonomy_router)
 app.include_router(_channels_router)
+app.include_router(_orchestrator_router)
 
 @app.websocket("/events")
 async def events(ws: WebSocket) -> None:

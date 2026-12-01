@@ -52,8 +52,20 @@ class Worker:
             await self.task_manager.update_status(task_id, TaskStatus.RUNNING)
             await handler(task_id)
             task = await self.task_manager.get(task_id)
-            if task and task.status not in {TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED, TaskStatus.WAITING_APPROVAL, TaskStatus.PAUSED}:
+            if task and task.status not in {TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED, TaskStatus.WAITING_APPROVAL, TaskStatus.PAUSED, TaskStatus.INTERRUPTED}:
                 await self.task_manager.update_status(task_id, TaskStatus.COMPLETED)
+        except asyncio.CancelledError:
+            task = await self.task_manager.get(task_id)
+            if task and task.status not in {
+                TaskStatus.COMPLETED,
+                TaskStatus.FAILED,
+                TaskStatus.CANCELLED,
+                TaskStatus.WAITING_APPROVAL,
+                TaskStatus.PAUSED,
+                TaskStatus.INTERRUPTED,
+            }:
+                await self.task_manager.update_status(task_id, TaskStatus.CANCELLED)
+            raise
         except Exception as exc:  # noqa: BLE001
             task = await self.task_manager.get(task_id)
             if task:
@@ -78,6 +90,8 @@ class Worker:
         for task in running:
             if not task.done():
                 task.cancel()
+        if running:
+            await asyncio.gather(*running, return_exceptions=True)
 
     @property
     def running_count(self) -> int:

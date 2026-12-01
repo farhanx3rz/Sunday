@@ -3,7 +3,8 @@ import React, { useCallback, useEffect, useRef, useState } from 'react'
 import ReactDOM from 'react-dom/client'
 import App from './App'
 import { WakeWordOrb } from './components/WakeWordOrb'
-import { getStoredToken } from './credentialService'
+import { getStoredToken, isTauriEnvironment } from './credentialService'
+import { emit, listen } from '@tauri-apps/api/event'
 import { safeTimeline } from './lib/animeMotion'
 import { apiClient, setApiBaseUrl } from './services/apiClient'
 import { spring } from 'animejs'
@@ -88,26 +89,101 @@ function OrbOverlayApp() {
   // Orb always uses the local PC backend for host mic wake monitor, Win32 fast_actor, and Kokoro TTS.
   const backendUrl = 'http://127.0.0.1:8000'
   const [authenticated, setAuthenticated] = useState(false)
+  const [localToken, setLocalToken] = useState<string | null>(null)
+  const localTokenRef = useRef<string | null>(null)
+  const appAuthenticatedRef = useRef(false)
+  const validatedCandidateRef = useRef<{ token: string; valid: boolean } | null>(null)
 
   const checkAuth = useCallback(async () => {
+    if (localTokenRef.current || appAuthenticatedRef.current) {
+      setAuthenticated(true)
+      return true
+    }
     const tok = await getStoredToken()
-    const ok = Boolean(tok && tok.trim())
-    setAuthenticated(ok)
-    return ok
-  }, [])
+    const clean = tok?.trim() || ''
+    if (!clean) {
+      setLocalToken(null)
+      setAuthenticated(false)
+      return false
+    }
+    if (validatedCandidateRef.current?.token === clean) {
+      const ok = validatedCandidateRef.current.valid
+      if (ok) {
+        localTokenRef.current = clean
+        setLocalToken(clean)
+      }
+      setAuthenticated(ok)
+      return ok
+    }
+    try {
+      const res = await apiClient.request('/auth/validate', {
+        baseUrl: backendUrl,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: clean }),
+        skipAuth: true,
+        skipUnauthorizedHandler: true,
+      })
+      const ok = res.ok
+      validatedCandidateRef.current = { token: clean, valid: ok }
+      if (ok) {
+        localTokenRef.current = clean
+        setLocalToken(clean)
+      } else {
+        // Cloud token is not valid on the local backend; never send it as Bearer to 127.0.0.1:8000.
+        localTokenRef.current = null
+        setLocalToken(null)
+      }
+      setAuthenticated(ok)
+      return ok
+    } catch {
+      return false
+    }
+  }, [backendUrl])
 
   useEffect(() => {
     setApiBaseUrl(backendUrl)
     void checkAuth()
+    if (!isTauriEnvironment()) return
+    let unlisten: (() => void) | undefined
+    let retryTimer1: number | undefined
+    let retryTimer2: number | undefined
+    void listen<{ token?: string | null; authenticated?: boolean }>('sunday:local-token', (event) => {
+      const tok = typeof event.payload?.token === 'string' && event.payload.token.trim()
+        ? event.payload.token.trim()
+        : null
+      const appAuthed = Boolean(event.payload?.authenticated || tok)
+      localTokenRef.current = tok
+      appAuthenticatedRef.current = appAuthed
+      setLocalToken(tok)
+      setAuthenticated(appAuthed)
+    }).then((fn) => {
+      unlisten = fn
+      void emit('sunday:request-local-token').catch(() => {})
+      retryTimer1 = window.setTimeout(() => {
+        if (!appAuthenticatedRef.current) void emit('sunday:request-local-token').catch(() => {})
+      }, 1500)
+      retryTimer2 = window.setTimeout(() => {
+        if (!appAuthenticatedRef.current) void emit('sunday:request-local-token').catch(() => {})
+      }, 4000)
+    })
+    return () => {
+      if (retryTimer1) window.clearTimeout(retryTimer1)
+      if (retryTimer2) window.clearTimeout(retryTimer2)
+      unlisten?.()
+    }
   }, [checkAuth])
 
   const synthesizeSpeech = useCallback(
     async (text: string): Promise<Blob> => {
+      const tok = localTokenRef.current
       const response = await apiClient.stream('/voice/speech', {
         baseUrl: backendUrl,
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text }),
+        ...(tok ? { token: tok } : { skipAuth: true }),
+        skipUnauthorizedHandler: true,
       })
       if (!response.ok) {
         throw new Error('Speech synthesis failed')
@@ -120,6 +196,7 @@ function OrbOverlayApp() {
   return (
     <WakeWordOrb
       authenticated={authenticated}
+      authToken={localToken}
       backendUrl={backendUrl}
       onSynthesizeSpeech={synthesizeSpeech}
       onCheckAuth={checkAuth}

@@ -201,10 +201,10 @@ class ContextWindowManager:
                 compiled_blocks.append(block)
                 remaining_budget -= block_tokens
             elif effective_cap >= 15:
-                # Partially fit truncated block
+                # Partially fit truncated block and deduct only the tokens consumed
                 truncated = block.truncate_to_tokens(effective_cap)
                 compiled_blocks.append(truncated)
-                remaining_budget = 0
+                remaining_budget = max(0, remaining_budget - truncated.estimated_tokens())
             else:
                 # Insufficient budget even for truncated snippet
                 continue

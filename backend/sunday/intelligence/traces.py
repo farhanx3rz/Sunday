@@ -27,6 +27,14 @@ class RoutingTraceRecord:
     estimated_cost: Optional[float] = None
     actual_latency_ms: Optional[float] = None
     token_usage: Dict[str, Any] = field(default_factory=dict)
+    ttft_ms: Optional[float] = None
+    mean_itl_ms: Optional[float] = None
+    tokens_per_sec: Optional[float] = None
+    energy_joules: Optional[float] = None
+    power_watts: Optional[float] = None
+    estimated_flops: Optional[float] = None
+    complexity_score: Optional[float] = None
+    ipw_tokens_per_joule: Optional[float] = None
     fallback_attempts: int = 0
     outcome: str = "success"  # "success", "failed", "blocked", "preview"
     error: Optional[str] = None
@@ -54,6 +62,14 @@ class RoutingTraceRecord:
             "estimated_cost": self.estimated_cost,
             "actual_latency_ms": round(self.actual_latency_ms, 2) if self.actual_latency_ms is not None else None,
             "token_usage": self.token_usage,
+            "ttft_ms": self.ttft_ms,
+            "mean_itl_ms": self.mean_itl_ms,
+            "tokens_per_sec": self.tokens_per_sec,
+            "energy_joules": self.energy_joules,
+            "power_watts": self.power_watts,
+            "estimated_flops": self.estimated_flops,
+            "complexity_score": self.complexity_score,
+            "ipw_tokens_per_joule": self.ipw_tokens_per_joule,
             "fallback_attempts": self.fallback_attempts,
             "outcome": self.outcome,
             "error": redact_secrets(self.error) if self.error else None,

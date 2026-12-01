@@ -17,7 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from sunday.db.models import Device, DeviceCapability, DeviceDispatch, DevicePairingChallenge, DispatchLease, DispatchReceipt
+from sunday.db.models import Device, DeviceCapability, DeviceDispatch, DevicePairingChallenge, DispatchLease, DispatchReceipt, Task
 from sunday.device_protocol.contracts import (
     ALLOWED_PROTOCOL_TOOLS,
     DeviceCancel,
@@ -80,7 +80,7 @@ class SqlDeviceRepository:
                     "credential_epoch": d.credential_epoch,
                     "credential_expires_at": d.credential_expires_at.isoformat() if d.credential_expires_at else None,
                     "capabilities": caps_by_device.get(d.id, []),
-                    "online": bool(d.last_seen_at and (_now() - d.last_seen_at).total_seconds() < 120),
+                    "online": bool(not d.revoked and d.last_seen_at and (_now() - d.last_seen_at).total_seconds() < 120),
                 }
                 for d in devices
             ]
@@ -126,7 +126,13 @@ class SqlDeviceRepository:
     async def authenticate(self, device_id: UUID, credential: str, epoch: int) -> Device:
         async with self.sessions() as session:
             device = await session.get(Device, str(device_id))
-            if not device or device.revoked or device.credential_epoch != epoch or not hmac.compare_digest(device.credential_hash, _hash(credential)):
+            if (
+                not device
+                or device.revoked
+                or device.credential_epoch != epoch
+                or (device.credential_expires_at is not None and device.credential_expires_at <= _now())
+                or not hmac.compare_digest(device.credential_hash, _hash(credential))
+            ):
                 raise ValueError("device credential rejected")
             session.expunge(device)
             return device
@@ -184,6 +190,8 @@ class SqlDeviceRepository:
             for capability in allowed:
                 if capability not in existing:
                     session.add(DeviceCapability(id=str(uuid4()), device_id=device.id, capability_id=capability, healthy=True))
+                else:
+                    existing[capability].healthy = True
 
     async def revoke(self, account_id: UUID, device_id: UUID) -> None:
         async with self.sessions() as session, session.begin():
@@ -209,6 +217,22 @@ class SqlDeviceRepository:
                 session.expunge(row)
             return rows
 
+    async def _ensure_task_anchor(self, session: AsyncSession, task_id: UUID) -> None:
+        """Ensure parent Task row exists when non-SQL task stores (e.g. InMemoryTaskStore) dispatch to SQL devices."""
+        if await session.get(Task, str(task_id)) is None:
+            session.add(
+                Task(
+                    id=str(task_id),
+                    user_request="device-dispatch-anchor",
+                    task_type="query",
+                    status="running",
+                    task_metadata="{}",
+                    version=1,
+                    cancelled=False,
+                )
+            )
+            await session.flush()
+
     async def create_fixture_dispatch(
         self,
         account_id: UUID,
@@ -229,6 +253,7 @@ class SqlDeviceRepository:
                 raise ValueError("device unavailable")
             dispatch = await session.scalar(select(DeviceDispatch).where(DeviceDispatch.device_id == device.id, DeviceDispatch.idempotency_key == str(idempotency_key)).with_for_update())
             if dispatch is None:
+                await self._ensure_task_anchor(session, task_id)
                 dispatch = DeviceDispatch(
                     id=str(uuid4()),
                     account_id=str(account_id),
@@ -303,6 +328,7 @@ class SqlDeviceRepository:
                 .with_for_update()
             )
             if dispatch is None:
+                await self._ensure_task_anchor(session, task_id)
                 inv_id = str(invocation_id or uuid4())
                 dispatch = DeviceDispatch(
                     id=str(uuid4()),

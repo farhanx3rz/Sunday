@@ -18,7 +18,37 @@ if (Capacitor.isNativePlatform() && !isSessionRemembered()) {
   clearSessionToken()
 }
 
+const APP_BUNDLE_VERSION = '1.0.1'
+
 CapacitorUpdater.notifyAppReady().catch(() => {})
+
+// Self-hosted OTA update check over GET (applies immediately when a new version is published).
+if (Capacitor.isNativePlatform()) {
+  void (async () => {
+    try {
+      const current = await CapacitorUpdater.current()
+      const res = await fetch(`https://34.131.89.215.sslip.io/ota/version.json?t=${Date.now()}`, {
+        cache: 'no-store',
+      })
+      if (!res.ok) return
+      const manifest = (await res.json()) as { version?: string; url?: string; checksum?: string }
+      if (!manifest?.version || !manifest?.url || !manifest?.checksum) return
+      const isOta = Boolean(current?.bundle?.id && current.bundle.id !== 'builtin')
+      const curVersion = isOta ? (current?.bundle?.version || APP_BUNDLE_VERSION) : APP_BUNDLE_VERSION
+      if (curVersion === manifest.version) return
+      const bundle = await CapacitorUpdater.download({
+        url: manifest.url,
+        version: manifest.version,
+        checksum: manifest.checksum,
+      })
+      if (bundle?.id) {
+        await CapacitorUpdater.set(bundle)
+      }
+    } catch {
+      // Ignore offline/network errors during OTA check
+    }
+  })()
+}
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

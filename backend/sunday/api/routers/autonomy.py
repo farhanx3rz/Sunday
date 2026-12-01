@@ -84,8 +84,8 @@ class ShadowActualRequest(BaseModel):
 
 def _actor_name(auth: Any) -> str:
     if isinstance(auth, dict):
-        return str(auth.get("sub") or auth.get("account_id") or auth.get("email") or "user")
-    return str(getattr(auth, "sub", None) or getattr(auth, "account_id", None) or "user")
+        return str(auth.get("sub") or auth.get("account_id") or auth.get("name") or auth.get("email") or "user")
+    return str(getattr(auth, "sub", None) or getattr(auth, "name", None) or getattr(auth, "account_id", None) or getattr(auth, "id", None) or "user")
 
 
 @router.get("/system/permissions")
@@ -239,8 +239,9 @@ async def export_chain_by_correlation(
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
     ledger = get_execution_chain_ledger()
+    from contextlib import closing
     from sunday.autonomy._chain_utils import connect_wal
-    with connect_wal(ledger.db_path) as conn:
+    with closing(connect_wal(ledger.db_path)) as conn:
         row = conn.execute(
             "SELECT task_id FROM execution_chain_events WHERE correlation_id = ? LIMIT 1",
             (correlation_id.strip(),),

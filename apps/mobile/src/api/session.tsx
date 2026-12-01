@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react'
 import {
+  ApiError,
   apiClient,
   clearSessionToken,
   getStoredBackendUrl,
@@ -103,8 +104,12 @@ export const SessionProvider: React.FC<{ children: React.ReactNode }> = ({ child
           handleUnauthorized()
         }
       })
-      .catch(() => {
+      .catch((err) => {
         if (!active) return
+        if (err instanceof ApiError && err.status === 401) {
+          handleUnauthorized()
+          return
+        }
         setConnectionState(typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'disconnected')
       })
     return () => {
@@ -144,6 +149,11 @@ export const SessionProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setConnectionState('connected')
         return true
       } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          setAuthError('Token validation failed.')
+          setConnectionState('unauthorized')
+          return false
+        }
         const msg = err instanceof Error ? err.message : 'Unable to reach Sunday Core.'
         setAuthError(msg)
         setConnectionState('disconnected')
@@ -199,6 +209,11 @@ export const SessionProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setConnectionState('connected')
         return true
       } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          setAuthError('Token validation failed.')
+          setConnectionState('unauthorized')
+          return false
+        }
         const msg = err instanceof Error ? err.message : 'Unable to reach Sunday Core.'
         setAuthError(msg)
         setConnectionState('disconnected')

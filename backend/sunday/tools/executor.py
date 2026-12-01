@@ -460,7 +460,11 @@ class ToolExecutor:
                 )
                 return self._record_invocation(res, idempotency_key)
 
-        # 5. PermissionBroker evaluation
+        # 5. PermissionBroker evaluation (durable LOCKED supersedes caller unlocked)
+        from sunday.core.network_policy import network_policy
+
+        durable_lock = network_policy.state_store.load().offline_lock.value
+        effective_lock = "locked" if (str(offline_lock).lower() == "locked" or durable_lock == "locked") else offline_lock
         broker_ctx: Dict[str, Any] = dict(extra_context or {})
         broker_ctx.update(
             {
@@ -470,7 +474,7 @@ class ToolExecutor:
                 "owner_id": owner_id,
                 "device_id": str(device_id) if device_id else None,
                 "operating_mode": operating_mode,
-                "offline_lock": offline_lock,
+                "offline_lock": effective_lock,
                 "idempotency_key": str(idempotency_key) if idempotency_key else None,
                 "approval_id": str(approval_id) if approval_id else None,
                 "approval_receipt": approval_receipt,
@@ -554,6 +558,8 @@ class ToolExecutor:
                     target_binding=proposal.target_binding,
                     account_id=account_id,
                     execution_location=contract.execution_location.value,
+                    task_id=task_id,
+                    step_id=step_id,
                 )
             except ToolError as exc:
                 res = normalize_tool_result(
@@ -586,7 +592,7 @@ class ToolExecutor:
             principal=principal,
             device_id=device_id,
             operating_mode=operating_mode,
-            offline_lock=offline_lock,
+            offline_lock=effective_lock,
             autonomy_mode=(
                 "full_autonomy"
                 if str(broker_ctx.get("autonomy_mode", "") or "").lower() == "full_autonomy"
@@ -702,43 +708,58 @@ class ToolExecutor:
                 task = asyncio.create_task(_invoke())
                 if cancellation_event is not None:
                     cancel_waiter = asyncio.create_task(cancellation_event.wait())
-                    done, _ = await asyncio.wait(
-                        {task, cancel_waiter},
-                        timeout=timeout,
-                        return_when=asyncio.FIRST_COMPLETED,
-                    )
-                    if cancel_waiter in done and cancellation_event.is_set():
-                        task.cancel()
-                        try:
-                            await task
-                        except (asyncio.CancelledError, Exception):
-                            pass
-                        err = ToolErrorDetail(code="cancelled", message="Tool execution cancelled", retryable=False)
-                        return normalize_tool_result(
-                            invocation_id=tool_ctx.invocation_id,
-                            task_id=tool_ctx.task_id,
-                            step_id=tool_ctx.step_id,
-                            tool_id=contract.tool_id,
-                            tool_version=contract.version,
-                            execution_location=contract.execution_location,
-                            success=False,
-                            summary=err.message,
-                            exit_code=1,
-                            duration_ms=(time.perf_counter() - started) * 1000.0,
-                            dispatch_state="cancelled",
-                            error=err,
+                    try:
+                        done, _ = await asyncio.wait(
+                            {task, cancel_waiter},
+                            timeout=timeout,
+                            return_when=asyncio.FIRST_COMPLETED,
                         )
-                    cancel_waiter.cancel()
-                    if not done:
+                        if cancel_waiter in done and cancellation_event.is_set():
+                            task.cancel()
+                            try:
+                                await task
+                            except (asyncio.CancelledError, Exception):
+                                pass
+                            err = ToolErrorDetail(code="cancelled", message="Tool execution cancelled", retryable=False)
+                            return normalize_tool_result(
+                                invocation_id=tool_ctx.invocation_id,
+                                task_id=tool_ctx.task_id,
+                                step_id=tool_ctx.step_id,
+                                tool_id=contract.tool_id,
+                                tool_version=contract.version,
+                                execution_location=contract.execution_location,
+                                success=False,
+                                summary=err.message,
+                                exit_code=1,
+                                duration_ms=(time.perf_counter() - started) * 1000.0,
+                                dispatch_state="cancelled",
+                                error=err,
+                            )
+                        if not done:
+                            task.cancel()
+                            try:
+                                await task
+                            except (asyncio.CancelledError, Exception):
+                                pass
+                            raise asyncio.TimeoutError()
+                        raw_output = task.result()
+                    finally:
+                        if not cancel_waiter.done():
+                            cancel_waiter.cancel()
+                            try:
+                                await cancel_waiter
+                            except (asyncio.CancelledError, Exception):
+                                pass
+                else:
+                    try:
+                        raw_output = await asyncio.wait_for(task, timeout=timeout)
+                    except asyncio.CancelledError:
                         task.cancel()
                         try:
                             await task
                         except (asyncio.CancelledError, Exception):
                             pass
-                        raise asyncio.TimeoutError()
-                    raw_output = task.result()
-                else:
-                    raw_output = await asyncio.wait_for(task, timeout=timeout)
+                        raise
 
                 output_dict = validate_tool_output(contract, raw_output)
                 verified = True

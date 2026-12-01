@@ -92,15 +92,20 @@ def resolve_user_path(path_expr: str, base_dir: Optional[str] = None) -> Path:
 def _is_protected_root(target: Path) -> bool:
     res = target.resolve()
     home = Path(os.path.expanduser("~")).resolve()
+    sys_dirs = [
+        Path(r"C:\Windows").resolve(),
+        Path(r"C:\Program Files").resolve(),
+        Path(r"C:\Program Files (x86)").resolve(),
+    ]
     protected = {
         res.anchor and Path(res.anchor).resolve(),
         home,
-        Path(r"C:\Windows"),
-        Path(r"C:\Program Files"),
-        Path(r"C:\Program Files (x86)"),
-        Path(r"C:\Users"),
+        Path(r"C:\Users").resolve(),
+        *sys_dirs,
     }
-    return res in protected
+    if res in protected:
+        return True
+    return any(res.is_relative_to(sd) for sd in sys_dirs)
 
 
 def create_dir(path: str, base_dir: Optional[str] = None) -> Dict[str, Any]:
@@ -297,13 +302,23 @@ def zip_path(src: str, dst_zip: Optional[str] = None, *, base_dir: Optional[str]
 
 
 def unzip_path(src_zip: str, dst_dir: Optional[str] = None, *, base_dir: Optional[str] = None) -> Dict[str, Any]:
+    import stat
+
     zip_p = resolve_user_path(src_zip, base_dir=base_dir)
     if not zip_p.is_file():
         return {"ok": False, "verified": False, "path": str(zip_p), "summary": f"Archive not found: {zip_p.name}."}
     out_dir = resolve_user_path(dst_dir, base_dir=base_dir) if dst_dir else zip_p.parent / zip_p.stem
     out_dir.mkdir(parents=True, exist_ok=True)
+    out_root = out_dir.resolve()
     with zipfile.ZipFile(zip_p, "r") as zf:
-        zf.extractall(out_dir)
+        for info in zf.infolist():
+            mode = info.external_attr >> 16
+            if stat.S_ISLNK(mode):
+                return {"ok": False, "verified": False, "path": str(out_dir), "summary": f"Refused symlink entry in zip: {info.filename}"}
+            dest = (out_root / info.filename).resolve()
+            if not dest.is_relative_to(out_root):
+                return {"ok": False, "verified": False, "path": str(out_dir), "summary": f"Refused unsafe zip entry path: {info.filename}"}
+        zf.extractall(out_root)
     verified = out_dir.is_dir() and any(out_dir.iterdir())
     return {"ok": verified, "verified": verified, "path": str(out_dir), "summary": f"Extracted {zip_p.name} to {out_dir.name}."}
 

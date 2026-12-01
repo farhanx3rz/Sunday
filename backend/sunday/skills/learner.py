@@ -153,7 +153,9 @@ class SkillLearner:
         """Promote a verified ephemeral script through SkillValidator before registration."""
         from sunday.skills.validator import SkillValidator
 
-        scrubbed_script = self._scrub_value(script_content)
+        from sunday.core.audit import redact_secrets
+
+        scrubbed_script = redact_secrets(script_content)
         slug = _slugify(script_name)
         skill_def = SkillDefinition(
             skill_id=f"promoted.{slug}",

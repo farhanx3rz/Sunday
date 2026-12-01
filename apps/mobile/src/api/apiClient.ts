@@ -2,11 +2,12 @@
  * Unified HTTP API client for Sunday Mobile.
  *
  * Adapted from apps/desktop/src/services/apiClient.ts.
- * Uses pure browser fetch + sessionStorage-only token storage (never localStorage)
- * with centralized base URL resolution and 401 session expiration handling.
+ * Uses pure browser fetch + sessionStorage by default (with opt-in localStorage
+ * only when "Remember this phone" is enabled), centralized base URL resolution,
+ * and 401 session expiration handling.
  */
 
-const CLOUD_BACKEND_URL = 'http://10.0.2.2:8000'
+const CLOUD_BACKEND_URL = 'https://34.131.89.215.sslip.io'
 const SESSION_TOKEN_KEY = 'sunday_mobile_token'
 const SESSION_TOKEN_NAME_KEY = 'sunday_mobile_token_name'
 const SESSION_BACKEND_URL_KEY = 'sunday_mobile_backend_url'
@@ -262,6 +263,7 @@ export async function apiRequest(path: string, options: ApiRequestOptions = {}):
   let timeoutId: ReturnType<typeof setTimeout> | null = null
   let timedOut = false
   let controller: AbortController | null = null
+  let onAbort: (() => void) | null = null
   let signal = options.signal
 
   if (options.timeoutMs && options.timeoutMs > 0) {
@@ -270,7 +272,8 @@ export async function apiRequest(path: string, options: ApiRequestOptions = {}):
       if (options.signal.aborted) {
         controller.abort()
       } else {
-        options.signal.addEventListener('abort', () => controller?.abort(), { once: true })
+        onAbort = () => controller?.abort()
+        options.signal.addEventListener('abort', onAbort, { once: true })
       }
     }
     timeoutId = setTimeout(() => {
@@ -299,6 +302,9 @@ export async function apiRequest(path: string, options: ApiRequestOptions = {}):
     }
     throw err
   } finally {
+    if (onAbort && options.signal) {
+      options.signal.removeEventListener('abort', onAbort)
+    }
     if (timeoutId !== null) {
       clearTimeout(timeoutId)
     }

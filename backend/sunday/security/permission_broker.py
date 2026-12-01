@@ -135,7 +135,16 @@ class PermissionBroker(ExecutionPolicy):
             first_seg = target_str.replace("\\", "/").split("/")[0]
             is_logical_scheme = ":" in first_seg and not (len(first_seg) == 2 and first_seg[1] == ":")
             if not is_logical_scheme and not tid.startswith("files."):
-                if not any(target_str.startswith(str(root)) for root in allowed_roots):
+                try:
+                    t_resolved = Path(target_str).resolve(strict=False)
+                    in_scope = any(
+                        t_resolved == Path(str(root)).resolve(strict=False)
+                        or t_resolved.is_relative_to(Path(str(root)).resolve(strict=False))
+                        for root in allowed_roots
+                    )
+                except Exception:
+                    in_scope = False
+                if not in_scope:
                     return ApprovalDecision(
                         decision=PolicyDecision.DENY,
                         reason=f"Target '{target_str}' outside allowed resource scope",
@@ -272,12 +281,22 @@ class PermissionBroker(ExecutionPolicy):
 
             url_val = args.get("url")
             if url_val:
+                ctx_domains = ctx.get("allowed_domains")
+                arg_domains = args.get("allowed_domains")
+                if ctx_domains:
+                    if arg_domains:
+                        ctx_set = {str(d).strip().lower() for d in ctx_domains if str(d).strip()}
+                        eff_domains = [str(d).strip() for d in arg_domains if str(d).strip().lower() in ctx_set] or list(ctx_domains)
+                    else:
+                        eff_domains = list(ctx_domains)
+                else:
+                    eff_domains = arg_domains
                 try:
                     BrowserNetworkGuard.validate_url_static(
                         str(url_val),
-                        allowed_domains=args.get("allowed_domains") or ctx.get("allowed_domains"),
-                        allowed_internal_hosts=args.get("allowed_internal_hosts") or ctx.get("allowed_internal_hosts"),
-                        allow_local_files=bool(args.get("allow_local_files") or ctx.get("allow_local_files")),
+                        allowed_domains=eff_domains,
+                        allowed_internal_hosts=ctx.get("allowed_internal_hosts"),
+                        allow_local_files=bool(ctx.get("allow_local_files")),
                         approved_roots=allowed_roots,
                     )
                 except BrowserNetworkError as exc:
@@ -341,7 +360,9 @@ class PermissionBroker(ExecutionPolicy):
         if tid == "vision.click_grounded":
             cand = args.get("candidate") or {}
             cand_conf = float(cand.get("confidence", 0.0)) if isinstance(cand, dict) else 0.0
-            min_conf = float(args.get("min_confidence", 0.70))
+            ctx_floor = float(ctx.get("min_confidence", 0.70))
+            arg_conf = float(args.get("min_confidence", 0.70))
+            min_conf = max(ctx_floor, arg_conf)
             if cand_conf < min_conf:
                 return ApprovalDecision(
                     decision=PolicyDecision.DENY,
@@ -350,8 +371,11 @@ class PermissionBroker(ExecutionPolicy):
                 )
 
         # 6. Operating mode & OFFLINE LOCK
+        from sunday.core.network_policy import network_policy
+
         operating_mode = str(ctx.get("operating_mode", "local")).lower()
-        offline_lock = str(ctx.get("offline_lock", "unlocked")).lower()
+        durable_lock = network_policy.state_store.load().offline_lock.value.lower()
+        offline_lock = "locked" if durable_lock == "locked" else str(ctx.get("offline_lock", "unlocked")).lower()
         if offline_lock == "locked" and contract.offline_behavior == OfflineBehavior.BLOCKED:
             return ApprovalDecision(
                 decision=PolicyDecision.DENY,
@@ -367,7 +391,6 @@ class PermissionBroker(ExecutionPolicy):
         if tid.startswith("browser.") and operating_mode == "local" and args.get("url"):
             url_val = str(args["url"]).strip()
             from urllib.parse import urlparse
-            from sunday.core.network_policy import network_policy
             from sunday.core.config import settings
 
             parsed_url = urlparse(url_val)
@@ -375,12 +398,12 @@ class PermissionBroker(ExecutionPolicy):
             host_l = (parsed_url.hostname or "").strip().lower().rstrip(".")
             allowed_internal = {
                 str(h).strip().lower()
-                for h in (args.get("allowed_internal_hosts") or ctx.get("allowed_internal_hosts") or [])
+                for h in (ctx.get("allowed_internal_hosts") or [])
                 if str(h).strip()
             }
-            # Allow browser egress in LOCAL mode if allow_local_browser_egress is enabled (or explicit extra_context flag) and Offline Lock is unlocked
+            # Allow browser egress in LOCAL mode if allow_local_browser_egress is enabled in policy context/settings and Offline Lock is unlocked
             allow_local_browser = (
-                bool(args.get("allow_local_browser_egress") or ctx.get("allow_local_browser_egress") or getattr(settings, "allow_local_browser_egress", True))
+                bool(ctx.get("allow_local_browser_egress", getattr(settings, "allow_local_browser_egress", True)))
                 and offline_lock == "unlocked"
             )
             if scheme_l in {"http", "https"} and not (host_l in allowed_internal and network_policy.is_loopback(url_val)):
@@ -474,7 +497,10 @@ class PermissionBroker(ExecutionPolicy):
                     rec = self.approval_store.get(parsed_id) if parsed_id else None
                     if rec is None and approval_receipt:
                         rec = self.approval_store.get_by_receipt(str(approval_receipt))
-                    if rec is not None and rec.account_id == account_id and rec.status.value == "approved":
+                    now_utc = self.approval_store._now()
+                    receipt_ok = (not approval_receipt) or (rec is not None and rec.approval_receipt == str(approval_receipt))
+                    not_expired = rec is not None and rec.expires_at > now_utc
+                    if rec is not None and rec.account_id == account_id and rec.status.value == "approved" and receipt_ok and not_expired:
                         expected_bound = compute_bound_proposal_hash(
                             tool_id=contract.tool_id,
                             tool_version=contract.version,

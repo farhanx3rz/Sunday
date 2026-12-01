@@ -133,7 +133,7 @@ class ModeEnforcer:
 
     def host_allowed(self, host: str) -> bool:
         if self.config.offline_lock == OfflineLock.LOCKED:
-            return host in {"127.0.0.1", "localhost", "::1"} or host in self.config.allowed_hosts
+            return host in {"127.0.0.1", "localhost", "::1"}
         return host in self.config.allowed_hosts or host in {"127.0.0.1", "localhost", "::1"}
 
     def external_communication_allowed(self) -> bool:

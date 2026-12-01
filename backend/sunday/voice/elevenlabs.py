@@ -77,6 +77,10 @@ class ElevenLabsService:
 
         vid = (voice_id or self.voice_id).strip()
         url = f"https://api.elevenlabs.io/v1/text-to-speech/{vid}"
+        from sunday.core.audit import redact_secrets
+        from sunday.core.network_policy import network_policy
+
+        network_policy.validate_outbound_call(url, component="voice")
         body = json.dumps(
             {
                 "text": clean,
@@ -98,7 +102,7 @@ class ElevenLabsService:
             with urllib.request.urlopen(req, timeout=30) as resp:
                 return resp.read()
         except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace")
+            detail = redact_secrets(exc.read().decode("utf-8", errors="replace"))
             raise RuntimeError(f"ElevenLabs API error {exc.code}: {detail}") from exc
         except urllib.error.URLError as exc:
-            raise ElevenLabsUnavailableError(f"ElevenLabs network error: {exc.reason}") from exc
+            raise ElevenLabsUnavailableError(f"ElevenLabs network error: {redact_secrets(str(exc.reason))}") from exc

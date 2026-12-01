@@ -100,9 +100,13 @@ class HealthMonitor:
         """
         p_name = provider.name.lower()
 
-        # 1. Check privacy & offline lock enforcement
+        # 1. Check privacy & offline lock enforcement (durable state supersedes caller unlocked)
+        from sunday.core.network_policy import network_policy
+        from .modes import OfflineLock
+
+        durable_locked = network_policy.state_store.load().offline_lock == OfflineLock.LOCKED
         is_cloud = not provider.is_local
-        if is_cloud and (operating_mode.lower() == "local" or offline_lock.lower() == "locked"):
+        if is_cloud and (operating_mode.lower() == "local" or offline_lock.lower() == "locked" or durable_locked):
             # Local-only policy blocks outbound cloud health check
             record = HealthCheckRecord(
                 provider=provider.name,
@@ -152,6 +156,7 @@ class HealthMonitor:
         now = datetime.now(timezone.utc)
         prev_record = self._cache.get(p_name)
         start_time = time.perf_counter()
+        record: Optional[HealthCheckRecord] = None
 
         try:
             # Run provider.health with strict timeout
@@ -251,13 +256,34 @@ class HealthMonitor:
                 failure_reason=msg,
             )
 
-        self._cache[p_name] = record
+        except asyncio.CancelledError:
+            async with self._lock:
+                self._in_flight.pop(p_name, None)
+            if not future.done():
+                future.cancel()
+            raise
 
-        async with self._lock:
-            self._in_flight.pop(p_name, None)
-
-        if not future.done():
-            future.set_result(record)
+        finally:
+            async with self._lock:
+                self._in_flight.pop(p_name, None)
+            if record is not None:
+                self._cache[p_name] = record
+                if not future.done():
+                    future.set_result(record)
+            elif not future.done():
+                future.set_result(
+                    HealthCheckRecord(
+                        provider=provider.name,
+                        status=HealthStatus.UNAVAILABLE,
+                        healthy=False,
+                        message="Health check aborted",
+                        latency_ms=(time.perf_counter() - start_time) * 1000.0,
+                        checked_at=now,
+                        last_success_at=prev_record.last_success_at if prev_record else None,
+                        last_failure_at=now,
+                        failure_reason="Health check aborted",
+                    )
+                )
 
     def clear(self) -> None:
         """Clear cached records."""

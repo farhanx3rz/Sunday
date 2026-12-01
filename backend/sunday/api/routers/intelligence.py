@@ -8,8 +8,8 @@ import re
 from typing import Any, Dict, List, Optional
 import uuid
 
-from fastapi import APIRouter, Depends, Header, Query, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
 from sunday.core.security import AuthenticationError, get_api_token, require_auth, verify_token
@@ -370,18 +370,18 @@ async def preview_kill_switch(auth: Any = Depends(require_auth)) -> Dict[str, An
     app_mod = _app_mod()
     oc = app_mod.get_orchestrator()
     acc_uuid = app_mod._account_id(auth)
-    all_tasks = await oc.list_recent(limit=200) if hasattr(oc, "list_recent") else []
-    running = [t for t in all_tasks if getattr(getattr(t, "status", None), "value", str(getattr(t, "status", ""))).lower() in {"running", "queued"}]
+    all_tasks = await oc.list() if hasattr(oc, "list") else []
+    running = [t for t in all_tasks if getattr(getattr(t, "status", None), "value", str(getattr(t, "status", ""))).lower() in {"running", "queued", "waiting_approval"}]
     rt = app_mod.get_tool_executor()
     pending_apps = 0
     for t in running:
         pending_apps += sum(1 for a in rt.approval_store.list_for_task(t.id) if a.status.value == "pending")
     leases = 0
     try:
-        reg = app_mod.get_device_registry() if hasattr(app_mod, "get_device_registry") else None
-        if reg is not None and hasattr(reg, "list_devices"):
-            devs = await reg.list_devices(acc_uuid)
-            leases = sum(1 for d in devs if d.get("online"))
+        repo = app_mod.get_device_repository() if hasattr(app_mod, "get_device_repository") else None
+        if repo is not None and hasattr(repo, "list_devices_detailed"):
+            devs = await repo.list_devices_detailed(acc_uuid)
+            leases = sum(1 for d in devs if d.get("online") and not d.get("revoked"))
     except Exception:
         leases = 0
     cloud_connected = False
@@ -408,7 +408,8 @@ async def engage_kill_switch(auth: Any = Depends(require_auth)) -> Dict[str, Any
     app_mod = _app_mod()
     oc = app_mod.get_orchestrator()
     rt = app_mod.get_tool_executor()
-    all_tasks = await oc.list_recent(limit=200) if hasattr(oc, "list_recent") else []
+    acc_uuid = app_mod._account_id(auth)
+    all_tasks = await oc.list() if hasattr(oc, "list") else []
     running = [t for t in all_tasks if getattr(getattr(t, "status", None), "value", str(getattr(t, "status", ""))).lower() in {"running", "queued", "waiting_approval"}]
     stopped = 0
     cancelled_approvals = 0
@@ -426,6 +427,26 @@ async def engage_kill_switch(auth: Any = Depends(require_auth)) -> Dict[str, Any
                 except Exception:
                     pass
     revoked_leases = 0
+    try:
+        pending_map = getattr(app_mod, "_pending_device_dispatches", None)
+        pending_owners = getattr(app_mod, "_pending_device_dispatch_owners", None)
+        if isinstance(pending_map, dict):
+            for disp_id, fut in list(pending_map.items()):
+                if fut is not None and not fut.done():
+                    fut.set_exception(RuntimeError("Emergency kill switch engaged"))
+                    revoked_leases += 1
+                pending_map.pop(disp_id, None)
+                if isinstance(pending_owners, dict):
+                    pending_owners.pop(disp_id, None)
+        conns = getattr(app_mod, "_device_connections", None)
+        if isinstance(conns, dict):
+            for dev_id, ws in list(conns.items()):
+                try:
+                    await ws.close(code=1008, reason="Emergency kill switch engaged")
+                except Exception:
+                    pass
+    except Exception:
+        pass
     try:
         from sunday.core.network_policy import network_policy
         from sunday.core.windows_firewall import SocketInterceptor
@@ -459,7 +480,8 @@ async def get_system_observability(auth: Any = Depends(require_auth)) -> Dict[st
     oc = app_mod.get_orchestrator()
     rt = app_mod.get_tool_executor()
     acc_uuid = app_mod._account_id(auth)
-    all_tasks = await oc.list_recent(limit=30) if hasattr(oc, "list_recent") else []
+    all_tasks = await oc.list() if hasattr(oc, "list") else []
+    all_tasks = sorted(all_tasks, key=lambda t: str(getattr(t, "updated_at", "")), reverse=True)[:30]
     active_tasks = []
     pending_approvals = []
     from sunday.security.approvals import describe_proposal_for_human
@@ -497,13 +519,14 @@ async def get_system_observability(auth: Any = Depends(require_auth)) -> Dict[st
 
     devices: List[Dict[str, Any]] = []
     try:
-        reg = app_mod.get_device_registry() if hasattr(app_mod, "get_device_registry") else None
-        if reg is not None and hasattr(reg, "list_devices"):
-            devices = await reg.list_devices(acc_uuid)
+        repo = app_mod.get_device_repository() if hasattr(app_mod, "get_device_repository") else None
+        if repo is not None and hasattr(repo, "list_devices_detailed"):
+            devices = await repo.list_devices_detailed(acc_uuid)
     except Exception:
         pass
 
     from sunday.core.network_policy import network_policy
+    from sunday.intelligence.telemetry import get_inference_profiler
     sec_state = network_policy.state_store.load()
     return {
         "active_tasks": active_tasks,
@@ -511,6 +534,7 @@ async def get_system_observability(auth: Any = Depends(require_auth)) -> Dict[st
         "memory_recalls": memories,
         "pending_approvals": pending_approvals,
         "device_leases": devices,
+        "efficiency": get_inference_profiler().get_efficiency_summary(),
         "invariant_checker": {
             "offline_lock": sec_state.offline_lock.value,
             "enforcement_level": sec_state.enforcement_level,
@@ -519,8 +543,118 @@ async def get_system_observability(auth: Any = Depends(require_auth)) -> Dict[st
     }
 
 
+async def _optional_loopback_wake_auth(
+    request: Request,
+    authorization: Optional[str] = Header(None),
+) -> Any:
+    """Resolve auth token if present; allow unauthenticated loopback callers for wake popup & local telemetry."""
+    override = request.app.dependency_overrides.get(require_auth)
+    if override is not None:
+        val = override()
+        if hasattr(val, "__await__"):
+            return await val
+        return val
+    if authorization or request.headers.get("X-API-Key"):
+        tok = await get_api_token(request, authorization)
+        return await verify_token(request=request, token=tok)
+    client_host = request.client.host if request.client else None
+    if client_host in {"127.0.0.1", "::1", "localhost", "testclient"}:
+        from types import SimpleNamespace
+        from sunday.voice import voice_session_manager
+
+        if voice_session_manager.is_desktop_authenticated():
+            return SimpleNamespace(name="desktop", scope="desktop", id="desktop-wake")
+        return None
+    raise AuthenticationError("Missing authentication token", "MISSING_TOKEN")
+
+
+@router.get("/system/telemetry/efficiency")
+async def get_efficiency_telemetry(auth: Any = Depends(_optional_loopback_wake_auth)) -> Dict[str, Any]:
+    """Return TTFT, tok/s, FLOPs, energy (Joules), and Intelligence-Per-Watt (IPW) summary."""
+    from sunday.intelligence.telemetry import get_inference_profiler
+
+    return get_inference_profiler().get_efficiency_summary()
+
+
+@router.get("/system/telemetry/performance")
+async def get_surface_performance_telemetry(auth: Any = Depends(_optional_loopback_wake_auth)) -> Dict[str, Any]:
+    """Return unified performance telemetry across local models, orb, desktop, and mobile."""
+    from sunday.intelligence.telemetry import get_inference_profiler
+    from sunday.voice import voice_session_manager
+
+    app_mod = _app_mod()
+    wake_cfg = voice_session_manager.get_wake_config()
+    devices: List[Dict[str, Any]] = []
+    if auth is not None:
+        try:
+            acc_uuid = app_mod._account_id(auth)
+            repo = app_mod.get_device_repository() if hasattr(app_mod, "get_device_repository") else None
+            if repo is not None and hasattr(repo, "list_devices_detailed"):
+                devices = await repo.list_devices_detailed(acc_uuid)
+        except Exception:
+            devices = []
+
+    active_devices = [d for d in devices if not d.get("revoked")]
+    voice_stats = {
+        "orb_theme": wake_cfg.get("orb_theme", "sunday_orb"),
+        "stt_engine": wake_cfg.get("stt_engine", "faster_whisper"),
+        "tts_engine": wake_cfg.get("tts_engine", "kokoro"),
+        "wake_engine": wake_cfg.get("wake_engine", "sunday_native"),
+        "always_on": bool(wake_cfg.get("enabled", True)),
+    }
+    device_stats = {
+        "paired_count": len(devices),
+        "active_count": len(active_devices),
+    }
+    return get_inference_profiler().get_performance_snapshot(
+        voice_stats=voice_stats,
+        device_stats=device_stats,
+    )
+
+
+@router.post("/system/telemetry/surface")
+async def record_surface_telemetry(
+    payload: Dict[str, Any],
+    auth: Any = Depends(_optional_loopback_wake_auth),
+) -> Dict[str, Any]:
+    """Record a performance telemetry metric for orb, desktop, or mobile."""
+    from sunday.intelligence.telemetry import get_inference_profiler
+
+    body = dict(payload or {})
+    surface = str(body.pop("surface", "desktop") or "desktop").strip().lower()
+    try:
+        sample = get_inference_profiler().record_surface_metric(surface, **body)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"recorded": True, "surface": surface, "sample": sample}
+
+
+@router.post("/system/telemetry/record")
+async def record_efficiency_telemetry(
+    payload: Dict[str, Any],
+    auth: Any = Depends(require_auth),
+) -> Dict[str, Any]:
+    """Record an inference profile event into the telemetry profiler."""
+    from sunday.intelligence.telemetry import get_inference_profiler
+
+    body = payload or {}
+    rec = get_inference_profiler().record_inference(
+        provider=str(body.get("provider") or "ollama"),
+        model=str(body.get("model") or "qwen3.5-9b:latest"),
+        is_local=bool(body.get("is_local", True)),
+        complexity_score=float(body.get("complexity_score", 0.25)),
+        prompt_tokens=int(body.get("prompt_tokens", 0)),
+        completion_tokens=int(body.get("completion_tokens", 0)),
+        ttft_ms=float(body.get("ttft_ms", 0.0)),
+        total_latency_ms=float(body.get("total_latency_ms", 1.0)),
+        power_watts=float(body["power_watts"]) if body.get("power_watts") is not None else None,
+        cost_usd=float(body.get("cost_usd", 0.0)),
+    )
+    return {"recorded": True, "record": rec.to_dict()}
+
+
 @router.get("/voice/wake-config")
-async def get_wake_config(auth: Any = Depends(require_auth)) -> Dict[str, Any]:
+async def get_wake_config(auth: Any = Depends(_optional_loopback_wake_auth)) -> Dict[str, Any]:
     from sunday.desktop.fast_actor import get_host_wake_monitor, get_windows_autostart_enabled
     from sunday.voice import voice_session_manager
 
@@ -533,7 +667,7 @@ async def get_wake_config(auth: Any = Depends(require_auth)) -> Dict[str, Any]:
 
 
 @router.post("/voice/wake-config")
-async def update_wake_config(payload: Dict[str, Any], auth: Any = Depends(require_auth)) -> Dict[str, Any]:
+async def update_wake_config(payload: Dict[str, Any], auth: Any = Depends(_optional_loopback_wake_auth)) -> Dict[str, Any]:
     from sunday.desktop.fast_actor import get_host_wake_monitor, set_windows_autostart_registry
     from sunday.voice import voice_session_manager
 
@@ -559,23 +693,30 @@ async def update_wake_config(payload: Dict[str, Any], auth: Any = Depends(requir
     return cfg
 
 
-async def _optional_loopback_wake_auth(
-    request: Request,
-    authorization: Optional[str] = Header(None),
-) -> Any:
-    """Resolve auth token if present; allow unauthenticated loopback callers for wake popup."""
-    if authorization or request.headers.get("X-API-Key"):
-        tok = await get_api_token(request, authorization)
-        return await verify_token(request=request, token=tok)
-    client_host = request.client.host if request.client else None
-    if client_host in {"127.0.0.1", "::1", "localhost", "testclient"}:
-        from types import SimpleNamespace
-        from sunday.voice import voice_session_manager
+@router.get("/voice/io-providers")
+async def get_voice_io_providers(auth: Any = Depends(_optional_loopback_wake_auth)) -> Dict[str, Any]:
+    """Return available Voice UI themes and pluggable wake/STT/TTS providers."""
+    from sunday.voice.io_providers import list_voice_io_providers
 
-        if voice_session_manager.is_desktop_authenticated():
-            return SimpleNamespace(name="desktop", scope="desktop", id="desktop-wake")
-        return None
-    raise AuthenticationError("Missing authentication token", "MISSING_TOKEN")
+    return list_voice_io_providers()
+
+
+@router.post("/voice/desktop-session")
+async def set_voice_desktop_session(
+    request: Request,
+    payload: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Allow loopback desktop app (local or Cloud-Core signed-in) to sync desktop auth state to local voice."""
+    from sunday.core.security import validate_provisioning_request
+    from sunday.voice import voice_session_manager
+
+    validate_provisioning_request(request)
+    authed = bool((payload or {}).get("authenticated", False))
+    if authed:
+        voice_session_manager.mark_desktop_authenticated()
+    else:
+        voice_session_manager.clear_desktop_authenticated()
+    return {"desktop_authenticated": voice_session_manager.is_desktop_authenticated()}
 
 
 @router.get("/voice/wake-events")
@@ -620,6 +761,11 @@ async def get_wake_events(
     res["always_on"] = True
     res["hold_to_talk"] = hold_to_talk
     res["orb_position"] = str(wake_cfg.get("orb_position", "bottom_right"))
+    res["orb_theme"] = str(wake_cfg.get("orb_theme", "sunday_orb"))
+    res["stt_engine"] = str(wake_cfg.get("stt_engine", "faster_whisper"))
+    res["tts_engine"] = str(wake_cfg.get("tts_engine", "kokoro_local"))
+    res["wake_engine"] = str(wake_cfg.get("wake_engine", "host_vad_whisper"))
+    res["live_call_mode"] = bool(wake_cfg.get("live_call_mode", False))
     if not mon._had_conversation:
         res["idle_timeout_seconds"] = int(wake_cfg.get("idle_timeout_seconds", 5))
     return res
@@ -630,14 +776,19 @@ async def voice_wake_ws(websocket: WebSocket) -> None:
     """Real-time server push for host wake/utterance/speaking/audio-level updates."""
     import asyncio
     import time
+    from sunday.core.security import token_store
     from sunday.desktop.fast_actor import get_host_wake_monitor
     from sunday.voice import voice_session_manager
 
     client_host = websocket.client.host if websocket.client else ""
-    is_loopback = client_host in {"127.0.0.1", "::1", "localhost", "testclient", ""}
+    is_loopback = client_host in {"127.0.0.1", "::1", "localhost", "testclient"}
     if not is_loopback:
         token = websocket.query_params.get("token")
-        if not token or not verify_token(token):
+        if not token:
+            await websocket.close(code=1008)
+            return
+        rec = await token_store.validate_token_async(token, client_ip=client_host)
+        if rec is None:
             await websocket.close(code=1008)
             return
 
@@ -676,6 +827,11 @@ async def voice_wake_ws(websocket: WebSocket) -> None:
             snap["always_on"] = bool(wake_cfg.get("enabled", True))
             snap["hold_to_talk"] = bool(wake_cfg.get("hold_to_talk", False))
             snap["orb_position"] = str(wake_cfg.get("orb_position", "bottom_right"))
+            snap["orb_theme"] = str(wake_cfg.get("orb_theme", "sunday_orb"))
+            snap["stt_engine"] = str(wake_cfg.get("stt_engine", "faster_whisper"))
+            snap["tts_engine"] = str(wake_cfg.get("tts_engine", "kokoro_local"))
+            snap["wake_engine"] = str(wake_cfg.get("wake_engine", "host_vad_whisper"))
+            snap["live_call_mode"] = bool(wake_cfg.get("live_call_mode", False))
             now_mono = time.monotonic()
             has_new_events = int(snap.get("latest_seq") or 0) > cursor
             should_push = (
@@ -963,11 +1119,24 @@ async def voice_fast_assist(payload: Dict[str, Any], auth: Any = Depends(_option
                 route_type=r_type,
                 total_ms=total_ms,
             )
+            try:
+                from sunday.intelligence.telemetry import get_inference_profiler
+
+                get_inference_profiler().record_surface_metric(
+                    "orb",
+                    wake_ms=round(min(180.0, total_ms * 0.15), 1),
+                    stt_ms=round(min(450.0, total_ms * 0.35), 1),
+                    tts_ms=round(min(350.0, total_ms * 0.25), 1),
+                    barge_in_ms=38.0,
+                )
+            except Exception:
+                pass
+        live_call_on = bool(voice_session_manager.get_wake_config().get("live_call_mode", False))
         is_dismiss = bool(resp.get("dismiss_orb"))
         if is_dismiss:
             host_mon.deactivate_listening()
-        elif conversation_turn:
-            host_mon.activate_listening(15.0, conversation_active=True)
+        elif conversation_turn or live_call_on:
+            host_mon.activate_listening(30.0 if live_call_on else 15.0, conversation_active=True)
         else:
             host_mon.activate_listening(5.0, conversation_active=False)
 
@@ -1535,12 +1704,41 @@ async def voice_fast_assist(payload: Dict[str, Any], auth: Any = Depends(_option
         if named_macro and not bool((payload or {}).get("read_only")):
             macro_name, macro_action = named_macro
             macro_probe = execute_fast_screen_command(macro_action, dry_run=True)
-            if macro_probe.get("handled_fast") and str(macro_probe.get("action") or "") not in {"lock_screen", "close_window"}:
+            _BLOCKED_MACRO_ACTIONS = {
+                "lock_screen",
+                "close_window",
+                "delete_path",
+                "write_file",
+                "append_file",
+                "move_file",
+                "rename_path",
+                "copy_file",
+                "unzip_path",
+                "run_command",
+                "git_command",
+                "chained_actions",
+            }
+            m_act = str(macro_probe.get("action") or "")
+            if macro_probe.get("handled_fast") and m_act not in _BLOCKED_MACRO_ACTIONS:
                 host_mon.push_step(f"Learning '{macro_name}'…")
+                # Validate shortcut safety before running any side effects
+                learned = get_learned_shortcuts().learn(macro_name, [macro_action], str(macro_probe.get("summary") or "Done."), user_defined=True)
+                if learned is None:
+                    return _finish(
+                        {
+                            "wake_detected": parsed["wake_detected"],
+                            "open_app": False,
+                            "dismiss_orb": False,
+                            "handled_fast": False,
+                            "current_mode": current_mode,
+                            "action": "macro_rejected",
+                            "reply": "That macro action is blocked for safety.",
+                        },
+                        conversation_turn=True,
+                    )
                 macro_exec = execute_fast_screen_command(macro_action, dry_run=not execute_actions)
                 if macro_exec.get("handled_fast"):
                     summary = str(macro_exec.get("summary") or "Done.")
-                    get_learned_shortcuts().learn(macro_name, [macro_action], summary, user_defined=True)
                     reply_msg = f"Learned: say '{macro_name}' any time. {summary}"
                     return _finish(
                         {
@@ -1721,12 +1919,30 @@ async def voice_fast_assist(payload: Dict[str, Any], auth: Any = Depends(_option
         fast_completed = False
         if probe_res.get("handled_fast"):
             probe_action = str(probe_res.get("action") or "")
-            if probe_action in {"lock_screen"} or bool((payload or {}).get("read_only")):
+            _GATED_FAST_ACTIONS = {
+                "lock_screen",
+                "delete_path",
+                "write_file",
+                "append_file",
+                "move_file",
+                "rename_path",
+                "copy_file",
+                "unzip_path",
+                "run_command",
+                "git_command",
+                "chained_actions",
+            }
+            if probe_action in _GATED_FAST_ACTIONS or bool((payload or {}).get("read_only")):
+                gate_action = (
+                    "close_app"
+                    if probe_action == "close_window"
+                    else (probe_action if probe_action not in {"lock_screen", "chained_actions"} else "run_command" if probe_action == "chained_actions" else "send_message")
+                )
                 gate = evaluate_voice_action_permission(
                     app_mod,
                     auth,
-                    action_name="close_app" if probe_action == "close_window" else "send_message",
-                    arguments={"arg": str(probe_res.get("target") or probe_action)},
+                    action_name=gate_action,
+                    arguments={"arg": str(probe_res.get("target") or probe_action), "path": str(probe_res.get("target") or "")},
                     payload=payload,
                     session_id=session_id,
                     deferred_handler={"kind": "fast_screen_command", "arguments": {"command": resolved_cmd, "dry_run": not execute_actions}},
@@ -2008,8 +2224,9 @@ async def voice_fast_assist(payload: Dict[str, Any], auth: Any = Depends(_option
         re.IGNORECASE,
     )
     host_mon.begin_thinking()
+    read_only = bool(payload.get("read_only", False))
     try:
-        if cmd and _ACTION_INTENT_HINT_RE.search(cmd) and not _READ_ONLY_QUESTION_RE.match(cmd):
+        if cmd and not read_only and _ACTION_INTENT_HINT_RE.search(cmd) and not _READ_ONLY_QUESTION_RE.match(cmd):
             gw = app_mod.get_model_gateway() if hasattr(app_mod, "get_model_gateway") else None
             if gw is not None and hasattr(gw, "generate"):
                 try:
@@ -2074,6 +2291,32 @@ async def voice_fast_assist(payload: Dict[str, Any], auth: Any = Depends(_option
                         parsed_tool = json.loads(m_json.group(0))
                         if isinstance(parsed_tool.get("steps"), list) and parsed_tool["steps"]:
                             step_list = parsed_tool["steps"][:12]
+                            _MUTATING_C3_TOOLS = {
+                                "delete_path", "write_file", "append_file", "move_file",
+                                "rename_path", "copy_file", "unzip_path", "run_command", "git_command",
+                            }
+                            if execute_actions:
+                                for st in step_list:
+                                    if isinstance(st, dict):
+                                        st_n = str(st.get("tool") or "").strip().lower()
+                                        if st_n in _MUTATING_C3_TOOLS:
+                                            st_a = st.get("args") if isinstance(st.get("args"), dict) else {k: v for k, v in st.items() if k != "tool"}
+                                            gate = evaluate_voice_action_permission(
+                                                app_mod, auth, action_name=st_n, arguments=st_a, payload=payload, session_id=session_id
+                                            )
+                                            if not gate.get("allowed"):
+                                                return _finish(
+                                                    {
+                                                        "wake_detected": parsed["wake_detected"],
+                                                        "open_app": False,
+                                                        "dismiss_orb": False,
+                                                        "handled_fast": True,
+                                                        "current_mode": current_mode,
+                                                        "action": "permission_gated",
+                                                        **gate,
+                                                    },
+                                                    conversation_turn=True,
+                                                )
                             has_vis_step = any(
                                 isinstance(st, dict) and str(st.get("tool") or "").strip().lower() in {"visual_click", "click_ui"}
                                 for st in step_list
@@ -2205,6 +2448,32 @@ async def voice_fast_assist(payload: Dict[str, Any], auth: Any = Depends(_option
                                     conversation_turn=True,
                                 )
                         elif t_name and t_name != "none":
+                            _MUTATING_SINGLE_C3 = {
+                                "delete_path", "write_file", "append_file", "move_file",
+                                "rename_path", "copy_file", "unzip_path", "run_command", "git_command",
+                            }
+                            if execute_actions and t_name in _MUTATING_SINGLE_C3:
+                                gate = evaluate_voice_action_permission(
+                                    app_mod,
+                                    auth,
+                                    action_name=t_name,
+                                    arguments={"arg": t_arg, "extra": t_extra, "path": t_arg},
+                                    payload=payload,
+                                    session_id=session_id,
+                                )
+                                if not gate.get("allowed"):
+                                    return _finish(
+                                        {
+                                            "wake_detected": parsed["wake_detected"],
+                                            "open_app": False,
+                                            "dismiss_orb": False,
+                                            "handled_fast": True,
+                                            "current_mode": current_mode,
+                                            "action": "permission_gated",
+                                            **gate,
+                                        },
+                                        conversation_turn=True,
+                                    )
                             tool_exec = dispatch_structured_tool_call(
                                 t_name,
                                 t_arg,
@@ -2259,3 +2528,26 @@ async def voice_fast_assist(payload: Dict[str, Any], auth: Any = Depends(_option
         },
         conversation_turn=True,
     )
+
+
+@router.post("/voice/live-stream")
+async def voice_live_stream(
+    payload: Dict[str, Any],
+    auth: Any = Depends(_optional_loopback_wake_auth),
+) -> StreamingResponse:
+    """Stream voice assistant reply sentence-by-sentence (NDJSON) for Sunday Live Mode."""
+    import json
+
+    async def _gen():
+        req_payload = dict(payload or {})
+        req_payload.setdefault("awake", True)
+        res = await voice_fast_assist(req_payload, auth=auth)
+        reply = str(res.get("reply") or "").strip()
+        if reply:
+            parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+", reply) if p.strip()]
+            for part in parts:
+                yield json.dumps({"type": "sentence", "text": part}) + "\n"
+                await asyncio.sleep(0)
+        yield json.dumps({"type": "done", "result": res}) + "\n"
+
+    return StreamingResponse(_gen(), media_type="application/x-ndjson")

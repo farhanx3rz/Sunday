@@ -183,3 +183,56 @@ def test_qwen3_4b_profile_caps_num_ctx_to_prevent_kv_spill():
     assert fast_payload["options"]["num_predict"] == 1024
     assert heavy_payload["options"]["num_ctx"] == 16384
     assert heavy_payload["options"]["num_predict"] == 2048
+
+
+@pytest.mark.asyncio
+async def test_ollama_generate_steps_down_num_ctx_on_runner_crash_retry(monkeypatch):
+    prov = OllamaProvider(base_url="http://127.0.0.1:11434")
+    posted_payloads: list[dict] = []
+
+    class _FakeResp:
+        def __init__(self, status_code: int, payload: dict) -> None:
+            self.status_code = status_code
+            self._payload = payload
+            self.text = "" if status_code < 400 else str(payload.get("error") or "")
+
+        def raise_for_status(self) -> None:
+            if self.status_code >= 400:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+        def json(self) -> dict:
+            return self._payload
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def post(self, url: str, json: dict | None = None, **kwargs):
+            import copy
+
+            posted_payloads.append({"url": url, "json": copy.deepcopy(json or {})})
+            if len(posted_payloads) == 1:
+                return _FakeResp(
+                    500,
+                    {"error": "model runner has unexpectedly stopped, this may be due to resource limitations"},
+                )
+            return _FakeResp(200, {"response": "recovered", "done": True, "done_reason": "stop", "eval_count": 3})
+
+    async def _fast_sleep(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr("sunday.intelligence.providers.ollama.httpx.AsyncClient", _FakeClient)
+    monkeypatch.setattr("sunday.intelligence.providers.ollama.asyncio.sleep", _fast_sleep)
+
+    res = await prov.generate(prompt="Hello", model="qwen3.5-9b:latest")
+    assert res.text == "recovered"
+    assert len(posted_payloads) == 2
+    assert posted_payloads[0]["json"]["options"]["num_ctx"] == 16384
+    assert posted_payloads[1]["json"]["options"]["num_ctx"] == 4096
+

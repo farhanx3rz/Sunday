@@ -129,21 +129,27 @@ class TestBudgetsTimeouts:
 
     @pytest.mark.asyncio
     async def test_final_step_time_overrun(self):
-        """Verifies that time overrun during the final plan step trips guard immediately and halts with interrupted."""
+        """Verifies that wall-clock overrun across multi-step execution trips guard and halts with interrupted."""
         class MockGateway:
             async def generate(self, prompt, **kwargs):
                 return GenerationResult(
                     text=json.dumps({
                         "is_direct_answer": False,
-                        "steps": [{"step_id": "final_step", "description": "Final step", "tool_id": "tool_1", "arguments": {}, "depends_on": []}],
+                        "steps": [
+                            {"step_id": "step_1", "description": "Slow step", "tool_id": "tool_1", "arguments": {}, "depends_on": []},
+                            {"step_id": "final_step", "description": "Final step", "tool_id": "tool_2", "arguments": {}, "depends_on": ["step_1"]},
+                        ],
                     }),
                     model="mock",
                     provider="mock",
                 )
 
+        executed_steps = []
+
         async def lingering_tool(proposal):
-            await asyncio.sleep(0.08)
-            return StepObservation(step_id="final_step", success=True, output="Done")
+            executed_steps.append(proposal.tool_id)
+            await asyncio.sleep(0.05)
+            return StepObservation(step_id=proposal.tool_id, success=True, output="Done")
 
         emitted = []
         controller = AdaptiveCycleController(
@@ -154,12 +160,13 @@ class TestBudgetsTimeouts:
 
         res = await controller.execute_cycle(
             task_id=uuid4(),
-            user_request="Execute final task",
+            user_request="Execute slow multi-step task",
             chunk_callback=lambda chunk: emitted.append(chunk),
         )
 
         assert res.final_status_recommendation == "interrupted"
         assert res.execution_time_seconds >= 0.02
+        assert "tool_2" not in executed_steps
         assert any(chunk.stage == "INTERRUPTED" for chunk in emitted)
 
     @pytest.mark.asyncio

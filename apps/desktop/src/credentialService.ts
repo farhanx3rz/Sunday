@@ -11,7 +11,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core'
 
 const SESSION_TOKEN_KEY = 'sunday_session_token'
 const SESSION_TOKEN_NAME_KEY = 'sunday_token_name'
-const DEFAULT_BACKEND_URL = 'http://127.0.0.1:8000'
+const DEFAULT_BACKEND_URL = 'https://34.131.89.215.sslip.io'
 
 export function isTauriEnvironment(): boolean {
   try {
@@ -124,7 +124,7 @@ export async function getBackendUrl(): Promise<string> {
   return DEFAULT_BACKEND_URL
 }
 
-const DEFAULT_USER_NAME = 'User'
+const DEFAULT_USER_NAME = 'Farhan'
 
 /** Return true when a stored/validated token label represents a system or device identifier rather than a person's name. */
 export function isSystemTokenName(name?: string | null): boolean {
@@ -146,17 +146,6 @@ export function isSystemTokenName(name?: string | null): boolean {
 export function getUserDisplayName(tokenName?: string | null): string {
   if (tokenName && !isSystemTokenName(tokenName)) {
     return tokenName.trim()
-  }
-
-  if (typeof window !== 'undefined' && window.localStorage) {
-    try {
-      const savedName = window.localStorage.getItem('sunday_user_name')
-      if (savedName && savedName.trim()) {
-        return savedName.trim()
-      }
-    } catch {
-      // ignore
-    }
   }
 
   if (typeof window !== 'undefined' && window.sessionStorage) {

@@ -598,6 +598,7 @@ export const ConversationPanel = memo(function ConversationPanel({
     if (localModels.length > 0) return localModels
     return [
       { name: 'qwen3.5-9b:latest', capabilities: ['text_generation', 'streaming'] },
+      { name: 'bonsai-2.5-27b', capabilities: ['text_generation', 'streaming', 'code'] },
       { name: 'devstral-small-2:latest', capabilities: ['text_generation', 'code'] },
       { name: 'hf.co/bartowski/UI-TARS-2B-SFT-GGUF:Q4_K_M', capabilities: ['text_generation', 'vision'] },
     ]

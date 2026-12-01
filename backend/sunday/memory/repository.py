@@ -13,7 +13,7 @@ import math
 from typing import Any, AsyncGenerator, Dict, List, Optional, Sequence, Tuple, Union
 from uuid import UUID
 
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import cast, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
@@ -25,6 +25,7 @@ from sunday.memory.models import (
     MemoryRelation,
     MemoryStatus,
     MemoryType,
+    VectorType,
 )
 from sunday.memory.privacy import validate_sensitivity_transition
 
@@ -453,12 +454,13 @@ class SqlMemoryRepository:
             result = await session.execute(stmt)
 
             if result.rowcount == 0:
-                # Distinguish missing item vs OCC mismatch
+                # Distinguish missing/deleted item vs OCC mismatch
                 existing_ver = await session.scalar(
                     select(MemoryItem.version).where(
                         MemoryItem.id == mid_str,
                         MemoryItem.account_id == acc_str,
                         MemoryItem.owner_id == own_str,
+                        MemoryItem.status != MemoryStatus.DELETED.value,
                     )
                 )
                 if existing_ver is not None and expected_version is not None:
@@ -573,7 +575,10 @@ class SqlMemoryRepository:
         """Purge or mark expired memories within the tenant boundary."""
         acc_str = _to_uuid_str(account_id)
         own_str = _to_uuid_str(owner_id)
-        now = reference_time or datetime.now(timezone.utc).replace(tzinfo=None)
+        if reference_time is not None:
+            now = reference_time.astimezone(timezone.utc).replace(tzinfo=None) if reference_time.tzinfo is not None else reference_time
+        else:
+            now = datetime.now(timezone.utc).replace(tzinfo=None)
 
         async with self._get_session() as session:
             where_conditions = [
@@ -628,7 +633,7 @@ class SqlMemoryRepository:
 
             if name == "postgresql" and PGVECTOR_AVAILABLE:
                 vec_str = f"[{','.join(str(float(x)) for x in query_vector)}]"
-                dist_op = MemoryEmbedding.embedding.op("<=>")(vec_str)
+                dist_op = MemoryEmbedding.embedding.op("<=>")(cast(vec_str, VectorType()))
                 stmt = (
                     select(MemoryItem, dist_op.label("distance"))
                     .join(MemoryEmbedding, MemoryItem.id == MemoryEmbedding.memory_id)
@@ -792,12 +797,15 @@ class SqlMemoryRepository:
 
         results: List[Tuple[MemoryRelation, MemoryItem]] = []
 
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
         async with self._get_session() as session:
             seed_exists = await session.scalar(
                 select(MemoryItem.id).where(
                     MemoryItem.id == mid_str,
                     MemoryItem.account_id == acc_str,
                     MemoryItem.owner_id == own_str,
+                    MemoryItem.status != MemoryStatus.DELETED.value,
+                    or_(MemoryItem.expires_at.is_(None), MemoryItem.expires_at > now),
                 )
             )
             if not seed_exists:
@@ -813,6 +821,8 @@ class SqlMemoryRepository:
                         MemoryRelation.source_memory_id == mid_str,
                         MemoryItem.account_id == acc_str,
                         MemoryItem.owner_id == own_str,
+                        MemoryItem.status != MemoryStatus.DELETED.value,
+                        or_(MemoryItem.expires_at.is_(None), MemoryItem.expires_at > now),
                     )
                 )
                 if relation_type:
@@ -830,6 +840,8 @@ class SqlMemoryRepository:
                         MemoryRelation.target_memory_id == mid_str,
                         MemoryItem.account_id == acc_str,
                         MemoryItem.owner_id == own_str,
+                        MemoryItem.status != MemoryStatus.DELETED.value,
+                        or_(MemoryItem.expires_at.is_(None), MemoryItem.expires_at > now),
                     )
                 )
                 if relation_type:

@@ -278,7 +278,7 @@ def exponential_recency_decay(
         raise ValueError(f"half_life_days must be positive, got {half_life_days}")
 
     if reference_time is None:
-        reference_time = datetime.now(timezone.utc) if created_at.tzinfo is not None else datetime.now()
+        reference_time = datetime.now(timezone.utc) if created_at.tzinfo is not None else datetime.now(timezone.utc).replace(tzinfo=None)
 
     # Align timezone awareness
     if created_at.tzinfo is None and reference_time.tzinfo is not None:

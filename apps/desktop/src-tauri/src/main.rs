@@ -102,7 +102,7 @@ fn find_repo_root() -> PathBuf {
             }
         }
     }
-    PathBuf::from(".")
+    PathBuf::from(r"C:\Users\Farhan\Desktop\Sunday")
 }
 
 fn is_port_open(port: u16) -> bool {
@@ -259,6 +259,8 @@ fn ensure_prism_llama_running(repo_root: &Path) {
     cmd.args([
         "-m",
         &bonsai_blob.to_string_lossy(),
+        "--alias",
+        "bonsai-2.5-27b",
         "--host",
         "127.0.0.1",
         "--port",
@@ -400,7 +402,19 @@ fn spawn_background_services(repo_root: &Path, pids_container: Arc<StdMutex<Vec<
 
     log_supervisor(repo_root, &format!("Pairing successful: device_id={}, epoch={}", device_id, credential_epoch));
 
-    // Cloud PC Worker scheduled task is optional and only used in custom cloud deployments.
+    // Ensure the Cloud PC Worker scheduled task is running so phone/remote always sees this PC online.
+    #[cfg(windows)]
+    {
+        let mut cloud_task = std::process::Command::new("schtasks");
+        cloud_task.args(["/Run", "/TN", "SundayCloudPCWorker"]);
+        cloud_task.creation_flags(CREATE_NO_WINDOW);
+        if let Ok(out) = cloud_task.output() {
+            if out.status.success() {
+                log_supervisor(repo_root, "Triggered SundayCloudPCWorker scheduled task; skipping local worker spawn.");
+                return;
+            }
+        }
+    }
 
     #[cfg(windows)]
     {
@@ -559,7 +573,7 @@ async fn store_token(state: State<'_, AppState>, token: String, token_name: Stri
         *config = Some(AuthConfig {
             token,
             token_name,
-            backend_url: "http://127.0.0.1:8000".to_string(),
+            backend_url: "https://34.131.89.215.sslip.io".to_string(),
         });
     }
     Ok(())
@@ -588,7 +602,7 @@ async fn clear_token(state: State<'_, AppState>) -> Result<(), String> {
 #[command]
 async fn get_backend_url(state: State<'_, AppState>) -> Result<String, String> {
     let config = state.auth_config.lock().await;
-    Ok(config.as_ref().map(|c| c.backend_url.clone()).unwrap_or_else(|| "http://127.0.0.1:8000".to_string()))
+    Ok(config.as_ref().map(|c| c.backend_url.clone()).unwrap_or_else(|| "https://34.131.89.215.sslip.io".to_string()))
 }
 
 #[command]

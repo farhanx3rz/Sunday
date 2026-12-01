@@ -528,7 +528,7 @@ class ModelRouter:
                 )
             )
             if is_lightweight_task and is_compact_fast and not is_gui_grounding:
-                score += 25.0
+                score += 30.0
                 reasons.append("Compact fast-tier model prioritized for lightweight classification/extraction")
             elif (
                 model.is_local
@@ -562,6 +562,7 @@ class ModelRouter:
             elif (
                 model.is_local
                 and is_qwen
+                and not is_compact_fast
                 and operating_mode in {OperatingMode.LOCAL, OperatingMode.AUTO}
                 and analysis.complexity_score < 0.45
                 and (
@@ -569,7 +570,7 @@ class ModelRouter:
                     or req.category in {TaskCategory.TOOL_CALLING, TaskCategory.GENERAL, TaskCategory.EXTRACTION, TaskCategory.SUMMARIZATION}
                 )
             ):
-                score += 26.0
+                score += 24.0
                 reasons.append("Qwen 3.5 (9B) prioritized for fast tool-calling & low-latency local routing")
             elif (
                 model.is_local
@@ -689,10 +690,15 @@ class ModelRouter:
         """
         hints = hints or {}
         from sunday.core.config import settings
+        from sunday.core.network_policy import network_policy
 
-        # Resolve mode and lock from parameters or application settings
+        # Resolve mode and lock from parameters, settings, and durable offline lock state
         mode = operating_mode or OperatingMode(settings.operating_mode)
-        lock = offline_lock or OfflineLock(settings.offline_lock)
+        durable_state = network_policy.state_store.load()
+        if durable_state.offline_lock == OfflineLock.LOCKED or str(settings.offline_lock).lower() == "locked":
+            lock = OfflineLock.LOCKED
+        else:
+            lock = offline_lock or OfflineLock(settings.offline_lock)
 
         req = TaskClassifier.classify(prompt, hints)
 
@@ -722,9 +728,10 @@ class ModelRouter:
             if mode == OperatingMode.LOCAL and requested_provider and not (self.registry.get(requested_provider) and self.registry.get(requested_provider).is_local):
                 raise PrivacyPolicyViolationError(f"LOCAL operating mode forbids cloud provider '{requested_provider}'")
 
-            if req.privacy_level in {PrivacyLevel.PRIVATE, PrivacyLevel.SENSITIVE} and not any(
-                "policy forbids cloud" not in r for r in rejected.values()
-            ):
+            req_prov_inst = self.registry.get(requested_provider) if requested_provider else None
+            if req.privacy_level in {PrivacyLevel.PRIVATE, PrivacyLevel.SENSITIVE} and any(
+                "policy forbids cloud" in r for r in rejected.values()
+            ) and not (req_prov_inst is not None and req_prov_inst.is_local):
                 raise PrivacyPolicyViolationError(
                     f"Request contains sensitive data but no eligible local models were found. Cloud processing is blocked by privacy policy."
                 )

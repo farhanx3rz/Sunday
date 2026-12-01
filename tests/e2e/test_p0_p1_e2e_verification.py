@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import importlib
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ import socket
 import threading
 import time
 from typing import Any, Dict, List
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -247,17 +249,32 @@ def test_p1_channels_auth_revocation_hash_approval_and_push_live_http() -> None:
             # 3. Unlisted sender rejected 403
             assert client.post("/channels/telegram/webhook", json={"message": {"from": {"id": "evil-0"}, "chat": {"id": "c1"}, "text": "hi"}}).status_code == 403
 
-            # 4. Approval forwarding: hash mismatch rejected 409, valid hash approved 200
-            h_ok = hashlib.sha256(b"proposal-xyz").hexdigest()
+            # 4. Approval forwarding: hash mismatch rejected 409, valid hash approved 200 (backed by ApprovalStore)
+            app_mod = importlib.import_module("sunday.api.app")
+            store = app_mod.get_tool_executor().approval_store
+            acc_p1 = str(app_mod._account_id({"sub": "p1-user", "account_id": "acc-p1"}))
+            rec = store.create_pending(
+                task_id=uuid4(),
+                step_id="step-p1",
+                account_id=acc_p1,
+                owner_id="p1-user",
+                tool_id="files.delete",
+                tool_version="1",
+                arguments={"path": "/tmp/p1.txt"},
+                target_binding="/tmp/p1.txt",
+                execution_location="paired_device",
+            )
+            h_ok = rec.proposal_hash
             r_bad_hash = client.post("/channels/telegram/approval-action", json={
-                "sender_id": "tg-auth-1", "approval_id": "ap-1", "proposal_hash": "0" * 64, "expected_proposal_hash": h_ok, "decision": "approve",
+                "sender_id": "tg-auth-1", "approval_id": str(rec.approval_id), "proposal_hash": "0" * 64, "expected_proposal_hash": h_ok, "decision": "approve",
             })
             assert r_bad_hash.status_code == 409
 
             r_ok = client.post("/channels/telegram/approval-action", json={
-                "sender_id": "tg-auth-1", "approval_id": "ap-1", "proposal_hash": h_ok, "expected_proposal_hash": h_ok, "decision": "approve",
+                "sender_id": "tg-auth-1", "approval_id": str(rec.approval_id), "proposal_hash": h_ok, "expected_proposal_hash": h_ok, "decision": "approve",
             })
             assert r_ok.status_code == 200 and r_ok.json()["status"] == "approved"
+            assert store.get(rec.approval_id).status.value == "approved"
 
             # 5. Revocation check: remove sender from allowlist -> subsequent webhook/approval fails 403
             with gw._lock:

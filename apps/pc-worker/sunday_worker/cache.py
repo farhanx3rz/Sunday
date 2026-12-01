@@ -96,11 +96,19 @@ class DurableEncryptedResultCache:
         ).encode("utf-8")
         encrypted = self._fernet.encrypt(payload)
         tmp_path = self.storage_path.with_suffix(self.storage_path.suffix + ".tmp")
-        with tmp_path.open("wb") as fh:
-            fh.write(encrypted)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp_path, self.storage_path)
+        try:
+            with tmp_path.open("wb") as fh:
+                fh.write(encrypted)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_path, self.storage_path)
+        except Exception:
+            try:
+                if tmp_path.exists():
+                    tmp_path.unlink()
+            except OSError:
+                pass
+            raise
 
     def _ensure_capacity_for_new_key(self, key: str) -> None:
         if key in self._records:

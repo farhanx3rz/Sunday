@@ -32,7 +32,7 @@ from .providers.base import (
     TimeoutError,
 )
 from .providers.ollama import OllamaProvider
-from .providers.openai_compatible import DeepSeekProvider, GeminiProvider, GrokProvider, OmniRouteProvider, OpenAICompatibleProvider, SenseNovaProvider
+from .providers.openai_compatible import BonsaiLocalProvider, DeepSeekProvider, GeminiProvider, GrokProvider, OmniRouteProvider, OpenAICompatibleProvider, SenseNovaProvider
 from .registry import ProviderRegistry
 from .router import (
     EscalationStateEnvelope,
@@ -168,23 +168,7 @@ class ModelGateway:
         self.registry.register(OmniRouteProvider(), overwrite=True)
         self.registry.register(GeminiProvider(), overwrite=True)
         self.registry.register(SenseNovaProvider(), overwrite=True)
-        bonsai_caps = {
-            ModelCapability.TEXT_GENERATION,
-            ModelCapability.STREAMING,
-            ModelCapability.CODE,
-            ModelCapability.TOOL_CALLING,
-            ModelCapability.STRUCTURED_OUTPUT,
-        }
-        self.registry.register(
-            OpenAICompatibleProvider(
-                base_url=os.environ.get("SUNDAY_BONSAI_BASE_URL", "http://127.0.0.1:11435/v1"),
-                name="bonsai_local",
-                display_name="Bonsai 2.5 (PrismML)",
-                is_local=True,
-                supported_capabilities=bonsai_caps,
-            ),
-            overwrite=True,
-        )
+        self.registry.register(BonsaiLocalProvider(), overwrite=True)
         if not os.environ.get("PYTEST_CURRENT_TEST"):
             from pathlib import Path
 
@@ -195,11 +179,13 @@ class ModelGateway:
                         id="bonsai_local:bonsai-2.5-27b",
                         name="bonsai-2.5-27b",
                         provider="bonsai_local",
-                        capabilities=list(bonsai_caps),
+                        capabilities=BonsaiLocalProvider.infer_capabilities("bonsai-2.5-27b"),
                         is_local=True,
-                        context_window=32768,
-                        estimated_vram_mb=6000,
+                        context_window=4096,
+                        input_modalities=["text"],
+                        estimated_vram_mb=7500,
                         metadata_source="configured",
+                        metadata=BonsaiLocalProvider.infer_metadata("bonsai-2.5-27b"),
                     )
                 )
         if os.environ.get("SUNDAY_VLLM_BASE_URL"):
@@ -600,12 +586,14 @@ class ModelGateway:
         sanitized.pop("prefer_local", None)
         p_low = target_provider.lower()
         fmt = sanitized.get("format")
+        if p_low == "bonsai_local" and sanitized.get("think") is False:
+            sanitized.setdefault("enable_thinking", False)
         if p_low != "ollama":
             for ollama_key in ("keep_alive", "think", "num_ctx", "num_predict", "repeat_penalty", "format"):
                 sanitized.pop(ollama_key, None)
-            if fmt == "json" and p_low in {"deepseek", "grok", "openai", "openai_compatible"}:
+            if fmt == "json" and p_low in {"deepseek", "grok", "openai", "openai_compatible", "bonsai_local"}:
                 sanitized.setdefault("response_format", {"type": "json_object"})
-        if p_low != "sensenova":
+        if p_low not in {"sensenova", "bonsai_local"}:
             sanitized.pop("enable_thinking", None)
         return sanitized
 
@@ -1721,8 +1709,10 @@ class ModelGateway:
                     self._ollama_embed_unavailable_until = now_mono + 60.0
                     return generate_local_semantic_embeddings(texts, dimension=dimension)
 
-        # 1. If non-Ollama provider implements embed(), call it
+        # 1. If non-Ollama provider implements embed(), enforce access policy first
         if hasattr(provider_instance, "embed") and callable(getattr(provider_instance, "embed")):
+            mode, lock = self._get_active_modes()
+            self._validate_provider_access(provider, provider_instance, mode, lock, model_name=model or "")
             return await provider_instance.embed(texts, model=model)
 
         # 2. If provider is Ollama without an embed() method on the class, attempt live call with 60s circuit breaker

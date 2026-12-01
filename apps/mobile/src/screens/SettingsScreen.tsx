@@ -549,7 +549,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   }
 
   const localModels = catalogModels.filter(
-    (m) => (m.is_local || ['ollama', 'sensenova', 'llamacpp'].includes(m.provider)) && m.id !== 'ollama:default',
+    (m) => (m.is_local || ['ollama', 'sensenova', 'llamacpp', 'bonsai_local'].includes(m.provider)) && m.id !== 'ollama:default',
   )
   const configuredOnlineProviders = providers.filter((p) => p.configured)
   const operationalCaps = capabilities.filter((c) => c.operational)

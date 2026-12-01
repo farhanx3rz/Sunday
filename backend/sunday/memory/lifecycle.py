@@ -158,7 +158,7 @@ class MemoryLifecycleManager:
         if sensitivity is not None:
             vals["sensitivity"] = sensitivity
         if expires_at is not None:
-            vals["expires_at"] = expires_at
+            vals["expires_at"] = expires_at.astimezone(timezone.utc).replace(tzinfo=None) if expires_at.tzinfo is not None else expires_at
 
         stmt = (
             update(MemoryItem)
@@ -307,7 +307,10 @@ class MemoryLifecycleManager:
         as_of: Optional[datetime] = None,
     ) -> int:
         """Sweep expired memories (expires_at <= as_of) and mark them deleted (sync)."""
-        now = as_of or datetime.now(timezone.utc).replace(tzinfo=None)
+        if as_of is not None:
+            now = as_of.astimezone(timezone.utc).replace(tzinfo=None) if as_of.tzinfo is not None else as_of
+        else:
+            now = datetime.now(timezone.utc).replace(tzinfo=None)
         stmt = (
             update(MemoryItem)
             .where(
@@ -409,7 +412,7 @@ class MemoryLifecycleManager:
         if sensitivity is not None:
             vals["sensitivity"] = sensitivity
         if expires_at is not None:
-            vals["expires_at"] = expires_at
+            vals["expires_at"] = expires_at.astimezone(timezone.utc).replace(tzinfo=None) if expires_at.tzinfo is not None else expires_at
 
         stmt = (
             update(MemoryItem)
@@ -558,7 +561,10 @@ class MemoryLifecycleManager:
         as_of: Optional[datetime] = None,
     ) -> int:
         """Sweep expired memories (expires_at <= as_of) and mark them deleted (async)."""
-        now = as_of or datetime.now(timezone.utc).replace(tzinfo=None)
+        if as_of is not None:
+            now = as_of.astimezone(timezone.utc).replace(tzinfo=None) if as_of.tzinfo is not None else as_of
+        else:
+            now = datetime.now(timezone.utc).replace(tzinfo=None)
         stmt = (
             update(MemoryItem)
             .where(

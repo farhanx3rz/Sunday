@@ -360,6 +360,8 @@ class CognitiveResult(BaseModel):
     steps_executed: List[PlanStep] = Field(default_factory=list, description="List of plan steps executed")
     unresolved_uncertainties: List[str] = Field(default_factory=list, description="Uncertainties remaining unresolved")
     total_tokens_used: int = Field(default=0, ge=0, description="Total tokens consumed across all model calls")
+    prompt_tokens_used: int = Field(default=0, ge=0, description="Prompt/input tokens consumed")
+    completion_tokens_used: int = Field(default=0, ge=0, description="Completion/output tokens consumed")
     total_model_calls: int = Field(default=0, ge=0, alias="model_calls", description="Total model inference invocations")
     execution_time_seconds: float = Field(default=0.0, ge=0.0, description="Total wall-clock execution time")
     verification_evidence: Dict[str, Any] = Field(default_factory=dict, description="Evidence gathered during verification")

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 from datetime import datetime, timezone
 import json
 import threading
@@ -34,7 +35,7 @@ class ExecutionChainLedger:
 
     def _init_db(self) -> None:
         with self._lock:
-            with connect_wal(self.db_path) as conn:
+            with closing(connect_wal(self.db_path)) as conn:
                 conn.executescript(
                     """
                     CREATE TABLE IF NOT EXISTS execution_chain_events (
@@ -70,7 +71,7 @@ class ExecutionChainLedger:
         body = dict(payload or {})
 
         with self._lock:
-            with connect_wal(self.db_path) as conn:
+            with closing(connect_wal(self.db_path)) as conn:
                 last = conn.execute(
                     "SELECT task_seq, entry_hash FROM execution_chain_events WHERE task_id = ? ORDER BY task_seq DESC LIMIT 1",
                     (tid,),
@@ -110,7 +111,7 @@ class ExecutionChainLedger:
     def export_chain(self, task_id: str) -> Dict[str, Any]:
         tid = str(task_id).strip()
         with self._lock:
-            with connect_wal(self.db_path) as conn:
+            with closing(connect_wal(self.db_path)) as conn:
                 rows = conn.execute(
                     "SELECT * FROM execution_chain_events WHERE task_id = ? ORDER BY task_seq ASC",
                     (tid,),
@@ -177,6 +178,8 @@ def verify_chain_export(export_doc: Dict[str, Any]) -> Dict[str, Any]:
         errors.append("inconsistent_required_surface_count")
     if "required_surfaces" in export_doc and tuple(export_doc["required_surfaces"] or []) != SIX_SURFACE_REQUIREMENTS:
         errors.append("inconsistent_required_surfaces")
+    if "root_hash" in export_doc and str(export_doc.get("root_hash") or "") != str(events[-1].get("entry_hash") or ""):
+        errors.append("root_hash_mismatch")
 
     for idx, ev in enumerate(events, start=1):
         if str(ev.get("task_id") or "") != tid:

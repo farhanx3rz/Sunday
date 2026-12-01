@@ -17,6 +17,7 @@ from collections import OrderedDict
 import hashlib
 import logging
 import math
+import re
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Union
 import uuid
 
@@ -210,9 +211,15 @@ class HybridRetriever:
                 future = asyncio.create_task(_embed())
                 self._embedding_inflight[key] = future
 
+                def _evict_done(done_fut: asyncio.Future[Any]) -> None:
+                    if self._embedding_inflight.get(key) is done_fut:
+                        self._embedding_inflight.pop(key, None)
+
+                future.add_done_callback(_evict_done)
+
         try:
             vector = await asyncio.shield(future)
-        except Exception:
+        except BaseException:
             async with self._embedding_cache_lock:
                 if self._embedding_inflight.get(key) is future:
                     self._embedding_inflight.pop(key, None)
@@ -277,9 +284,14 @@ class HybridRetriever:
         if memory_types:
             base_stmt = base_stmt.where(MemoryItem.memory_type.in_(memory_types))
 
-        # STAGE 2: Lexical Candidate Generation
-        query_tokens = [t for t in tokenize(query, filter_stopwords=True) if len(t) > 1 or t.isdigit()]
-        query_entities = extract_entities_regex(query)
+        # STAGE 2: Lexical Candidate Generation (strip workspace-path boilerplate so path segments don't crowd search_terms[:10])
+        clean_query = re.sub(
+            r"(?im)^\s*(?:working\s+directory|workspace(?:\s+directory)?)\s*:[^\r\n]*\r?\n?",
+            "",
+            query or "",
+        ).strip() or query
+        query_tokens = [t for t in tokenize(clean_query, filter_stopwords=True) if len(t) > 1 or t.isdigit()]
+        query_entities = extract_entities_regex(clean_query)
         search_terms = list(dict.fromkeys(query_tokens + [e.lower() for e in query_entities if len(e.strip()) > 1]))
 
         candidate_stmt = base_stmt
@@ -323,7 +335,7 @@ class HybridRetriever:
         query_embedding: Optional[List[float]] = None
         if self.model_gateway is not None:
             try:
-                query_embedding = await self._get_query_embedding(query, embedding_model)
+                query_embedding = await self._get_query_embedding(clean_query, embedding_model)
             except Exception as exc:
                 logger.warning("ModelGateway embedding failed; falling back to lexical scoring: %s", exc)
                 query_embedding = None
@@ -344,11 +356,11 @@ class HybridRetriever:
         # Build BM25 index over candidate corpus
         corpus_texts = [c.content for c in candidates]
         bm25_scorer = BM25Scorer(corpus_texts)
-        raw_bm25_scores = bm25_scorer.score_all(query)
+        raw_bm25_scores = bm25_scorer.score_all(clean_query)
 
         # STAGE 4: Hybrid Multi-Factor Scoring
         scored_candidates: List[Tuple[MemoryItem, float, float, float, float, float, Optional[List[float]]]] = []
-        non_stop_query_tokens = {t for t in tokenize(query, filter_stopwords=True) if len(t) > 1 or t.isdigit()}
+        non_stop_query_tokens = {t for t in tokenize(clean_query, filter_stopwords=True) if len(t) > 1 or t.isdigit()}
         query_entity_set = set(e.lower() for e in query_entities)
         query_norm = math.sqrt(sum(a * a for a in query_embedding)) if query_embedding is not None else 0.0
         doc_tokens_by_id: Dict[str, List[str]] = {}

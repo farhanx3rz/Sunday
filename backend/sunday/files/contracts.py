@@ -204,6 +204,30 @@ class WriteFileOutput(BaseModel):
     changed_resources: List[str] = Field(default_factory=list)
 
 
+class EditFileInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    path: str = Field(..., min_length=1, max_length=1024)
+    old_text: str = Field(..., min_length=1)
+    new_text: str
+    replace_all: bool = False
+    encoding: str = Field(default="utf-8", min_length=1, max_length=32)
+    expected_sha256: Optional[str] = Field(default=None, min_length=64, max_length=64)
+    preserve_backup: bool = True
+
+
+class EditFileOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    path: str
+    replacements: int
+    sha256: str
+    size_bytes: int
+    verified: bool
+    rollback: Optional[RollbackRecord] = None
+    changed_resources: List[str] = Field(default_factory=list)
+
+
 class CopyFileInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

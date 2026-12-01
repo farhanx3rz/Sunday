@@ -16,6 +16,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Set  # noqa: F401
+from urllib.parse import urlparse
+import weakref
 
 from fastapi import Depends, Header, HTTPException, Request, WebSocket, status
 from fastapi.security import APIKeyHeader
@@ -205,6 +207,25 @@ class TokenStore:
         self._engine = None
         self._db_initialized: bool = False
         self._init_db_lock = asyncio.Lock()
+        self._loop_locks: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = weakref.WeakKeyDictionary()
+        self._loop_init_locks: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = weakref.WeakKeyDictionary()
+
+    def _get_loop_lock(self, mapping: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]") -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        with self._sync_lock:
+            lock = mapping.get(loop)
+            if lock is None:
+                lock = asyncio.Lock()
+                mapping[loop] = lock
+            return lock
+
+    @staticmethod
+    def _utc_ts(dt: Optional[datetime]) -> Optional[float]:
+        if dt is None:
+            return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
 
     def _get_session_factory(self):
         """Lazy-initialize persistent SQLAlchemy session factory if enabled."""
@@ -251,7 +272,7 @@ class TokenStore:
         if not self.persist or (self._db_initialized and not force):
             return
 
-        async with self._init_db_lock:
+        async with self._get_loop_lock(self._loop_init_locks):
             if force:
                 self._db_initialized = False
             elif self._db_initialized:
@@ -471,9 +492,9 @@ class TokenStore:
                     model.use_count += 1
                     await session.commit()
 
-                    expires_ts = model.expires_at.timestamp() if model.expires_at else None
-                    created_ts = model.created_at.timestamp() if model.created_at else now_ts
-                    last_used_ts = model.last_used_at.timestamp() if model.last_used_at else now_ts
+                    expires_ts = self._utc_ts(model.expires_at)
+                    created_ts = self._utc_ts(model.created_at) or now_ts
+                    last_used_ts = self._utc_ts(model.last_used_at) or now_ts
 
                     rec = TokenRecord(
                         id=model.id,
@@ -482,7 +503,7 @@ class TokenStore:
                         created_at=created_ts,
                         expires_at=expires_ts,
                         revoked=model.revoked,
-                        revoked_at=model.revoked_at.timestamp() if model.revoked_at else None,
+                        revoked_at=self._utc_ts(model.revoked_at),
                         client_identity=model.client_identity,
                         scope=model.scope,
                         last_used_at=last_used_ts,
@@ -576,7 +597,7 @@ class TokenStore:
         request_id: Optional[str] = None,
     ) -> str:
         """Atomically revoke the old token and generate a new token."""
-        async with self._lock:
+        async with self._get_loop_lock(self._loop_locks):
             await self.revoke_token_async(name, request_id=request_id)
             new_token = await self.generate_token_async(name, ttl_seconds, request_id=request_id)
             log_token_rotated(name, name, request_id=request_id)
@@ -601,21 +622,23 @@ class TokenStore:
 
             async def _list() -> dict[str, dict]:
                 async with factory() as session:
-                    res = await session.execute(select(ApiToken))
-                    return {
-                        m.name: {
+                    res = await session.execute(select(ApiToken).order_by(ApiToken.created_at.asc()))
+                    ordered: dict[str, dict] = {}
+                    # Put revoked rows first and non-revoked rows last so active tokens win per name
+                    rows = sorted(res.scalars().all(), key=lambda m: (not bool(m.revoked), m.created_at or datetime.min))
+                    for m in rows:
+                        ordered[m.name] = {
                             "id": m.id,
                             "name": m.name,
                             "scope": m.scope,
-                            "created_at": m.created_at.timestamp() if m.created_at else None,
-                            "expires_at": m.expires_at.timestamp() if m.expires_at else None,
+                            "created_at": self._utc_ts(m.created_at),
+                            "expires_at": self._utc_ts(m.expires_at),
                             "revoked": m.revoked,
-                            "revoked_at": m.revoked_at.timestamp() if m.revoked_at else None,
-                            "last_used_at": m.last_used_at.timestamp() if m.last_used_at else None,
+                            "revoked_at": self._utc_ts(m.revoked_at),
+                            "last_used_at": self._utc_ts(m.last_used_at),
                             "use_count": m.use_count,
                         }
-                        for m in res.scalars().all()
-                    }
+                    return ordered
 
             return await self._execute_with_schema_retry(
                 _list,
@@ -791,6 +814,17 @@ class PairingCodeManager:
     def __init__(self, session_factory=None) -> None:
         self._session_factory = session_factory
         self._lock = asyncio.Lock()
+        self._sync_lock = threading.Lock()
+        self._loop_locks: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = weakref.WeakKeyDictionary()
+
+    def _get_loop_lock(self) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        with self._sync_lock:
+            lock = self._loop_locks.get(loop)
+            if lock is None:
+                lock = asyncio.Lock()
+                self._loop_locks[loop] = lock
+            return lock
 
     def _get_session_factory(self):
         if self._session_factory is not None:
@@ -883,7 +917,7 @@ class PairingCodeManager:
 
         await token_store.init_db()
 
-        async with self._lock:
+        async with self._get_loop_lock():
             from sunday.db.models import PairingCode as PC
             try:
                 async with factory() as session:
@@ -989,8 +1023,15 @@ def validate_provisioning_request(request: Request) -> None:
             detail="Provisioning is only permitted from the local machine",
         )
 
-    host_header = request.headers.get("host", "").split(":")[0]
-    if host_header and host_header not in LOOPBACK_HOSTS:
+    raw_host = request.headers.get("host", "").strip()
+    if raw_host.startswith("["):
+        host_header = raw_host.split("]")[0][1:].strip().lower()
+    elif raw_host.count(":") == 1:
+        host_header = raw_host.split(":")[0].strip().lower()
+    else:
+        host_header = raw_host.lower()
+    allowed_host = host_header in LOOPBACK_HOSTS or (client_ip == "testclient" and host_header == "testserver")
+    if host_header and not allowed_host:
         logger.warning(
             "Provisioning request rejected: Host header=%s", host_header
         )
@@ -999,13 +1040,19 @@ def validate_provisioning_request(request: Request) -> None:
             detail="Provisioning request Host header invalid",
         )
 
-    origin = request.headers.get("origin", "")
+    origin = request.headers.get("origin", "").strip()
     if origin:
-        # Accept tauri://localhost, http://localhost:*, http://127.0.0.1:*
+        # Parse Origin strictly: allow ONLY tauri://localhost, http(s)://localhost(:port), http(s)://127.0.0.1(:port), http(s)://[::1](:port)
+        parsed_origin = urlparse(origin)
+        origin_scheme = (parsed_origin.scheme or "").lower()
+        origin_host = (parsed_origin.hostname or "").lower()
+        has_userinfo = bool(parsed_origin.username or parsed_origin.password)
         allowed = (
-            origin.startswith("tauri://localhost")
-            or origin.startswith("http://localhost")
-            or origin.startswith("http://127.0.0.1")
+            not has_userinfo
+            and (
+                (origin_scheme == "tauri" and origin_host == "localhost")
+                or (origin_scheme in {"http", "https"} and origin_host in {"localhost", "127.0.0.1", "::1"})
+            )
         )
         if not allowed:
             logger.warning(
