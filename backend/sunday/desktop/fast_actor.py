@@ -1157,12 +1157,16 @@ def extract_screen_ocr_items(
             from rapidocr_onnxruntime import RapidOCR
 
             _RAPID_OCR_ENGINE = RapidOCR()
-        import numpy as np
         from PIL import Image
 
         pil_img = Image.open(io.BytesIO(img_bytes)).convert("RGB")
-        arr = np.array(pil_img)
-        result, _ = _RAPID_OCR_ENGINE(arr)
+        try:
+            import numpy as np
+
+            ocr_input: Any = np.array(pil_img)
+        except ImportError:
+            ocr_input = pil_img
+        result, _ = _RAPID_OCR_ENGINE(ocr_input)
         for row in result or []:
             if not row or len(row) < 3:
                 continue
