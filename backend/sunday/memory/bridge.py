@@ -1093,7 +1093,7 @@ class CognitiveMemoryBridge:
         owner_id: Union[UUID, str],
         query: Optional[str] = None,
         category: Optional[str] = None,
-        user_name: str = "Farhan",
+        user_name: str = "User",
     ) -> Dict[str, Any]:
         """Return radial cobweb Knowledge Graph, Hermes working memory blocks, and stats."""
         return await self.kg_engine.build_memory_graph(

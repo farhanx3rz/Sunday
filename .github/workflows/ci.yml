@@ -26,7 +26,7 @@ jobs:
         env:
           PYTHONPATH: backend:apps/pc-worker
         run: |
-          pytest tests/security/test_prompt_injection_guards.py tests/research tests/skills tests/automation tests/voice/test_voice_services.py tests/voice/test_voice_acceptance.py -q
+          pytest tests/security/test_prompt_injection_guards.py tests/research tests/skills tests/automation tests/voice/test_voice_services.py tests/voice/test_voice_acceptance.py tests/unit/test_chrome_cdp_driver.py tests/unit/test_context_harvester.py tests/unit/test_deepseek_primary_routing.py tests/unit/test_draw_dsl.py tests/unit/test_guided_walkthrough.py tests/unit/test_scroll_and_stale_tracker.py tests/unit/test_standing_context_and_proactive.py tests/unit/test_take_back_guard.py tests/unit/test_walkthrough_permission_api.py -q
 
   desktop-tests:
     name: Desktop UI Tests & Build
@@ -42,7 +42,7 @@ jobs:
         working-directory: apps/desktop
         run: |
           npm ci
-          npx vitest run src/test/holocore.test.ts src/test/memoryGraph.test.tsx src/test/auth.test.tsx src/test/voiceInput.test.tsx
+          npx vitest run src/test/holocore.test.ts src/test/memoryGraph.test.tsx src/test/auth.test.tsx src/test/voiceInput.test.tsx src/test/notchApp.test.tsx src/test/canvasOverlayApp.test.tsx src/test/drawEngine2D.test.ts src/test/figure3dKernel.test.ts src/test/arcDockApp.test.tsx
           npm run build
 
   mobile-tests:

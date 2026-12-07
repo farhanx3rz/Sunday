@@ -344,6 +344,7 @@ class CredentialResolver:
         "deepseek": ("SUNDAY_DEEPSEEK_API_KEY", "DEEPSEEK_API_KEY"),
         "omniroute": ("SUNDAY_OMNIROUTE_API_KEY", "OMNIROUTE_API_KEY"),
         "gemini": ("SUNDAY_GEMINI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"),
+        "nvidia": ("SUNDAY_NVIDIA_API_KEY", "NVIDIA_API_KEY", "NVAPI_KEY"),
     }
 
     @classmethod
@@ -374,6 +375,8 @@ class CredentialResolver:
             return secrets.omniroute_api_key or None
         if p == "gemini" and getattr(secrets, "gemini_api_key", ""):
             return secrets.gemini_api_key or None
+        if p == "nvidia" and getattr(secrets, "nvidia_api_key", ""):
+            return secrets.nvidia_api_key or None
 
         for env_name in cls.PROVIDER_ENV_MAP.get(p, ()):
             val = os.environ.get(env_name)

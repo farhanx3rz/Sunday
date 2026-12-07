@@ -43,8 +43,14 @@ release-assets/
 
 # Runtime databases, encrypted state, secrets, and built worker binaries
 *.db
+*.db-shm
+*.db-wal
+*.db-journal
 *.enc
 sunday_provider_credentials.enc
 sunday_security_state.json
+sunday_routing_state.json
 sunday_tokens.db
 apps/pc-worker/dist/
+benchmarks/sunday_arena_workspaces/
+debug_renders/

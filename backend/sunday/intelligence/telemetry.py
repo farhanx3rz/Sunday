@@ -37,6 +37,8 @@ def sample_power_watts() -> float:
             ["nvidia-smi", "--query-gpu=power.draw", "--format=csv,noheader,nounits"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=1.0,
             check=False,
         )

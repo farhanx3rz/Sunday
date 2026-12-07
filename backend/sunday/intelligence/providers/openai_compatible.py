@@ -38,6 +38,20 @@ def _is_auth_error_response(status_code: int, body_text: str) -> bool:
     return False
 
 
+def _detect_base64_image_mime(b64_str: str) -> str:
+    """Infer actual MIME type from base64 image header bytes so JPEG captures never get mislabeled as PNG."""
+    s = (b64_str or "").strip()
+    if s.startswith("/9j/"):
+        return "image/jpeg"
+    if s.startswith("iVBOR"):
+        return "image/png"
+    if s.startswith("UklGR"):
+        return "image/webp"
+    if s.startswith("R0lG"):
+        return "image/gif"
+    return "image/jpeg"
+
+
 def _build_user_content(prompt: str, images: Any) -> Any:
     """Build plain string or OpenAI multimodal content blocks when images are attached."""
     if not images:
@@ -47,7 +61,7 @@ def _build_user_content(prompt: str, images: Any) -> Any:
         return prompt
     content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
     for img in cleaned:
-        url = img if img.startswith("data:") else f"data:image/png;base64,{img}"
+        url = img if img.startswith("data:") else f"data:{_detect_base64_image_mime(img)};base64,{img}"
         content.append({"type": "image_url", "image_url": {"url": url}})
     return content
 
@@ -111,6 +125,12 @@ class OpenAICompatibleProvider(ProviderAdapter):
             headers["Authorization"] = f"Bearer {key}"
         return headers
 
+    def _client_timeout(self) -> Any:
+        if isinstance(self.timeout, (int, float)):
+            t_val = max(0.5, float(self.timeout))
+            return httpx.Timeout(t_val, connect=min(3.5, t_val))
+        return self.timeout
+
     async def generate(
         self,
         prompt: str,
@@ -145,7 +165,7 @@ class OpenAICompatibleProvider(ProviderAdapter):
             key_failed_retryable = False
             for attempt in range(self.max_retries + 1):
                 try:
-                    async with httpx.AsyncClient(timeout=self.timeout) as client:
+                    async with httpx.AsyncClient(timeout=self._client_timeout()) as client:
                         response = await client.post(
                             f"{self.base_url}/chat/completions",
                             json=payload,
@@ -280,7 +300,7 @@ class OpenAICompatibleProvider(ProviderAdapter):
             headers = self._get_headers(api_key_override=active_key)
             yielded_any = False
             try:
-                async with httpx.AsyncClient(timeout=self.timeout) as client:
+                async with httpx.AsyncClient(timeout=self._client_timeout()) as client:
                     async with client.stream("POST", f"{self.base_url}/chat/completions", json=payload, headers=headers) as response:
                         if response.status_code in {401, 403}:
                             raise AuthenticationError("Authentication failed during stream connect", self.name)
@@ -316,7 +336,7 @@ class OpenAICompatibleProvider(ProviderAdapter):
                                     choices = chunk_json.get("choices") or []
                                     if isinstance(choices, list) and choices and isinstance(choices[0], dict):
                                         delta = choices[0].get("delta") or {}
-                                        delta_text = delta.get("content") or delta.get("reasoning_content") or ""
+                                        delta_text = delta.get("content") or ""
                                         finish_reason = choices[0].get("finish_reason")
                                         if delta_text:
                                             yielded_any = True
@@ -509,6 +529,110 @@ class GrokProvider(OpenAICompatibleProvider):
         return entries
 
 
+class NvidiaProvider(OpenAICompatibleProvider):
+    """NVIDIA NIM cloud inference provider (OpenAI-compatible REST API)."""
+
+    DEFAULT_MODELS = (
+        "nvidia/nemotron-3.5-super-vl-120b-a12b",
+        "nvidia/nemotron-3.5-lightning-30b-a3b",
+        "nvidia/nemotron-3.5-bolt-e4b",
+        "minimaxai/minimax-m3.1-flash",
+    )
+
+    def __init__(
+        self,
+        base_url: str = "https://integrate.api.nvidia.com/v1",
+        api_key: Optional[str] = None,
+        timeout: float = 60.0,
+    ) -> None:
+        super().__init__(
+            base_url=base_url,
+            api_key=api_key,
+            timeout=timeout,
+            name="nvidia",
+            display_name="NVIDIA NIM",
+            is_local=False,
+            supported_capabilities={
+                ModelCapability.TEXT_GENERATION,
+                ModelCapability.STREAMING,
+                ModelCapability.TOOL_CALLING,
+                ModelCapability.STRUCTURED_OUTPUT,
+                ModelCapability.CODE,
+                ModelCapability.VISION,
+            },
+        )
+
+    @staticmethod
+    def infer_capabilities(model_name: str) -> List[ModelCapability]:
+        lower = model_name.lower()
+        caps = [
+            ModelCapability.TEXT_GENERATION,
+            ModelCapability.STREAMING,
+            ModelCapability.TOOL_CALLING,
+            ModelCapability.STRUCTURED_OUTPUT,
+            ModelCapability.CODE,
+        ]
+        if any(tok in lower for tok in ("-vl", "vision", "omni")):
+            caps.append(ModelCapability.VISION)
+        return caps
+
+    @staticmethod
+    def infer_metadata(model_name: str) -> dict[str, Any]:
+        lower = model_name.lower()
+        return {
+            "tier": "frontier" if "120b" in lower or "vl" in lower else "fast",
+            "reasoning": False,
+        }
+
+    async def generate(
+        self,
+        prompt: str,
+        model: str,
+        temperature: float = 0.7,
+        max_tokens: Optional[int] = None,
+        **kwargs: Any,
+    ) -> GenerationResult:
+        if model.lower().startswith("nvidia/nemotron-") and "chat_template_kwargs" not in kwargs:
+            kwargs["chat_template_kwargs"] = {"enable_thinking": False}
+        return await super().generate(prompt=prompt, model=model, temperature=temperature, max_tokens=max_tokens, **kwargs)
+
+    async def stream(
+        self,
+        prompt: str,
+        model: str,
+        temperature: float = 0.7,
+        max_tokens: Optional[int] = None,
+        **kwargs: Any,
+    ) -> AsyncIterator[StreamChunk]:
+        if model.lower().startswith("nvidia/nemotron-") and "chat_template_kwargs" not in kwargs:
+            kwargs["chat_template_kwargs"] = {"enable_thinking": False}
+        async for chunk in super().stream(prompt=prompt, model=model, temperature=temperature, max_tokens=max_tokens, **kwargs):
+            yield chunk
+
+    async def discover_models(self) -> List[ModelEntry]:
+        """Discover verified NVIDIA NIM models."""
+        return [
+            ModelEntry(
+                id=f"{self.name}:{name}",
+                name=name,
+                provider=self.name,
+                capabilities=self.infer_capabilities(name),
+                is_local=False,
+                health=ModelHealth.HEALTHY,
+                health_status=HealthStatus.AVAILABLE,
+                context_window=131072,
+                input_modalities=(
+                    ["text", "image"]
+                    if ModelCapability.VISION in self.infer_capabilities(name)
+                    else ["text"]
+                ),
+                metadata_source="provider",
+                metadata=self.infer_metadata(name),
+            )
+            for name in self.DEFAULT_MODELS
+        ]
+
+
 class DeepSeekProvider(OpenAICompatibleProvider):
     """DeepSeek cloud inference provider (OpenAI-compatible REST API)."""
 
@@ -605,9 +729,9 @@ class GeminiProvider(OpenAICompatibleProvider):
     """Google Gemini OpenAI-compatible provider."""
 
     DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
-    DEFAULT_MODELS = ("gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash")
+    DEFAULT_MODELS = ("gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash", "gemini-2.5-pro")
     TIER_MODEL_MAP = {
-        "flash": "gemini-2.5-flash",
+        "flash": "gemini-3.5-flash-lite",
         "pro": "gemini-2.5-pro",
     }
 
@@ -649,7 +773,7 @@ class GeminiProvider(OpenAICompatibleProvider):
     def normalize_selected_model(cls, model_or_tier: Optional[str]) -> str:
         raw = (model_or_tier or "").strip()
         if not raw:
-            return "gemini-2.5-flash"
+            return "gemini-3.5-flash-lite"
         if raw.startswith("models/"):
             raw = raw[len("models/"):]
         return cls.TIER_MODEL_MAP.get(raw.lower(), raw)

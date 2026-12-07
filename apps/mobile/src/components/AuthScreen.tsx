@@ -146,13 +146,13 @@ export const AuthScreen: React.FC = () => {
                 clearError()
                 setUrlInput(e.target.value)
               }}
-              placeholder="https://34.131.89.215.sslip.io"
+              placeholder="https://your-sunday-server.example.com"
               className="w-full h-11 rounded-lg border border-border bg-background px-3.5 text-[14px] text-foreground placeholder:text-muted-foreground focus:border-[rgba(237,237,237,0.3)] focus:outline-none"
               autoCapitalize="none"
               autoCorrect="off"
             />
             <span className="block font-mono text-[10.5px] text-muted-foreground">
-              Cloud Core: <code className="font-mono text-[#f5a623]">https://34.131.89.215.sslip.io</code> · Phone LAN: PC Wi-Fi IP
+              Emulator: <code className="font-mono text-[#f5a623]">http://10.0.2.2:8000</code> · Phone LAN: PC Wi-Fi IP
             </span>
           </label>
 
@@ -160,9 +160,8 @@ export const AuthScreen: React.FC = () => {
             const normalizedInput = urlInput.trim().replace(/\/+$/, '')
             const quickUrls = Array.from(
               new Set([
-                'https://34.131.89.215.sslip.io',
-                'http://192.168.1.3:8000',
                 'http://10.0.2.2:8000',
+                'http://127.0.0.1:8000',
                 ...(passwordStatus?.lan_urls ?? []),
               ]),
             ).slice(0, 4)

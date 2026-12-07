@@ -13,7 +13,7 @@ from .base import (
     TimeoutError,
 )
 from .ollama import OllamaProvider
-from .openai_compatible import GrokProvider, OpenAICompatibleProvider, SGLangProvider, VLLMProvider
+from .openai_compatible import GrokProvider, NvidiaProvider, OpenAICompatibleProvider, SGLangProvider, VLLMProvider
 
 __all__ = [
     "Provider",
@@ -30,5 +30,6 @@ __all__ = [
     "VLLMProvider",
     "SGLangProvider",
     "GrokProvider",
+    "NvidiaProvider",
     "AnthropicProvider",
 ]

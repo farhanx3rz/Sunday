@@ -17,8 +17,8 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-_DEFAULT_RUNTIME = Path(r"C:\Users\Farhan\models\Cactus\windows-x86_64\cactus.exe")
-_DEFAULT_MODEL = Path(r"C:\Users\Farhan\models\Cactus\windows-x86_64\whistle.cact")
+_DEFAULT_RUNTIME = Path.home() / "models" / "Cactus" / "windows-x86_64" / "cactus.exe"
+_DEFAULT_MODEL = Path.home() / "models" / "Cactus" / "windows-x86_64" / "whistle.cact"
 _MAX_WAV_BYTES = 10 * 1024 * 1024
 _SUPPORTED_LANGUAGES = ("en", "de", "fr", "es", "it", "nl", "pl")
 

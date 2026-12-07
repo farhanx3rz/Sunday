@@ -2661,9 +2661,12 @@ class AdaptiveCycleController:
             if validation_feedback
             else ""
         )
+        companion_ctx_raw = str(self._current_task_context().get("recent_companion_context") or "").strip()
+        companion_section = f"\n{companion_ctx_raw[:1500]}\n" if companion_ctx_raw else ""
 
         prompt = (
             f"{context_prompt}\n\n"
+            f"{companion_section}"
             f"User Request: {user_request}\n"
             f"{scout_section}{feedback_section}\n"
             "Planning Rules (CRITICAL):\n"

@@ -2,6 +2,9 @@ import './index.css'
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import ReactDOM from 'react-dom/client'
 import App from './App'
+import { ArcDockApp } from './dock/ArcDockApp'
+import { CanvasOverlayApp } from './canvas/CanvasOverlayApp'
+import { NotchApp } from './notch/NotchApp'
 import { WakeWordOrb } from './components/WakeWordOrb'
 import { getStoredToken, isTauriEnvironment } from './credentialService'
 import { emit, listen } from '@tauri-apps/api/event'
@@ -13,8 +16,11 @@ const modeParam =
   typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('mode') : null
 const isOrbOverlay = modeParam === 'orb'
 const isRingOverlay = modeParam === 'ring'
+const isNotchOverlay = modeParam === 'notch'
+const isCanvasOverlay = modeParam === 'canvas'
+const isDockOverlay = modeParam === 'dock'
 
-if (isOrbOverlay || isRingOverlay) {
+if (isOrbOverlay || isRingOverlay || isNotchOverlay || isCanvasOverlay || isDockOverlay) {
   document.documentElement.classList.add('sunday-orb-window')
 }
 
@@ -207,6 +213,18 @@ function OrbOverlayApp() {
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    {isRingOverlay ? <PointRingOverlay /> : isOrbOverlay ? <OrbOverlayApp /> : <App />}
+    {isNotchOverlay ? (
+      <NotchApp />
+    ) : isCanvasOverlay ? (
+      <CanvasOverlayApp />
+    ) : isDockOverlay ? (
+      <ArcDockApp />
+    ) : isRingOverlay ? (
+      <PointRingOverlay />
+    ) : isOrbOverlay ? (
+      <OrbOverlayApp />
+    ) : (
+      <App />
+    )}
   </React.StrictMode>,
 )

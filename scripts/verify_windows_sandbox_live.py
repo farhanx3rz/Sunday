@@ -100,7 +100,7 @@ def main() -> int:
                 "  $res.network_blocked = $true",
                 "  $res.net_err = $_.Exception.Message",
                 "}",
-                "$res.host_desktop_visible = Test-Path 'C:\\Users\\Farhan\\Desktop\\Sunday'",
+                f"$res.host_desktop_visible = Test-Path '{REPO_ROOT}'",
                 "$res | ConvertTo-Json | Set-Content -Path 'C:\\Users\\WDAGUtilityAccount\\Desktop\\rw_out\\wsb_result.json' -Encoding UTF8",
                 "$res | ConvertTo-Json -Compress",
             ]),

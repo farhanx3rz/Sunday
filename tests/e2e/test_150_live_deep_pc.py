@@ -19,7 +19,8 @@ from sunday.desktop.pc_actions import execute_multi_step_plan, execute_pc_tool
 
 
 METRICS_PATH = Path(
-    r"C:\Users\Farhan\.gemini\antigravity\brain\61e0a568-0752-4f47-b5f8-ff85ac81214f\scratch\metrics_150.json"
+    os.environ.get("SUNDAY_E2E_METRICS_PATH")
+    or str(Path(__file__).resolve().parents[2] / "reports" / "metrics_150.json")
 )
 _METRICS_RECORDS: List[Dict[str, Any]] = []
 

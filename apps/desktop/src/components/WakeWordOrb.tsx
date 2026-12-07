@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
-import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import { emit, listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { Eye, X } from 'lucide-react'
 import { ApiError, apiClient } from '../services/apiClient'
 import { isTauriEnvironment } from '../credentialService'
@@ -41,6 +41,10 @@ interface FastAssistResponse {
   interrupted?: boolean
   action?: string
   reply?: string
+  walkthrough_active?: boolean
+  walkthrough_scroll_granted?: boolean
+  auto_scroll?: boolean
+  draw_ops?: Array<Record<string, unknown>>
   point?: {
     x: number
     y: number
@@ -113,6 +117,9 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
   const [orbPosition, setOrbPosition] = useState<'bottom_right' | 'bottom_left' | 'top_right' | 'top_left'>('bottom_right')
   const [orbTheme, setOrbTheme] = useState<OrbTheme>(initialTheme)
   const [liveCallMode, setLiveCallMode] = useState(false)
+  const [scrollPrompt, setScrollPrompt] = useState<{ active: boolean; prompt: string; seq?: number } | null>(null)
+  const scrollPromptRef = useRef<{ active: boolean; prompt: string; seq?: number } | null>(null)
+  scrollPromptRef.current = scrollPrompt
   const liveCallModeRef = useRef(false)
   liveCallModeRef.current = liveCallMode
 
@@ -136,9 +143,11 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
   const activeTimeoutMsRef = useRef<number>(idleTimeoutMs)
   const specTimerRef = useRef<number | null>(null)
   const lastSpecKeyRef = useRef<string>('')
+  const canvasStateRef = useRef<string>('')
   const orbAwakeRef = useRef<HTMLDivElement | null>(null)
   const stepsRef = useRef<HTMLDivElement | null>(null)
   const approvalRef = useRef<HTMLDivElement | null>(null)
+  const scrollActionsRef = useRef<HTMLDivElement | null>(null)
 
   useSpringEntrance(orbAwakeRef, awake, { fromScale: 0.84, fromY: 14, duration: 420, bounce: 0.28 })
   useStaggerReveal(stepsRef, '[data-live-step]', [liveSteps.length], {
@@ -168,6 +177,7 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
     } else {
       setLastActionMeta(null)
       setPendingApproval(null)
+      setScrollPrompt(null)
       setPartialTranscript('')
       setLiveSteps([])
       setPttActive(false)
@@ -210,6 +220,12 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
         window.speechSynthesis.cancel()
       }
     } catch {}
+    if (isTauriEnvironment()) {
+      void invoke('dispatch_canvas_subtitle', { text: '', speaking: false, clear: true }).catch(() => {})
+      void invoke('dispatch_tts_line', { flush: true }).catch(() => {})
+    }
+    window.dispatchEvent(new CustomEvent('sunday:canvas-subtitle', { detail: { text: '', clear: true } }))
+    window.dispatchEvent(new CustomEvent('sunday:tts-line', { detail: { flush: true } }))
     setSpeaking(false)
   }, [])
 
@@ -421,7 +437,7 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
       setBusy(true)
       lastActivityAtRef.current = Date.now()
       const wasAwake = awakeRef.current
-      const effectiveAwake = wasAwake || Boolean(opts?.fromHostAwake)
+      const effectiveAwake = wasAwake || Boolean(opts?.fromHostAwake) || Boolean(scrollPromptRef.current?.active)
       try {
         // Stay dormant until directed "Sunday" wake word when asleep (reject incidental mentions like "on Sunday")
         const isIncidentalSunday =
@@ -448,6 +464,7 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
           execute_actions: isAuthed,
           include_screen: isAuthed,
           awake: effectiveAwake,
+          ...(canvasStateRef.current ? { canvas_state: canvasStateRef.current } : {}),
         }
         const reqOpts = {
           baseUrl: backendUrl,
@@ -547,9 +564,13 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
         }
         if (res.dismiss_orb) {
           activeTimeoutMsRef.current = idleTimeoutMs
+          setScrollPrompt(null)
           dismissOrb()
           setStatusLine(res.reply || 'Standing by, sir.')
           return
+        }
+        if (res.action === 'walkthrough_scroll_granted' || res.action === 'walkthrough_scroll_denied') {
+          setScrollPrompt(null)
         }
         if (res.action === 'wake_listen') {
           activeTimeoutMsRef.current = idleTimeoutMs
@@ -581,6 +602,12 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
             label: res.point.label ?? '',
           }).catch(() => {})
         }
+        if (Array.isArray(res.draw_ops) && res.draw_ops.length > 0) {
+          if (isTauriEnvironment()) {
+            void invoke('dispatch_canvas_ops', { ops: res.draw_ops }).catch(() => {})
+          }
+          window.dispatchEvent(new CustomEvent('sunday:canvas-ops', { detail: res.draw_ops }))
+        }
         if (res.execution?.latency_ms !== undefined) {
           setLastActionMeta(`${res.execution.action} · ${res.execution.latency_ms}ms`)
         } else if (res.spoken_status) {
@@ -592,8 +619,40 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
         }
         if (res.reply) {
           setStatusLine(res.reply)
+          const hasDrawings = Boolean(Array.isArray(res.draw_ops) && res.draw_ops.length > 0)
+          if (hasDrawings) {
+            if (isTauriEnvironment()) {
+              void invoke('dispatch_canvas_subtitle', { text: res.reply, speaking: true, clear: false }).catch(() => {})
+              void invoke('dispatch_tts_line', { line: 0, text: res.reply, flush: false }).catch(() => {})
+            }
+            window.dispatchEvent(new CustomEvent('sunday:canvas-subtitle', { detail: { text: res.reply, clear: false } }))
+            window.dispatchEvent(new CustomEvent('sunday:tts-line', { detail: { line: 0, text: res.reply } }))
+          }
+          const turnPayload = {
+            transcript: clean,
+            reply: res.reply,
+            hasDrawings,
+            ...(res.walkthrough_active ? { walkthroughActive: true } : {}),
+          }
+          if (isTauriEnvironment()) {
+            void emit('sunday:notch-voice-turn', turnPayload).catch(() => {})
+          }
+          window.dispatchEvent(
+            new CustomEvent('sunday:notch-voice-turn', {
+              detail: turnPayload,
+            }),
+          )
+          const flushCanvasTtsLines = () => {
+            if (!hasDrawings) return
+            if (isTauriEnvironment()) {
+              void invoke('dispatch_tts_line', { flush: true }).catch(() => {})
+            }
+            window.dispatchEvent(new CustomEvent('sunday:tts-line', { detail: { flush: true } }))
+          }
           if (!res.tts_played_on_host) {
-            void speakConfirmation(res.reply)
+            void speakConfirmation(res.reply).finally(flushCanvasTtsLines)
+          } else {
+            flushCanvasTtsLines()
           }
         }
       } catch (err) {
@@ -727,6 +786,37 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
         setAlwaysOnEnabled(detail.enabled)
       }
     }
+    const onCanvasState = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ state?: string }>).detail
+      if (typeof detail?.state === 'string') {
+        canvasStateRef.current = detail.state
+      }
+    }
+    const onCanvasOps = (ev: Event) => {
+      const d = (ev as CustomEvent<Record<string, unknown> | Array<Record<string, unknown>>>).detail
+      const ops = Array.isArray(d) ? d : d ? [d] : []
+      if (ops.some((o) => String(o?.op || '').toLowerCase() === 'clear')) {
+        canvasStateRef.current = ''
+      }
+    }
+    const onOrbBargeIn = () => {
+      interruptPlayback()
+    }
+    const applyScrollPrompt = (p?: { active?: boolean; prompt?: string; seq?: number }) => {
+      if (p?.active) {
+        const msg = p.prompt?.trim() || 'Scroll down and keep explaining automatically?'
+        setScrollPrompt({ active: true, prompt: msg, seq: p.seq })
+        setAwake(true)
+        activeTimeoutMsRef.current = 25000
+        lastActivityAtRef.current = Date.now()
+        setStatusLine(msg)
+      } else {
+        setScrollPrompt(null)
+      }
+    }
+    const onOrbScrollPrompt = (ev: Event) => {
+      applyScrollPrompt((ev as CustomEvent<{ active?: boolean; prompt?: string; seq?: number }>).detail)
+    }
     window.addEventListener('keydown', onKey)
     window.addEventListener('keyup', onKeyUp)
     window.addEventListener('sunday:wake-toggle', onGlobalToggle)
@@ -735,6 +825,10 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
     window.addEventListener('sunday:ptt-start', onPttStart)
     window.addEventListener('sunday:ptt-stop', onPttStop)
     window.addEventListener('sunday:hold-to-talk-changed', onHoldToTalkChanged)
+    window.addEventListener('sunday:canvas-state', onCanvasState)
+    window.addEventListener('sunday:canvas-ops', onCanvasOps)
+    window.addEventListener('sunday:orb-barge-in', onOrbBargeIn)
+    window.addEventListener('sunday:orb-scroll-prompt', onOrbScrollPrompt)
 
     let unlistenToggle: UnlistenFn | null = null
     let unlistenUtterance: UnlistenFn | null = null
@@ -743,6 +837,10 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
     let unlistenPttStart: UnlistenFn | null = null
     let unlistenPttStop: UnlistenFn | null = null
     let unlistenHoldToTalk: UnlistenFn | null = null
+    let unlistenCanvasState: UnlistenFn | null = null
+    let unlistenCanvasOps: UnlistenFn | null = null
+    let unlistenOrbBargeIn: UnlistenFn | null = null
+    let unlistenScrollPrompt: UnlistenFn | null = null
     if (isTauriEnvironment()) {
       void listen('sunday:wake-toggle', () => {
         if (!alwaysOnRef.current) return
@@ -811,6 +909,40 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
           unlistenAlwaysOn = fn
         })
         .catch(() => {})
+      void listen<{ state?: string }>('sunday:canvas-state', (event) => {
+        if (typeof event.payload?.state === 'string') {
+          canvasStateRef.current = event.payload.state
+        }
+      })
+        .then((fn) => {
+          unlistenCanvasState = fn
+        })
+        .catch(() => {})
+      void listen<Record<string, unknown> | Array<Record<string, unknown>>>('sunday:canvas-ops', (event) => {
+        const p = event.payload
+        const ops = Array.isArray(p) ? p : p ? [p] : []
+        if (ops.some((o) => String(o?.op || '').toLowerCase() === 'clear')) {
+          canvasStateRef.current = ''
+        }
+      })
+        .then((fn) => {
+          unlistenCanvasOps = fn
+        })
+        .catch(() => {})
+      void listen('sunday:orb-barge-in', () => {
+        interruptPlayback()
+      })
+        .then((fn) => {
+          unlistenOrbBargeIn = fn
+        })
+        .catch(() => {})
+      void listen<{ active?: boolean; prompt?: string; seq?: number }>('sunday:orb-scroll-prompt', (event) => {
+        applyScrollPrompt(event.payload)
+      })
+        .then((fn) => {
+          unlistenScrollPrompt = fn
+        })
+        .catch(() => {})
     }
 
     return () => {
@@ -822,6 +954,10 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
       window.removeEventListener('sunday:ptt-start', onPttStart)
       window.removeEventListener('sunday:ptt-stop', onPttStop)
       window.removeEventListener('sunday:hold-to-talk-changed', onHoldToTalkChanged)
+      window.removeEventListener('sunday:canvas-state', onCanvasState)
+      window.removeEventListener('sunday:canvas-ops', onCanvasOps)
+      window.removeEventListener('sunday:orb-barge-in', onOrbBargeIn)
+      window.removeEventListener('sunday:orb-scroll-prompt', onOrbScrollPrompt)
       unlistenToggle?.()
       unlistenUtterance?.()
       unlistenDismiss?.()
@@ -829,8 +965,12 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
       unlistenPttStart?.()
       unlistenPttStop?.()
       unlistenHoldToTalk?.()
+      unlistenCanvasState?.()
+      unlistenCanvasOps?.()
+      unlistenOrbBargeIn?.()
+      unlistenScrollPrompt?.()
     }
-  }, [backendUrl, handleUtterance, toggleAwakeFromHotkey])
+  }, [backendUrl, handleUtterance, interruptPlayback, toggleAwakeFromHotkey])
 
   useEffect(() => {
     if (!overlayMode || !awake || !isTauriEnvironment()) return
@@ -846,9 +986,20 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
           height: r.height,
         }).catch(() => {})
       }
+      const actionEl = scrollActionsRef.current
+      if (scrollPrompt?.active && actionEl) {
+        const ar = actionEl.getBoundingClientRect()
+        if (ar.width > 0 && ar.height > 0) {
+          void invoke('set_orb_interactive_rects', {
+            rects: [{ x: ar.left, y: ar.top, width: ar.width, height: ar.height }],
+          }).catch(() => {})
+        }
+      } else {
+        void invoke('set_orb_interactive_rects', { rects: [] }).catch(() => {})
+      }
     })
     return () => window.cancelAnimationFrame(raf)
-  }, [awake, overlayMode, statusLine, lastActionMeta])
+  }, [awake, overlayMode, statusLine, lastActionMeta, scrollPrompt])
 
   // Background wake-word loop: uses host native winmm wake monitor if running, else WebAudio mic loop
   useEffect(() => {
@@ -988,6 +1139,7 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
       partial_transcript?: string
       live_steps?: string[]
       idle_timeout_seconds?: number
+      walkthrough_scroll_prompt?: { active?: boolean; prompt?: string; seq?: number }
       events?: Array<{ seq: number; transcript: string; awake_at_capture?: boolean }>
     }
 
@@ -1059,6 +1211,22 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
       }
       if (typeof d.idle_timeout_seconds === 'number' && d.idle_timeout_seconds >= 5) {
         activeTimeoutMsRef.current = d.idle_timeout_seconds * 1000
+      }
+      if (d.walkthrough_scroll_prompt) {
+        if (d.walkthrough_scroll_prompt.active) {
+          const msg = d.walkthrough_scroll_prompt.prompt?.trim() || 'Scroll down and keep explaining automatically?'
+          setScrollPrompt((prev) =>
+            prev?.active && prev?.seq === d.walkthrough_scroll_prompt?.seq
+              ? prev
+              : { active: true, prompt: msg, seq: d.walkthrough_scroll_prompt?.seq },
+          )
+          setAwake(true)
+          activeTimeoutMsRef.current = 25000
+          lastActivityAtRef.current = Date.now()
+          setStatusLine(msg)
+        } else if (scrollPromptRef.current?.active) {
+          setScrollPrompt(null)
+        }
       }
       if (typeof d.speaking === 'boolean') {
         if (d.speaking !== speakingRef.current) {
@@ -1265,6 +1433,8 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
               <span>
                 {pendingApproval ? (
                   'Sunday · Approval'
+                ) : scrollPrompt?.active ? (
+                  'Sunday · Continue?'
                 ) : speaking ? (
                   'Sunday · Speaking'
                 ) : busy ? (
@@ -1371,6 +1541,30 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
             )}
             {lastActionMeta && (
               <div className="mt-1 text-[10px] font-mono text-emerald-300/90">{lastActionMeta}</div>
+            )}
+            {scrollPrompt?.active && !pendingApproval && (
+              <div
+                ref={scrollActionsRef}
+                data-testid="orb-scroll-prompt-actions"
+                className="pointer-events-auto mt-2 flex items-center justify-end gap-2"
+              >
+                <button
+                  type="button"
+                  data-testid="orb-scroll-yes-btn"
+                  onClick={() => void handleUtterance('yes keep scrolling', { fromHostAwake: true })}
+                  className="cursor-pointer rounded-md bg-sky-500/30 border border-sky-400/50 px-2 py-0.5 text-[10px] font-mono text-sky-100 hover:bg-sky-500/45 transition"
+                >
+                  Yes, auto-scroll
+                </button>
+                <button
+                  type="button"
+                  data-testid="orb-scroll-no-btn"
+                  onClick={() => void handleUtterance('no stop scrolling', { fromHostAwake: true })}
+                  className="cursor-pointer rounded-md bg-white/10 border border-white/20 px-2 py-0.5 text-[10px] font-mono text-white/80 hover:bg-white/20 transition"
+                >
+                  Not now
+                </button>
+              </div>
             )}
             {pendingApproval && (
               <div ref={approvalRef} className="pointer-events-auto mt-2 flex items-center justify-end gap-2">

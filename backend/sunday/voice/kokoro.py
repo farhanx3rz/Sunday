@@ -12,7 +12,7 @@ import re
 from typing import Any
 
 
-_DEFAULT_ROOT = Path(r"C:\Users\Farhan\models\Kokoro")
+_DEFAULT_ROOT = Path.home() / "models" / "Kokoro"
 _DEFAULT_MODEL = _DEFAULT_ROOT / "onnx" / "model_quantized.onnx"
 _DEFAULT_VOICES = _DEFAULT_ROOT / "voices-v1.0.bin"
 _MAX_TEXT_LENGTH = 1500

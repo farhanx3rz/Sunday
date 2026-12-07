@@ -1042,7 +1042,7 @@ def validate_provisioning_request(request: Request) -> None:
 
     origin = request.headers.get("origin", "").strip()
     if origin:
-        # Parse Origin strictly: allow ONLY tauri://localhost, http(s)://localhost(:port), http(s)://127.0.0.1(:port), http(s)://[::1](:port)
+        # Parse Origin strictly: allow ONLY tauri://localhost, http(s)://localhost(:port), http(s)://127.0.0.1(:port), http(s)://[::1](:port), http(s)://tauri.localhost
         parsed_origin = urlparse(origin)
         origin_scheme = (parsed_origin.scheme or "").lower()
         origin_host = (parsed_origin.hostname or "").lower()
@@ -1051,7 +1051,10 @@ def validate_provisioning_request(request: Request) -> None:
             not has_userinfo
             and (
                 (origin_scheme == "tauri" and origin_host == "localhost")
-                or (origin_scheme in {"http", "https"} and origin_host in {"localhost", "127.0.0.1", "::1"})
+                or (
+                    origin_scheme in {"http", "https"}
+                    and origin_host in {"localhost", "127.0.0.1", "::1", "tauri.localhost"}
+                )
             )
         )
         if not allowed:

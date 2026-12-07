@@ -223,6 +223,14 @@ class ConversationRequest(BaseModel):
     task_hint: Optional[str] = None
     conversation_id: Optional[str] = None
     voice_mode: bool = False
+    include_highlight: bool = False
+    include_screen_context: bool = False
+    enable_drawing: bool = False
+    force_fresh_screen: bool = False
+    scroll_continuation: bool = False
+    auto_scroll_approved: bool = False
+    canvas_state: Optional[str] = None
+    background_handoff: bool = False
     attachments: List[ConversationAttachmentPayload] = []
     history: List[ConversationMessage] = []
 
@@ -274,6 +282,8 @@ def _extract_windows_ocr_text_sync(image_b64: str) -> str:
 
         escaped_path = tmp_path.replace("'", "''")
         ps_script = f"""
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $null = [Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
 $null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
@@ -301,6 +311,9 @@ $stream.Dispose()
             ["powershell", "-NoProfile", "-EncodedCommand", encoded],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=0x08000000 if os.name == "nt" else 0,
             timeout=6.0,
         )
         lines = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()]
@@ -584,6 +597,16 @@ def _conversation_prompt(
     autonomy_mode: str = "restricted",
     local_team_analysis: Optional[str] = None,
     extracted_url_documents: Optional[List[Dict[str, str]]] = None,
+    *,
+    voice_mode: bool = False,
+    enable_drawing: bool = False,
+    scroll_continuation: bool = False,
+    auto_scroll_approved: bool = False,
+    screen_map: Optional[str] = None,
+    highlighted_text: Optional[str] = None,
+    canvas_state: Optional[str] = None,
+    learned_howtos_section: Optional[str] = None,
+    conversation_id: Optional[str] = None,
 ) -> str:
     """Build bounded conversational prompt with Sunday's identity, memory, emotional adaptation, and self-model."""
     autonomy_rule = (
@@ -661,7 +684,9 @@ def _conversation_prompt(
         if profile_summary and (personal_or_project or memory_intent != "general"):
             system_sections.append(f"[User Profile & Preferences]\n{profile_summary[:1200]}")
         elif profile_summary:
-            system_sections.append("[User Context]\nUser's name is Farhan.")
+            uname = str(personal_context.get("user_name") or "").strip()
+            if uname:
+                system_sections.append(f"[User Context]\nUser's name is {uname}.")
 
         core_blocks_text = str(personal_context.get("core_blocks_text") or "").strip()
         include_core_blocks = (
@@ -713,6 +738,65 @@ def _conversation_prompt(
             "[Team Mode Stage A — Local Model Pre-Analysis & Bug Findings]\n"
             + local_team_analysis[:1800]
         )
+
+    if learned_howtos_section and learned_howtos_section.strip():
+        system_sections.append(learned_howtos_section.strip()[:1200])
+
+    if voice_mode:
+        from sunday.voice.draw_dsl import SPEECH_FIRST_PROMPT
+
+        system_sections.append(f"[Speech-First Companion Mode]\n{SPEECH_FIRST_PROMPT}")
+
+    if enable_drawing:
+        from sunday.voice.draw_dsl import (
+            DRAW_DSL_PROMPT_ADDENDUM,
+            build_adaptive_visual_directive,
+            classify_visual_depth,
+            is_multi_topic_screen_walkthrough,
+        )
+
+        depth = classify_visual_depth(message, highlighted_text or "", screen_map or "")
+        is_walkthrough = is_multi_topic_screen_walkthrough(message, scroll_continuation=scroll_continuation)
+        draw_block = (
+            DRAW_DSL_PROMPT_ADDENDUM
+            + "\n"
+            + build_adaptive_visual_directive(
+                depth,
+                has_screen=bool((screen_map or "").strip() or (highlighted_text or "").strip()),
+                scroll_continuation=scroll_continuation,
+                is_walkthrough=is_walkthrough,
+                auto_scroll_approved=auto_scroll_approved,
+            )
+        )
+        if canvas_state and canvas_state.strip():
+            draw_block += f"\n[Current On-Screen Canvas State]\n{canvas_state.strip()[:2500]}"
+        system_sections.append(f"[Visual Teaching & Screen Drawing]\n{draw_block}")
+
+    if screen_map and screen_map.strip():
+        system_sections.append(screen_map.strip()[:10500])
+
+    if highlighted_text and highlighted_text.strip() and "[ACTIVE SCREEN MAP]" not in (screen_map or ""):
+        system_sections.append(f"[Currently Highlighted Text on Screen]\n{highlighted_text.strip()[:2500]}")
+
+    if (screen_map and screen_map.strip()) or (highlighted_text and highlighted_text.strip()):
+        has_hl = bool(
+            (highlighted_text and highlighted_text.strip())
+            or "[USER'S SELECTED / HIGHLIGHTED SCREEN FOCUS" in (screen_map or "")
+        )
+        protocol_lines = [
+            "[Screen Intent & Immediate Visual Explanation Protocol]",
+            (
+                "- PRIORITY SELECTION LOCK: The user has highlighted text on screen right now. Words like 'this', 'it', 'that', or 'my screen' refer EXCLUSIVELY to that highlighted selection. Ignore unrelated earlier conversation turns and NEVER ask 'which one do you mean?'."
+                if has_hl
+                else "- MAIN CONTENT LOCK: Focus EXCLUSIVELY on [MAIN VIEWPORT CONTENT] — NEVER describe, list, or read out left/right sidebars, browser tab strips, URL bars, chat history lists, or taskbars unless explicitly asked."
+            ),
+            "- Never open with UI narration like 'I can see your screen' or 'Your sidebar shows...'. Start explaining the concept immediately.",
+        ]
+        if enable_drawing:
+            protocol_lines.append(
+                "- IMMEDIATE VISUAL TEACHING: Highlight key phrases directly on the screen (`highlight` / `underline` using exact `[ACTIVE SCREEN MAP]` rects) AND spawn 1, 2, or more non-overlapping explaining `board` / `graph` / `timeline` diagrams in `calm_board_slots` synced `line`-by-`line` to your spoken sentences. Speak ONLY what you are currently explaining."
+            )
+        system_sections.append("\n".join(protocol_lines))
 
     turns: list[str] = ["\n\n".join(system_sections)]
     effective_history = history
@@ -1302,23 +1386,29 @@ async def _broadcast_raw(
             _ws_client_accounts.pop(ws, None)
 
 
+_MAIN_EVENT_LOOP: Optional[asyncio.AbstractEventLoop] = None
+
+
 def _emit_ws_raw(
     target_account_id: Optional[uuid.UUID | str],
     event_type: str,
     task_id: Optional[str],
     payload_data: Dict[str, Any],
 ) -> None:
+    coro = _broadcast_raw(
+        str(target_account_id) if target_account_id else None,
+        event_type,
+        task_id,
+        payload_data,
+    )
     try:
-        asyncio.create_task(
-            _broadcast_raw(
-                str(target_account_id) if target_account_id else None,
-                event_type,
-                task_id,
-                payload_data,
-            )
-        )
+        asyncio.get_running_loop().create_task(coro)
     except RuntimeError:
-        pass
+        loop = _MAIN_EVENT_LOOP
+        if loop is not None and not loop.is_closed():
+            loop.call_soon_threadsafe(lambda c=coro: asyncio.create_task(c))
+        else:
+            coro.close()
 
 
 async def _broadcast(event) -> None:
@@ -2062,6 +2152,137 @@ async def synthesize_voice(
         return JSONResponse(status_code=502, content={"error": "kokoro_failed", "detail": "Local speech synthesis failed."})
 
 
+_UNREACHABLE_STREAM_TARGETS: Dict[tuple[str, str], float] = {}
+
+
+def _message_needs_screen_context(message: str, *, has_cached_highlight: bool = False) -> bool:
+    """Return True when a user prompt references on-screen content, active context, code/errors, or short deictic asks."""
+    txt = (message or "").strip()
+    if not txt:
+        return False
+    if re.match(
+        r"^(?:hi|hello|hey|thanks?|thank\s+you|clear(?:\s+(?:screen|canvas|drawings?|annotations?))?|bye|ok(?:ay)?|stop)[.!?]*$",
+        txt,
+        re.IGNORECASE,
+    ):
+        return False
+    if re.search(
+        r"\b(?:this|that|these|those|here|it|screen|page|window|tab|app|browser|editor|ide|terminal|pdf|doc|slide|"
+        r"code|function|class|method|variable|line|file|error|bug|warning|exception|traceback|log|output|"
+        r"selected|highlighted|selection|above|below|left|right|looking\s+at|reading|open|visible|current|"
+        r"on\s+my|what\s+am\s+i|summarize|review|debug|fix|refactor|translate|solve|answer\s+(?:question|q\d*))\b",
+        txt,
+        re.IGNORECASE,
+    ):
+        return True
+    words = txt.split()
+    if has_cached_highlight and len(words) <= 6:
+        return True
+    if len(words) <= 3 and re.match(
+        r"^(?:explain|why|how|help|break\s+down|meaning|what\s+next)[?!.]*$",
+        txt,
+        re.IGNORECASE,
+    ):
+        return True
+    return False
+
+
+def _resolve_visual_gemini_model(gateway: Any) -> Optional[str]:
+    """Resolve the active Gemini model name from catalog/config, preferring active flash models."""
+    gem_entries = (
+        [e for e in gateway.catalog.list() if getattr(e, "provider", "") == "gemini"]
+        if hasattr(gateway, "catalog")
+        else []
+    )
+    enabled_names = [e.name for e in gem_entries if getattr(e, "enabled", True)]
+    if gem_entries and not enabled_names:
+        return None
+
+    def _is_cooling(name: str) -> bool:
+        return (
+            not os.environ.get("PYTEST_CURRENT_TEST")
+            and _UNREACHABLE_STREAM_TARGETS.get(("gemini", name), 0.0) > time.monotonic()
+        )
+
+    env_configured = (os.environ.get("SUNDAY_GEMINI_MODEL") or "").strip()
+    configured = (env_configured or getattr(settings, "gemini_model", "") or "").strip()
+    if (
+        not os.environ.get("PYTEST_CURRENT_TEST")
+        and env_configured
+        and (env_configured in enabled_names or not gem_entries)
+        and not _is_cooling(env_configured)
+    ):
+        return env_configured
+
+    for pref in (
+        "gemini-3.5-flash-lite",
+        "gemini-3.5-flash",
+        "gemini-4-hydrogen",
+        "gemini-3.8-flash",
+        "gemini-2.5-flash",
+        "gemini-2.5-pro",
+        "gemini-auto",
+    ):
+        if pref in enabled_names and not _is_cooling(pref):
+            return pref
+
+    base_url = str(getattr(settings, "gemini_base_url", "") or os.environ.get("SUNDAY_GEMINI_BASE_URL") or "").lower()
+    is_local_proxy = any(host in base_url for host in ("127.0.0.1", "localhost", "::1"))
+    if not gem_entries and not is_local_proxy:
+        return configured or "gemini-3.5-flash-lite"
+
+    if configured and configured in enabled_names and not _is_cooling(configured):
+        return configured
+    for name in enabled_names:
+        if not _is_cooling(name):
+            return name
+    if enabled_names:
+        return enabled_names[0]
+    return configured or "gemini-3.5-flash-lite"
+
+
+def _is_visual_generation_request(message: str, *, enable_drawing: bool = False) -> bool:
+    """Return True when a user prompt asks to generate or refine an image, 3D model, diagram, or visual drawing."""
+    txt = (message or "").strip()
+    if not txt:
+        return False
+    if re.search(
+        r"\b(?:draw|sketch|sculpt|visuali[sz]e|illustrate|diagram|flowchart|wireframe|blueprint|doodle|3d\s+(?:model|object|scene|figure|suit)|render)\b",
+        txt,
+        re.IGNORECASE,
+    ):
+        return True
+    if re.search(
+        r"\b(?:generate|create|make|build|paint|design)\s+(?:an?\s+|me\s+(?:an?\s+)?)?(?:image|picture|photo|illustration|artwork|diagram|visual|3d)\b",
+        txt,
+        re.IGNORECASE,
+    ):
+        return True
+    if re.search(
+        r"\b(?:explain|show|teach|break\s+down|walk\s+through)\b.*\b(?:visual(?:ly)?|with\s+(?:a\s+)?(?:diagram|drawing|3d|sketch|board))\b",
+        txt,
+        re.IGNORECASE,
+    ):
+        return True
+    if enable_drawing and re.search(
+        r"\b(?:more\s+detailed|add\s+.{1,40}\s+to\s+(?:the\s+)?(?:model|drawing|diagram|board|scene)|redesign|recolor|re-?draw)\b",
+        txt,
+        re.IGNORECASE,
+    ):
+        return True
+    if (
+        enable_drawing
+        and not re.match(r"^\s*(?:open|click|press|close|switch\s+tab|go\s+to|navigate|scroll)\b", txt, re.IGNORECASE)
+        and re.search(
+            r"\b(?:explain(?:\s+this)?|break\s+(?:this|it)\s+down|walk\s+me\s+through|teach\s+me|help\s+me\s+understand|how\s+does\b.*\bwork|what\s+is\s+this|(?:on\s+)?my\s+screen|summarize\s+this|design\s+(?:a|an|me)\b|show\s+(?:its|how|the)\b.*\b(?:working|works|anatomy|output|structure|parts))\b",
+            txt,
+            re.IGNORECASE,
+        )
+    ):
+        return True
+    return False
+
+
 async def _resolve_conversation_route(
     gateway: Any,
     payload: ConversationRequest,
@@ -2092,7 +2313,7 @@ async def _resolve_conversation_route(
     from sunday.intelligence.model_catalog import ModelCapability
     from sunday.intelligence.modes import OfflineLock, OperatingMode, is_local_provider
     from sunday.intelligence.providers.ollama import OllamaProvider
-    from sunday.intelligence.providers.openai_compatible import GeminiProvider, GrokProvider
+    from sunday.intelligence.providers.openai_compatible import GeminiProvider, GrokProvider, NvidiaProvider
     from sunday.intelligence.router import NoEligibleModelError, OfflineLockBlockedError, PrivacyPolicyViolationError
     from sunday.intelligence.traces import RoutingTraceRecord
 
@@ -2125,6 +2346,8 @@ async def _resolve_conversation_route(
             return ModelCapability.VISION in GrokProvider.infer_capabilities(model_name)
         if provider_name == "gemini":
             return ModelCapability.VISION in GeminiProvider.infer_capabilities(model_name)
+        if provider_name == "nvidia":
+            return ModelCapability.VISION in NvidiaProvider.infer_capabilities(model_name)
         return False
 
     extracted_image_text = ""
@@ -2150,6 +2373,13 @@ async def _resolve_conversation_route(
             hints["required_capabilities"] = ["vision", "streaming"]
         elif task_hint == "coding":
             hints["required_capabilities"] = ["code", "streaming"]
+    elif not effective_images and getattr(payload, "include_screen_context", False):
+        msg_l = (payload.message or "").lower()
+        hints["category"] = (
+            "summarization"
+            if any(tok in msg_l for tok in ("summar", "brief", "tldr", "overview", "recap", "focus"))
+            else "reasoning"
+        )
 
     def _route_within_mode(route_hints: Dict[str, Any], force_provider: Optional[str] = None) -> tuple[str, str, bool, str]:
         provider_filter = force_provider or requested_provider
@@ -2173,36 +2403,73 @@ async def _resolve_conversation_route(
     route_reason = ""
 
     if req_model.lower() == "auto":
-        try:
-            target_provider, target_model, is_local_model, route_reason = _route_within_mode(hints)
-        except (OfflineLockBlockedError, PrivacyPolicyViolationError) as exc:
-            return None, req_model, False, "", extracted_image_text, False, JSONResponse(
-                status_code=403,
-                content={"error": "policy_blocked", "detail": str(exc)},
-            )
-        except NoEligibleModelError:
-            if effective_images or hints.get("category") == "vision":
-                return None, req_model, False, "", extracted_image_text, False, JSONResponse(
-                    status_code=400,
-                    content={
-                        "error": "no_vision_model_available",
-                        "detail": f"No vision-capable model is available in {mode.value.upper()} mode.",
-                    },
+        routed_visual = False
+        if (
+            requested_provider is None
+            and mode in {OperatingMode.AUTO, OperatingMode.ONLINE}
+            and lock == OfflineLock.UNLOCKED
+            and (
+                _is_visual_generation_request(
+                    payload.message,
+                    enable_drawing=bool(getattr(payload, "enable_drawing", False)),
                 )
-            cfg = _build_providers_config_status() if mode == OperatingMode.ONLINE and lock == OfflineLock.UNLOCKED else {}
-            routing_info = _resolve_mode_routing_status(cfg)
-            if mode == OperatingMode.ONLINE and lock == OfflineLock.UNLOCKED and cfg.get("online_ready") and routing_info.get("active_provider"):
-                target_provider = str(routing_info["active_provider"])
-                target_model = str(routing_info.get("active_model") or settings.preferred_model or "grok-3-mini")
+                or (
+                    bool(getattr(payload, "enable_drawing", False))
+                    and (
+                        bool(getattr(payload, "scroll_continuation", False))
+                        or (
+                            bool(getattr(payload, "include_screen_context", False))
+                            and _message_needs_screen_context(payload.message)
+                        )
+                    )
+                )
+            )
+            and hasattr(gateway, "credential_resolver")
+            and gateway.credential_resolver.has_api_key("gemini")
+        ):
+            resolved_gem_model = _resolve_visual_gemini_model(gateway)
+            if (
+                resolved_gem_model
+                and (
+                    bool(os.environ.get("PYTEST_CURRENT_TEST"))
+                    or _UNREACHABLE_STREAM_TARGETS.get(("gemini", resolved_gem_model), 0.0) <= time.monotonic()
+                )
+            ):
+                target_provider = "gemini"
+                target_model = resolved_gem_model
                 is_local_model = False
-                route_reason = "Online mode default model fallback"
-            else:
-                local_route = (routing_info.get("mode_routing") or {}).get("local") or {}
-                target_provider = str(local_route.get("provider") or "ollama")
-                target_model = str(local_route.get("model") or "qwen3.5-9b:latest")
-                is_local_model = True
-                route_reason = "Local fallback model selected"
-                route_reason = "Local mode default model fallback"
+                route_reason = f"Visual/drawing generation routed to gemini/{resolved_gem_model}"
+                routed_visual = True
+        if not routed_visual:
+            try:
+                target_provider, target_model, is_local_model, route_reason = _route_within_mode(hints)
+            except (OfflineLockBlockedError, PrivacyPolicyViolationError) as exc:
+                return None, req_model, False, "", extracted_image_text, False, JSONResponse(
+                    status_code=403,
+                    content={"error": "policy_blocked", "detail": str(exc)},
+                )
+            except NoEligibleModelError:
+                if effective_images or hints.get("category") == "vision":
+                    return None, req_model, False, "", extracted_image_text, False, JSONResponse(
+                        status_code=400,
+                        content={
+                            "error": "no_vision_model_available",
+                            "detail": f"No vision-capable model is available in {mode.value.upper()} mode.",
+                        },
+                    )
+                cfg = _build_providers_config_status() if mode == OperatingMode.ONLINE and lock == OfflineLock.UNLOCKED else {}
+                routing_info = _resolve_mode_routing_status(cfg)
+                if mode == OperatingMode.ONLINE and lock == OfflineLock.UNLOCKED and cfg.get("online_ready") and routing_info.get("active_provider"):
+                    target_provider = str(routing_info["active_provider"])
+                    target_model = str(routing_info.get("active_model") or settings.preferred_model or "grok-3-mini")
+                    is_local_model = False
+                    route_reason = "Online mode default model fallback"
+                else:
+                    local_route = (routing_info.get("mode_routing") or {}).get("local") or {}
+                    target_provider = str(local_route.get("provider") or "ollama")
+                    target_model = str(local_route.get("model") or "qwen3.5-9b:latest")
+                    is_local_model = True
+                    route_reason = "Local mode default model fallback"
     else:
         matched_disabled = False
         for entry in gateway.catalog.list():
@@ -2666,6 +2933,11 @@ async def stream_conversation(
     auth: Any = Depends(require_auth),
 ):
     """Stream a conversation through ModelGateway, or execute tasks when Full Autonomy is enabled."""
+    global _MAIN_EVENT_LOOP
+    try:
+        _MAIN_EVENT_LOOP = asyncio.get_running_loop()
+    except RuntimeError:
+        pass
     if (not payload.message.strip() and not payload.attachments) or len(payload.message) > 4000:
         return JSONResponse(status_code=400, content={"error": "invalid_conversation_message"})
 
@@ -2702,7 +2974,18 @@ async def stream_conversation(
     )
     _wants_browser_control = any(k in _msg_low for k in ("open in browser", "click", "play video", "screenshot", "navigate to"))
     _wants_live_web_chat = bool(_re.search(r"\b(?:search\s+(?:the\s+)?web|web\s+search|look\s+up|google)\b", _msg_low)) and not _wants_browser_control
-    if (_has_youtube_url or _has_social_research_ref or _wants_live_web_chat) and not _wants_browser_control:
+    _is_inline_companion_query = bool(
+        payload.include_screen_context
+        and _re.search(
+            r"\b(?:summar|brief|explain|describe|draw|sketch|diagram|illustrate|circle|spotlight|underline|what(?:'s|\s+is)\s+on|focus)\b",
+            _msg_low,
+        )
+        and not _re.search(
+            r"\b(?:run\s+pytest|run\s+test|run\s+command|delete|remove|create\s+file|write\s+file|move\s+files|rename|navigate\s+to|go\s+to|open\s+https?://)\b",
+            _msg_low,
+        )
+    )
+    if ((_has_youtube_url or _has_social_research_ref or _wants_live_web_chat) and not _wants_browser_control) or _is_inline_companion_query:
         is_actionable = False
     else:
         is_actionable = not payload.attachments and await _classify_actionable_task_request_in_chat(payload.message)
@@ -2756,6 +3039,14 @@ async def stream_conversation(
             }
             oc = get_orchestrator()
             inferred_task_type = _infer_chat_task_type(payload.message)
+            try:
+                from sunday.memory.standing_context import get_companion_context_bridge
+
+                recent_companion_ctx = get_companion_context_bridge().format_recent_context(str(acc_uuid))
+                if recent_companion_ctx:
+                    meta["recent_companion_context"] = recent_companion_ctx
+            except Exception:
+                pass
             yield _sse({
                 "type": "route",
                 "provider": "sunday-orchestrator",
@@ -2766,6 +3057,27 @@ async def stream_conversation(
                 "conversation_id": conversation_id,
                 "has_images": False,
             })
+
+            if payload.background_handoff:
+                resolved_task_msg = _resolve_chat_followup_query(payload.message, payload.history)
+                if resolved_task_msg != payload.message.strip():
+                    resolved_task_msg = f"{payload.message.strip()} ({resolved_task_msg})"
+                task = await oc.submit(
+                    TaskCreate(user_request=resolved_task_msg, task_type=inferred_task_type, metadata=meta)
+                )
+                t_uuid = uuid.UUID(str(task.id))
+                asyncio.create_task(oc.execute(t_uuid))
+                handoff_reply = "On it — running that in the background. You can watch progress in the Notch or Arc Dock."
+                yield _sse({"type": "task_handoff", "task_id": str(t_uuid), "user_request": resolved_task_msg})
+                _emit_ws_raw(
+                    acc_uuid,
+                    "task.handoff",
+                    str(t_uuid),
+                    {"task_id": str(t_uuid), "user_request": resolved_task_msg, "conversation_id": conversation_id},
+                )
+                yield _sse({"type": "delta", "text": handoff_reply})
+                yield _sse({"type": "done"})
+                return
 
             subscriptions: List[tuple[Any, Any]] = []
             try:
@@ -3130,6 +3442,246 @@ async def stream_conversation(
         history=effective_chat_history,
     )
 
+    companion_screen_map: Optional[str] = None
+    companion_highlighted_text: Optional[str] = None
+    companion_window_title: str = ""
+    companion_screenshot_b64: Optional[str] = None
+    active_screen_ctx: Optional[Dict[str, Any]] = None
+    harvest_ms = 0.0
+    is_scroll_cont = bool(payload.scroll_continuation)
+    client_host = getattr(getattr(request, "client", None), "host", "") or ""
+    is_loopback_client = client_host in {"127.0.0.1", "::1", "localhost", ""}
+    if is_loopback_client and (payload.include_highlight or payload.include_screen_context):
+        t_harvest_start = time.perf_counter()
+        try:
+            from sunday.desktop.context_harvester import (
+                get_recent_cached_highlight,
+                harvest_highlighted_text,
+            )
+            from sunday.desktop.fast_actor import (
+                _foreground_window_meta,
+                capture_fast_screen_context,
+                get_prewarmed_screen_context,
+            )
+
+            recent_hl = get_recent_cached_highlight(max_age_s=30.0)
+            needs_screen_ctx = (
+                bool(payload.scroll_continuation or payload.force_fresh_screen)
+                or _message_needs_screen_context(
+                    payload.message,
+                    has_cached_highlight=bool(recent_hl),
+                )
+            )
+            if payload.include_screen_context and needs_screen_ctx:
+                from sunday.desktop.context_harvester import (
+                    build_structured_screen_map,
+                    compute_calm_rect_from_b64,
+                    detect_visual_highlights_and_zones,
+                    extract_positioned_ocr_screen_items,
+                    harvest_active_page_context,
+                )
+
+                force_fresh = bool(payload.force_fresh_screen or payload.scroll_continuation)
+                prewarmed = (
+                    None
+                    if force_fresh
+                    else await asyncio.to_thread(
+                        get_prewarmed_screen_context,
+                        max_age_s=12.0,
+                        wait_s=0.25,
+                    )
+                )
+                live_meta = (
+                    await asyncio.to_thread(_foreground_window_meta, include_windows=False)
+                    if (prewarmed and prewarmed.get("screenshot_b64"))
+                    else None
+                )
+                live_hwnd = int((live_meta or {}).get("hwnd") or 0)
+                if (
+                    prewarmed
+                    and prewarmed.get("screenshot_b64")
+                    and (not live_hwnd or not prewarmed.get("hwnd") or int(prewarmed.get("hwnd") or 0) == live_hwnd)
+                ):
+                    s_ctx = dict(prewarmed)
+                else:
+                    s_ctx = await asyncio.to_thread(
+                        capture_fast_screen_context,
+                        include_screenshot_b64=True,
+                        include_controls=not is_scroll_cont,
+                    )
+                active_screen_ctx = s_ctx
+                if s_ctx.get("screenshot_b64"):
+                    need_ocr = not s_ctx.get("ocr_items")
+                    need_calm = not s_ctx.get("calm_rect")
+                    if need_ocr and need_calm:
+                        sw = int(s_ctx.get("screen_width") or 1920)
+                        sh = int(s_ctx.get("screen_height") or 1080)
+                        ocr_res, calm_res = await asyncio.gather(
+                            asyncio.to_thread(extract_positioned_ocr_screen_items, s_ctx),
+                            asyncio.to_thread(
+                                compute_calm_rect_from_b64,
+                                s_ctx["screenshot_b64"],
+                                crop_origin=s_ctx.get("crop_origin") or (0, 0),
+                                window_rect=s_ctx.get("window_rect"),
+                                screen_size=(sw, sh),
+                            ),
+                            return_exceptions=True,
+                        )
+                        if not isinstance(ocr_res, Exception) and ocr_res:
+                            s_ctx["ocr_items"] = ocr_res
+                        if not isinstance(calm_res, Exception) and calm_res:
+                            s_ctx["calm_rect"] = calm_res
+                    elif need_ocr:
+                        try:
+                            pos_ocr = await asyncio.to_thread(extract_positioned_ocr_screen_items, s_ctx)
+                            if pos_ocr:
+                                s_ctx["ocr_items"] = pos_ocr
+                        except Exception:
+                            pass
+                    elif need_calm:
+                        try:
+                            sw = int(s_ctx.get("screen_width") or 1920)
+                            sh = int(s_ctx.get("screen_height") or 1080)
+                            calm = await asyncio.to_thread(
+                                compute_calm_rect_from_b64,
+                                s_ctx["screenshot_b64"],
+                                crop_origin=s_ctx.get("crop_origin") or (0, 0),
+                                window_rect=s_ctx.get("window_rect"),
+                                screen_size=(sw, sh),
+                            )
+                            if calm:
+                                s_ctx["calm_rect"] = calm
+                        except Exception:
+                            pass
+
+                # Merge unobstructed top-center OCR from pre-Notch snapshot if same foreground window
+                if (
+                    prewarmed
+                    and prewarmed.get("screenshot_b64")
+                    and (not s_ctx.get("hwnd") or prewarmed.get("hwnd") == s_ctx.get("hwnd"))
+                ):
+                    try:
+                        pre_ocr = prewarmed.get("ocr_items") or await asyncio.to_thread(
+                            extract_positioned_ocr_screen_items, prewarmed
+                        )
+                        sw_px = int(s_ctx.get("screen_width") or 1920)
+                        cur_items = list(s_ctx.get("ocr_items") or [])
+                        seen_txt = {str(it.get("text") or "").strip().lower() for it in cur_items}
+                        merged_top: List[Dict[str, Any]] = []
+                        for p_it in pre_ocr or []:
+                            ctr = p_it.get("center") or [0, 0]
+                            txt_k = str(p_it.get("text") or "").strip().lower()
+                            if (
+                                txt_k
+                                and txt_k not in seen_txt
+                                and abs(int(ctr[0]) - sw_px // 2) <= 250
+                                and int(ctr[1]) <= 520
+                            ):
+                                merged_top.append(p_it)
+                                seen_txt.add(txt_k)
+                        if merged_top:
+                            all_items = merged_top + cur_items
+                            all_items.sort(key=lambda it: (int((it.get("rect") or [0, 0, 0, 0])[1]) // 18, int((it.get("rect") or [0, 0, 0, 0])[0])))
+                            s_ctx["ocr_items"] = all_items[:65]
+                    except Exception:
+                        pass
+
+                try:
+                    await asyncio.to_thread(detect_visual_highlights_and_zones, s_ctx, s_ctx.get("ocr_items") or [])
+                except Exception:
+                    pass
+                if (
+                    not s_ctx.get("highlighted_text")
+                    and prewarmed
+                    and prewarmed.get("screenshot_b64")
+                    and (not s_ctx.get("hwnd") or prewarmed.get("hwnd") == s_ctx.get("hwnd"))
+                ):
+                    try:
+                        pre_ctx = dict(prewarmed)
+                        if not pre_ctx.get("ocr_items"):
+                            pre_ctx["ocr_items"] = await asyncio.to_thread(extract_positioned_ocr_screen_items, pre_ctx)
+                        await asyncio.to_thread(detect_visual_highlights_and_zones, pre_ctx, pre_ctx.get("ocr_items") or [])
+                        if pre_ctx.get("highlighted_text"):
+                            s_ctx["highlighted_text"] = pre_ctx["highlighted_text"]
+                            s_ctx["highlight_source"] = pre_ctx.get("highlight_source") or "visual_selection"
+                            if pre_ctx.get("highlighted_items") and not s_ctx.get("highlighted_items"):
+                                s_ctx["highlighted_items"] = pre_ctx["highlighted_items"]
+                                s_ctx["highlighted_rects"] = pre_ctx.get("highlighted_rects") or []
+                    except Exception:
+                        pass
+
+                companion_screenshot_b64 = (
+                    s_ctx.get("screenshot_b64")
+                    or (None if force_fresh else (prewarmed or {}).get("screenshot_b64"))
+                )
+                if not is_scroll_cont:
+                    page_ctx = await asyncio.to_thread(
+                        harvest_active_page_context,
+                        int(s_ctx.get("hwnd") or 0),
+                        window_meta=s_ctx,
+                    )
+                    if page_ctx.get("url") and not s_ctx.get("url"):
+                        s_ctx["url"] = page_ctx["url"]
+
+                ocr_snippet = " ".join(
+                    str(it.get("text") or "").strip() for it in (s_ctx.get("ocr_items") or []) if it.get("text")
+                ).strip()[:4500]
+                if not ocr_snippet and s_ctx.get("screenshot_b64") and "_extract_text_from_images_ocr" in globals():
+                    try:
+                        raw_ocr = await _extract_text_from_images_ocr([s_ctx["screenshot_b64"]])
+                        ocr_snippet = " ".join((raw_ocr or "").split())[:4500]
+                    except Exception:
+                        ocr_snippet = ""
+                if ocr_snippet and not s_ctx.get("ocr_text"):
+                    s_ctx["ocr_text"] = ocr_snippet
+
+                has_real_screen = bool(
+                    s_ctx.get("screenshot_b64")
+                    or s_ctx.get("ocr_items")
+                    or s_ctx.get("ocr_text")
+                    or s_ctx.get("highlighted_text")
+                    or int(s_ctx.get("hwnd") or 0) != 0
+                )
+                if has_real_screen:
+                    companion_screen_map = (
+                        build_structured_screen_map(s_ctx)
+                        if (s_ctx.get("ocr_items") or s_ctx.get("ocr_text") or s_ctx.get("calm_rect") or not s_ctx.get("screen_map"))
+                        else s_ctx.get("screen_map")
+                    )
+                elif re.search(
+                    r"\b(?:my\s+screen|on\s+screen|this\s+screen|explain\s+this)\b",
+                    payload.message or "",
+                    re.IGNORECASE,
+                ):
+                    companion_screen_map = (
+                        "[ACTIVE SCREEN MAP]\n"
+                        "screen_capture_unavailable: No active desktop window could be captured right now. "
+                        "Ask the user to click the window they want explained rather than guessing or inventing unrelated topics."
+                    )
+                else:
+                    companion_screen_map = None
+                companion_highlighted_text = s_ctx.get("highlighted_text") or ""
+                if payload.include_highlight and not is_scroll_cont and not companion_highlighted_text:
+                    hl = await asyncio.to_thread(harvest_highlighted_text, allow_clipboard_fallback=False)
+                    companion_highlighted_text = hl.get("text") or get_recent_cached_highlight()
+                companion_window_title = str(s_ctx.get("window_title") or "")
+            elif payload.include_highlight and needs_screen_ctx and not is_scroll_cont:
+                hl = await asyncio.to_thread(harvest_highlighted_text, allow_clipboard_fallback=False)
+                companion_highlighted_text = hl.get("text") or recent_hl
+        except Exception as ctx_exc:
+            logger.debug("Companion screen/highlight harvest skipped: %s", ctx_exc)
+        harvest_ms = round((time.perf_counter() - t_harvest_start) * 1000.0, 1)
+
+    learned_howtos_section = ""
+    try:
+        from sunday.memory.standing_context import get_learned_howtos, get_standing_context_ledger
+
+        raw_howto = get_learned_howtos().format_prompt_section(payload.message)
+        if raw_howto and get_standing_context_ledger().needs_carrying(conversation_id, "howtos", raw_howto):
+            learned_howtos_section = raw_howto
+    except Exception:
+        learned_howtos_section = ""
+
     prompt = _conversation_prompt(
         payload.history,
         payload.message,
@@ -3140,20 +3692,60 @@ async def stream_conversation(
         autonomy_mode=autonomy_mode,
         local_team_analysis=local_team_analysis,
         extracted_url_documents=extracted_url_documents,
+        voice_mode=payload.voice_mode,
+        enable_drawing=payload.enable_drawing,
+        scroll_continuation=payload.scroll_continuation,
+        auto_scroll_approved=payload.auto_scroll_approved,
+        screen_map=companion_screen_map,
+        highlighted_text=companion_highlighted_text,
+        canvas_state=payload.canvas_state,
+        learned_howtos_section=learned_howtos_section,
+        conversation_id=conversation_id,
     )
 
     def _stream_kwargs_for(prov: str, mod: str) -> Dict[str, Any]:
         kw: Dict[str, Any] = {}
-        if images_b64 and pass_images_to_model:
-            kw["images"] = images_b64
         p_low = (prov or "").lower()
         m_low = (mod or "").lower()
+        if images_b64 and pass_images_to_model:
+            kw["images"] = images_b64
+        elif companion_screenshot_b64:
+            try:
+                from sunday.intelligence.model_catalog import ModelCapability
+                from sunday.intelligence.providers import GeminiProvider, GrokProvider, NvidiaProvider, OllamaProvider
+
+                vis_ok = False
+                if hasattr(gateway, "catalog"):
+                    for entry in gateway.catalog.list():
+                        if entry.provider == p_low and (entry.name == mod or entry.id == mod):
+                            vis_ok = entry.supports(ModelCapability.VISION)
+                            break
+                if not vis_ok:
+                    if p_low == "ollama":
+                        vis_ok = ModelCapability.VISION in OllamaProvider.infer_capabilities(mod)
+                    elif p_low == "grok":
+                        vis_ok = ModelCapability.VISION in GrokProvider.infer_capabilities(mod)
+                    elif p_low == "gemini":
+                        vis_ok = ModelCapability.VISION in GeminiProvider.infer_capabilities(mod)
+                    elif p_low == "nvidia":
+                        vis_ok = ModelCapability.VISION in NvidiaProvider.infer_capabilities(mod)
+                if vis_ok:
+                    img_uri = (
+                        companion_screenshot_b64
+                        if companion_screenshot_b64.startswith("data:")
+                        else f"data:image/jpeg;base64,{companion_screenshot_b64}"
+                    )
+                    kw["images"] = [img_uri]
+            except Exception:
+                pass
         if p_low == "ollama":
             kw["keep_alive"] = "30m" if m_low.startswith("qwen") else "0"
             if m_low.startswith("qwen"):
                 kw["think"] = False
         elif p_low in {"sensenova", "bonsai_local"}:
             kw["enable_thinking"] = False
+        elif p_low == "nvidia" and m_low.startswith("nvidia/nemotron-"):
+            kw["chat_template_kwargs"] = {"enable_thinking": False}
         return kw
 
     async def events() -> AsyncIterator[bytes]:
@@ -3198,10 +3790,137 @@ async def stream_conversation(
                 })
                 call_kwargs = _stream_kwargs_for(active_provider, active_model)
                 tag_buffer = ""
+                from sunday.voice.draw_dsl import StreamingDirectiveFilter, snap_draw_op_to_screen_context
+
+                directive_filter = StreamingDirectiveFilter() if (payload.enable_drawing or payload.voice_mode) else None
+                sentence_buf = ""
+                sentence_line = 0
+                t_stream_start = time.perf_counter()
+                first_token_ms: Optional[float] = None
+                first_subtitle_ms: Optional[float] = None
+
+                def _clean_subtitle_text(raw: str) -> str:
+                    s = re.sub(r"[`*_#>]+", "", raw or "")
+                    s = re.sub(r"\s+", " ", s).strip()
+                    return s
+
+                def _pop_completed_subtitles(force_all: bool = False) -> list[str]:
+                    nonlocal sentence_buf
+                    emitted: list[str] = []
+                    while sentence_buf:
+                        m_sent = re.match(r"^\s*(.+?[.!?](?:[\"'’”\)\]]*)?)(?:\s+|\n+|$)", sentence_buf, re.DOTALL)
+                        if m_sent and len(m_sent.group(1).strip()) >= 8:
+                            cand = _clean_subtitle_text(m_sent.group(1))
+                            sentence_buf = sentence_buf[m_sent.end():]
+                            if cand:
+                                emitted.append(cand)
+                            continue
+                        nl_idx = sentence_buf.find("\n")
+                        if nl_idx != -1 and nl_idx >= 20:
+                            cand = _clean_subtitle_text(sentence_buf[:nl_idx])
+                            sentence_buf = sentence_buf[nl_idx + 1:]
+                            if cand:
+                                emitted.append(cand)
+                            continue
+                        if not force_all and sentence_line == 0 and not emitted:
+                            m_clause = re.match(r"^\s*(.{38,160}?[,;:—–])(?:\s+|$)", sentence_buf, re.DOTALL)
+                            if m_clause:
+                                cand = _clean_subtitle_text(m_clause.group(1))
+                                sentence_buf = sentence_buf[m_clause.end():]
+                                if cand:
+                                    emitted.append(cand)
+                                continue
+                        break
+                    if force_all and sentence_buf.strip():
+                        cand = _clean_subtitle_text(sentence_buf)
+                        sentence_buf = ""
+                        if cand:
+                            emitted.append(cand)
+                    return emitted
+
+                async def _emit_filtered_text(raw_piece: str, *, flush: bool = False):
+                    nonlocal sentence_buf, sentence_line, first_token_ms, first_subtitle_ms
+                    if not raw_piece and not flush:
+                        return
+                    if directive_filter is None:
+                        if raw_piece:
+                            if first_token_ms is None:
+                                first_token_ms = round((time.perf_counter() - t_stream_start) * 1000.0, 1)
+                            assistant_chunks.append(raw_piece)
+                            yield _sse({"type": "delta", "text": raw_piece})
+                        return
+                    parsed_dir = directive_filter.feed(raw_piece) if not flush else directive_filter.flush()
+                    if parsed_dir.clean_spoken_text:
+                        if first_token_ms is None:
+                            first_token_ms = round((time.perf_counter() - t_stream_start) * 1000.0, 1)
+                        assistant_chunks.append(parsed_dir.clean_spoken_text)
+                        yield _sse({"type": "delta", "text": parsed_dir.clean_spoken_text})
+                        sentence_buf += parsed_dir.clean_spoken_text
+                        for sub_txt in _pop_completed_subtitles(force_all=False):
+                            if first_subtitle_ms is None:
+                                first_subtitle_ms = round((time.perf_counter() - t_stream_start) * 1000.0, 1)
+                            yield _sse({"type": "subtitle", "text": sub_txt, "line": sentence_line})
+                            sentence_line += 1
+                    if parsed_dir.draw_ops:
+                        try:
+                            summary = [
+                                f"{op.get('op')}(id={op.get('id')},code={len(op.get('code') or '')},parts={len(op.get('parts') or [])})"
+                                for op in parsed_dir.draw_ops
+                            ]
+                            logger.info("[draw_dsl] emitted %d op(s): %s", len(parsed_dir.draw_ops), ", ".join(summary))
+                            for op in parsed_dir.draw_ops:
+                                if op.get("op") == "figure3d" and isinstance(op.get("code"), str) and op["code"].strip():
+                                    preview = op["code"][:600].replace("\r", "").replace("\n", " | ")
+                                    logger.info("[draw_dsl] figure3d code preview (%s): %s", op.get("id"), preview)
+                        except Exception:
+                            pass
+                    for d_op in parsed_dir.draw_ops:
+                        if isinstance(d_op.get("line"), int) and not isinstance(d_op.get("line"), bool):
+                            if d_op["line"] > sentence_line + 2:
+                                d_op["line"] = sentence_line + 1
+                        d_op = snap_draw_op_to_screen_context(d_op, active_screen_ctx)
+                        yield _sse({"type": "draw_op", "op": d_op})
+                        _emit_ws_raw(account_uuid, "canvas.draw_op", None, {"op": d_op, "conversation_id": conversation_id})
+                    if flush:
+                        for sub_txt in _pop_completed_subtitles(force_all=True):
+                            if first_subtitle_ms is None:
+                                first_subtitle_ms = round((time.perf_counter() - t_stream_start) * 1000.0, 1)
+                            yield _sse({"type": "subtitle", "text": sub_txt, "line": sentence_line})
+                            sentence_line += 1
+                        if is_scroll_cont:
+                            logger.info(
+                                "[walkthrough.latency] model=%s/%s harvest_ms=%.1f ttft_ms=%.1f first_subtitle_ms=%.1f",
+                                active_provider,
+                                active_model,
+                                harvest_ms,
+                                first_token_ms or -1.0,
+                                first_subtitle_ms or -1.0,
+                            )
+                    for s_item in parsed_dir.seen_items:
+                        try:
+                            from sunday.memory.user_model import get_dialectic_user_model
+
+                            get_dialectic_user_model().record_signal(
+                                str(account_uuid), category="workflow_patterns", key=s_item[:80], value=s_item, note=s_item
+                            )
+                        except Exception:
+                            pass
+                    for n_item in parsed_dir.noted_items:
+                        try:
+                            from sunday.memory.user_model import get_dialectic_user_model
+
+                            get_dialectic_user_model().record_signal(
+                                str(account_uuid), category="preferences", key=n_item[:80], value=n_item, note=n_item
+                            )
+                        except Exception:
+                            pass
+
                 try:
                     async for chunk in gateway.stream(
                         prompt=prompt, provider=active_provider, model=active_model,
-                        temperature=0.35, max_tokens=2048 if not active_is_local else 1536, **call_kwargs,
+                        temperature=0.35,
+                        max_tokens=(6144 if payload.enable_drawing else 2048) if not active_is_local else (2048 if payload.enable_drawing else 1536),
+                        **call_kwargs,
                     ):
                         if await request.is_disconnected():
                             break
@@ -3220,21 +3939,21 @@ async def stream_conversation(
                                         safe_prefix = tag_buffer
                                         tag_buffer = ""
                                     if safe_prefix:
-                                        assistant_chunks.append(safe_prefix)
-                                        yield _sse({"type": "delta", "text": safe_prefix})
+                                        async for sse_b in _emit_filtered_text(safe_prefix):
+                                            yield sse_b
                                     break
 
                                 if tag_start > 0:
                                     safe_prefix = tag_buffer[:tag_start]
-                                    assistant_chunks.append(safe_prefix)
-                                    yield _sse({"type": "delta", "text": safe_prefix})
+                                    async for sse_b in _emit_filtered_text(safe_prefix):
+                                        yield sse_b
                                     tag_buffer = tag_buffer[tag_start:]
 
                                 gt_idx = tag_buffer.find(">")
                                 if gt_idx == -1:
                                     if len(tag_buffer) > 1024:
-                                        assistant_chunks.append(tag_buffer)
-                                        yield _sse({"type": "delta", "text": tag_buffer})
+                                        async for sse_b in _emit_filtered_text(tag_buffer):
+                                            yield sse_b
                                         tag_buffer = ""
                                     break
 
@@ -3249,8 +3968,8 @@ async def stream_conversation(
                                         text=complete_tag,
                                     )
                                     if cleaned_tag:
-                                        assistant_chunks.append(cleaned_tag)
-                                        yield _sse({"type": "delta", "text": cleaned_tag})
+                                        async for sse_b in _emit_filtered_text(cleaned_tag):
+                                            yield sse_b
                                     if applied_edits:
                                         yield _sse({"type": "memory_edit", "edits": applied_edits})
                         if chunk.done:
@@ -3262,28 +3981,43 @@ async def stream_conversation(
                                         text=tag_buffer,
                                     )
                                     if cleaned_tail:
-                                        assistant_chunks.append(cleaned_tail)
-                                        yield _sse({"type": "delta", "text": cleaned_tail})
+                                        async for sse_b in _emit_filtered_text(cleaned_tail):
+                                            yield sse_b
                                     if applied_edits:
                                         yield _sse({"type": "memory_edit", "edits": applied_edits})
                                 else:
-                                    assistant_chunks.append(tag_buffer)
-                                    yield _sse({"type": "delta", "text": tag_buffer})
+                                    async for sse_b in _emit_filtered_text(tag_buffer):
+                                        yield sse_b
                                 tag_buffer = ""
+                            async for sse_b in _emit_filtered_text("", flush=True):
+                                yield sse_b
                             break
                     if tag_buffer:
-                        assistant_chunks.append(tag_buffer)
-                        yield _sse({"type": "delta", "text": tag_buffer})
+                        async for sse_b in _emit_filtered_text(tag_buffer):
+                            yield sse_b
                         tag_buffer = ""
+                    async for sse_b in _emit_filtered_text("", flush=True):
+                        yield sse_b
                     break
                 except Exception as stream_exc:
                     from sunday.intelligence.modes import OperatingMode, is_local_provider
                     from sunday.intelligence.providers.base import (
                         AuthenticationError as ProvAuthError,
                         CapabilityNotSupportedError,
+                        ProviderError,
+                        ProviderUnavailableError,
+                        RateLimitError,
                     )
                     from sunday.intelligence.router import OfflineLockBlockedError, PrivacyPolicyViolationError
                     from sunday.intelligence.task_classifier import TaskClassifier
+
+                    if not os.environ.get("PYTEST_CURRENT_TEST"):
+                        if isinstance(stream_exc, RateLimitError):
+                            _UNREACHABLE_STREAM_TARGETS[(active_provider, active_model)] = time.monotonic() + 90.0
+                        elif isinstance(stream_exc, ProviderUnavailableError):
+                            _UNREACHABLE_STREAM_TARGETS[(active_provider, active_model)] = time.monotonic() + 25.0
+                        elif isinstance(stream_exc, ProviderError) and not assistant_chunks:
+                            _UNREACHABLE_STREAM_TARGETS[(active_provider, active_model)] = time.monotonic() + 45.0
 
                     if isinstance(
                         stream_exc,
@@ -3321,10 +4055,54 @@ async def stream_conversation(
                         if (m.provider, m.name) not in tried_models
                         and m.name != "default"
                         and (fb_mode != OperatingMode.LOCAL or m.is_local)
+                        and (
+                            bool(os.environ.get("PYTEST_CURRENT_TEST"))
+                            or _UNREACHABLE_STREAM_TARGETS.get((m.provider, m.name), 0.0) <= time.monotonic()
+                        )
                     ]
+                    if not alt_candidates:
+                        alt_candidates = [
+                            m for m in candidates
+                            if (m.provider, m.name) not in tried_models
+                            and m.name != "default"
+                            and (fb_mode != OperatingMode.LOCAL or m.is_local)
+                        ]
                     if not alt_candidates:
                         raise
                     ranked_alts = gateway.router.rank_candidates(alt_candidates, fb_req, fb_mode)
+                    is_visual_turn = _is_visual_generation_request(
+                        payload.message,
+                        enable_drawing=bool(getattr(payload, "enable_drawing", False)),
+                    )
+                    if is_visual_turn and fb_mode in {OperatingMode.AUTO, OperatingMode.ONLINE}:
+                        def _visual_fb_key(item):
+                            cand = item[0]
+                            p_low = str(getattr(cand, "provider", "") or "").lower()
+                            n_low = str(getattr(cand, "name", "") or "").lower()
+                            if p_low == "gemini" and n_low == "gemini-3.5-flash-lite":
+                                return (0, 0)
+                            if p_low == "gemini" and n_low == "gemini-3.5-flash":
+                                return (0, 1)
+                            if p_low == "nvidia" and "nemotron-3.5-super-vl" in n_low:
+                                return (1, 0)
+                            if p_low == "nvidia" and "lightning" in n_low:
+                                return (1, 1)
+                            if p_low == "nvidia":
+                                return (1, 2)
+                            if p_low == "grok" and "vision" in n_low:
+                                return (2, 0)
+                            if p_low == "grok" and "mini" not in n_low:
+                                return (2, 1)
+                            if p_low == "grok":
+                                return (2, 2)
+                            if p_low == "gemini" and "lite" not in n_low:
+                                return (3, 0)
+                            if p_low == "gemini":
+                                return (3, 1)
+                            if not bool(getattr(cand, "is_local", False)):
+                                return (4, 0)
+                            return (5, 0)
+                        ranked_alts = sorted(ranked_alts, key=_visual_fb_key)
                     alt_entry = ranked_alts[0][0]
                     logger.warning(
                         "Primary conversation stream %s/%s failed before output (%s); falling back to %s/%s",
@@ -3342,6 +4120,17 @@ async def stream_conversation(
             yield _sse({"type": "done"})
 
             assistant_full = "".join(assistant_chunks).strip()
+            try:
+                from sunday.memory.standing_context import get_companion_context_bridge
+
+                get_companion_context_bridge().record_turn(
+                    str(account_uuid),
+                    payload.message,
+                    assistant_full,
+                    window_title=companion_window_title,
+                )
+            except Exception:
+                pass
             _emit_ws_raw(
                 account_uuid,
                 "conversation.turn",
@@ -5230,14 +6019,16 @@ async def connect_online_provider(
     from sunday.intelligence.credentials import CredentialResolver
     from sunday.intelligence.health import HealthCheckRecord
     from sunday.intelligence.model_catalog import HealthStatus
-    from sunday.intelligence.providers.openai_compatible import DeepSeekProvider, GeminiProvider, GrokProvider
+    from sunday.intelligence.providers.openai_compatible import DeepSeekProvider, GeminiProvider, GrokProvider, NvidiaProvider
 
     provider_id = payload.provider.strip().lower()
     if provider_id == "xai":
         provider_id = "grok"
     elif provider_id in {"google", "google_gemini"}:
         provider_id = "gemini"
-    if provider_id not in {"grok", "deepseek", "gemini"}:
+    elif provider_id in {"nvidia_nim", "nim"}:
+        provider_id = "nvidia"
+    if provider_id not in {"grok", "deepseek", "gemini", "nvidia"}:
         raise HTTPException(
             status_code=400,
             detail=f"Unsupported online provider: {provider_id}",
@@ -5261,6 +6052,8 @@ async def connect_online_provider(
         probe = DeepSeekProvider(api_key=api_key)
     elif provider_id == "gemini":
         probe = GeminiProvider(api_key=api_key)
+    elif provider_id == "nvidia":
+        probe = NvidiaProvider(api_key=api_key)
     else:
         probe = GrokProvider(api_key=api_key)
 
@@ -5294,6 +6087,17 @@ async def connect_online_provider(
         if primary_model not in available_names and available_names:
             primary_model = "gemini-2.5-flash" if "gemini-2.5-flash" in available_names else available_names[0]
         default_msg = "Connected to Google Gemini"
+    elif provider_id == "nvidia":
+        discovered = await probe.discover_models()
+        entries = gw.sync_nvidia_models(discovered if discovered else None)
+        available_names = [e.name for e in entries]
+        if payload.preferred_model and payload.preferred_model in available_names:
+            primary_model = payload.preferred_model
+        elif "nvidia/nemotron-3.5-super-vl-120b-a12b" in available_names:
+            primary_model = "nvidia/nemotron-3.5-super-vl-120b-a12b"
+        else:
+            primary_model = available_names[0] if available_names else "nvidia/nemotron-3.5-super-vl-120b-a12b"
+        default_msg = "Connected to NVIDIA NIM"
     else:
         discovered = await probe.discover_models()
         entries = gw.sync_grok_models(discovered if discovered else None)
@@ -5748,6 +6552,7 @@ from sunday.api.routers.skills import router as _skills_router
 from sunday.api.routers.autonomy import router as _autonomy_router
 from sunday.api.routers.channels import router as _channels_router
 from sunday.api.routers.orchestrator import router as _orchestrator_router
+from sunday.api.routers.companion import router as _companion_router
 
 app.include_router(_tools_router)
 app.include_router(_tasks_router)
@@ -5758,6 +6563,7 @@ app.include_router(_skills_router)
 app.include_router(_autonomy_router)
 app.include_router(_channels_router)
 app.include_router(_orchestrator_router)
+app.include_router(_companion_router)
 
 @app.websocket("/events")
 async def events(ws: WebSocket) -> None:
@@ -5776,6 +6582,11 @@ async def events(ws: WebSocket) -> None:
             break
 
     await ws.accept(subprotocol=accepted_subproto)
+    global _MAIN_EVENT_LOOP
+    try:
+        _MAIN_EVENT_LOOP = asyncio.get_running_loop()
+    except RuntimeError:
+        pass
     ws_account_id = _account_id(ws_auth)
     async with _ws_lock:
         _ws_clients.add(ws)

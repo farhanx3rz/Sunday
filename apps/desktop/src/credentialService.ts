@@ -11,7 +11,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core'
 
 const SESSION_TOKEN_KEY = 'sunday_session_token'
 const SESSION_TOKEN_NAME_KEY = 'sunday_token_name'
-const DEFAULT_BACKEND_URL = 'https://34.131.89.215.sslip.io'
+const DEFAULT_BACKEND_URL = 'http://127.0.0.1:8000'
 
 export function isTauriEnvironment(): boolean {
   try {
@@ -124,7 +124,7 @@ export async function getBackendUrl(): Promise<string> {
   return DEFAULT_BACKEND_URL
 }
 
-const DEFAULT_USER_NAME = 'Farhan'
+const DEFAULT_USER_NAME = 'User'
 
 /** Return true when a stored/validated token label represents a system or device identifier rather than a person's name. */
 export function isSystemTokenName(name?: string | null): boolean {

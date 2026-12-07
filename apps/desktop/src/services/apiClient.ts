@@ -33,7 +33,7 @@ export interface ApiRequestOptions {
 
 type UnauthorizedHandler = () => void | Promise<void>
 
-let _defaultBaseUrl = 'https://34.131.89.215.sslip.io'
+let _defaultBaseUrl = 'http://127.0.0.1:8000'
 let _unauthorizedHandler: UnauthorizedHandler | null = null
 
 export function setApiBaseUrl(url: string): void {

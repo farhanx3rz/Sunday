@@ -34,8 +34,8 @@
 | **RAG & Memory Architecture** | Hybrid Retrieval (`BM25` lexical + `pgvector` dense embeddings), PostgreSQL, SQLite WAL, Graph Entity Synthesis, Privacy-Scoped Context Filtering |
 | **Security & Zero-Trust Boundaries** | SHA-256 Approval Hash Binding, `OfflineLock` Kill-Switch, Windows Firewall Rule Enforcement, PBKDF2/Fernet Encrypted Vault, Rate Limiting, `PathSafetyGuard` |
 | **Browser & OS Automation** | Playwright (Headless/Headed + SSRF/DNS-Rebinding `BrowserNetworkGuard`), Windows UIA (`pywinauto`), `PrintWindow`/`mss` Screen Capture, `RapidOCR` |
-| **Voice & Speech AI** | `Faster-Whisper` Local Speech-to-Text (STT), `Kokoro` ONNX Text-to-Speech (TTS), Always-On Wake Word & Hold-to-Talk (`Alt+S`) Overlay Orb |
-| **Frontend & Cross-Platform** | React 18, TypeScript, Vite, Tailwind CSS, Three.js / WebGL2 (Custom GLSL Shaders + HDR Bloom), Rust / Tauri v2 (`Sunday.exe`), Capacitor Android (`Sunday-Mobile.apk`) |
+| **Voice & Speech AI** | `Faster-Whisper` Local Speech-to-Text (STT), `Kokoro` ONNX Text-to-Speech (TTS), Speech-First Companion Mode, Always-On Wake Word & Hold-to-Talk (`Alt+S`) Overlay Orb |
+| **Frontend & Cross-Platform** | React 18, TypeScript, Vite, Tailwind CSS, Three.js / WebGL2 (Custom GLSL Shaders, HDR Bloom & Studio 3D `FIGURE3D`), Rust / Tauri v2 (`Sunday.exe` + Notch, Canvas & Arc Dock Overlays), Capacitor Android (`Sunday-Mobile.apk`) |
 | **DevOps & Quality Assurance** | Docker, Docker Compose, Caddy Reverse Proxy (Auto HTTPS + OTA), GitHub REST & Reddit Ingestion, Automated Testing (`pytest`, `Vitest`) |
 
 ---
@@ -50,6 +50,7 @@ Sunday separates **reasoning & policy authority** from **local OS execution**:
 flowchart LR
     subgraph Clients["Clients (Synced via REST · SSE · WebSocket /events)"]
         Desktop["Desktop App<br/>Tauri + React + 3D HoloCore"]
+        Overlay["Dynamic Notch & Canvas<br/>Notch · 2D/3D Draw DSL · Arc Dock"]
         Mobile["Mobile Companion<br/>Capacitor Android + PWA"]
         Orb["Wake Word Orb<br/>Overlay + Alt+S PTT"]
     end
@@ -80,12 +81,12 @@ flowchart LR
 
 | Layer | Location | Highlights |
 |---|---|---|
-| **Control Plane & API** | `backend/sunday/api/` | FastAPI REST, SSE & WebSocket endpoints (`/tasks`, `/conversation/stream`, `/memory/*`, `/models/*`, `/devices/*`, `/skills/*`, `/schedules/*`, `/system/autonomy/*`). |
+| **Control Plane & API** | `backend/sunday/api/` | FastAPI REST, SSE & WebSocket endpoints (`/tasks`, `/conversation/stream`, `/companion/*`, `/canvas/*`, `/proactive/*`, `/memory/*`, `/models/*`, `/devices/*`, `/skills/*`, `/schedules/*`, `/system/autonomy/*`). |
 | **Cognitive Engine** | `backend/sunday/cognition/` | 9-stage adaptive execution cycle, context paging (`ContextWindowManager`), checkpointed resume (`plan_checkpoint`), bounded replanning, and independent `OutcomeVerifier`. |
 | **Intelligence & Routing** | `backend/sunday/intelligence/` | Automatic local Ollama discovery & intelligent startup routing plan, per-mode preferences (`local` / `online` / `auto`), embedding-model exclusion, cooldown tracking, and calibration feedback. |
 | **Earned Autonomy (`A1–B2`)** | `backend/sunday/autonomy/` | **A1:** `L0–L3` Trust Ledger with SHA-256 hash chain & kill-switch. **A2:** Multi-surface execution chains. **B1:** Brier competence calibration. **B2:** Shadow dry-runs with auto-disablement. |
 | **Paired PC Worker** | `apps/pc-worker/` | Out-of-process Windows agent communicating over authenticated `WSS` with secret-scrubbed subprocess execution (`_scrubbed_worker_env`), `PathSafetyGuard`, and local OS tool adapters. |
-| **Desktop Studio** | `apps/desktop/` | Tauri v2 + React 18 + Three.js WebGL2 HDR HoloCore, Live Pipeline view, Memory Atlas (Sunburst, Radar, Composition, 3D/2D Force Graph, List), Wake Word Orb, Command Palette (`Ctrl+K`), and `Your Name` first-run onboarding. |
+| **Desktop Studio** | `apps/desktop/` | Tauri v2 + React 18 + Three.js WebGL2 HDR HoloCore, **Dynamic Top-Screen Notch**, **Floating 2D/3D Canvas Overlay** (`<<<DRAW>>>` / `<<<FIGURE3D>>>`), **Arc Dock**, Live Pipeline view, Memory Atlas, Wake Word Orb, and Command Palette (`Ctrl+K`). |
 | **Mobile Companion** | `apps/mobile/` | React 18 + Capacitor Android companion with live WebSocket sync, shared conversations, hash-bound task approvals, Tri-Color `CoreSphere`, live host STT/TTS controls, and OTA bundle updates. |
 
 ---
@@ -94,7 +95,7 @@ flowchart LR
 
 ### Intelligence, Routing & Hybrid Execution
 - **Automatic Local Model Detection:** Detects installed Ollama models on startup (preferring tool-capable / coding / vision models) and creates an intelligent routing plan automatically — zero manual config needed on a fresh PC.
-- **Multi-Provider Gateway:** Supports `Ollama`, `SenseNova`, `llama.cpp`, `vLLM`, `SGLang`, `Grok (xAI)`, `DeepSeek`, `OpenAI`, `Anthropic`, and `Google Gemini`.
+- **Multi-Provider Gateway:** Supports `Ollama`, `SenseNova`, `llama.cpp`, `vLLM`, `SGLang`, `Grok (xAI)`, `DeepSeek`, `OpenAI`, `Anthropic`, `Google Gemini`, and `NVIDIA NIM`.
 - **Direct Chat Autonomy & Live Steps:** In `Full Autonomy`, chat prompts execute multi-step actions directly with live `PLAN` · `ACT` · `OBSERVE` · `SYNTHESIZE` cards streamed via SSE.
 
 ### Modular Tool Ecosystem
@@ -112,6 +113,12 @@ flowchart LR
 ### Voice & Wake Word Orb
 - **Always-On Wake Word & Hold-to-Talk (`Alt+S`):** Floating transparent desktop overlay (`WakeWordOrb`) supporting 4 screen corners, live mic audio visualizer, partial transcripts, inline execution steps, screen point-ring highlights, and mid-sentence voice/button **Stop** barge-in (`POST /voice/barge-in`).
 - **Offline Speech Stack:** Local `Faster-Whisper` STT + local `Kokoro` TTS + loopback live mic capture (`/voice/live/*`).
+
+### Dynamic Notch, Floating Canvas & Studio 3D Companion
+- **Dynamic Top-Screen Notch (`apps/desktop/src/notch/NotchApp.tsx`):** Compact, always-on-top desktop pill that expands for quick chat, voice companion mode, active-screen/selection context capture, visual drawing toggles, proactive Morning Deck cards, one-click approvals, and live background task status.
+- **Floating Screen Canvas & Studio 3D (`apps/desktop/src/canvas/`, `backend/sunday/voice/draw_dsl.py`):** Fullscreen transparent overlay driven by the `<<<DRAW ... >>>` and `<<<FIGURE3D ... >>>` DSL. Supports live screen spotlights, rings, arrows, progressive multi-board 2D whiteboards (`board`, `graph`, `timeline`, `reference_card`), and interactive Three.js Studio 3D models (`lathe`, `extrude`, `pipe`, `gear`, `spring`, `blob` SDFs) with `f.tick` kinematics, `f.beat` voice-synced teaching, and subtle Web Audio foley (`foleyAudio.ts`).
+- **Guided Screen Walkthroughs & Arc Dock (`backend/sunday/api/routers/companion.py`, `apps/desktop/src/dock/`):** Captures foreground window, OCR, and selection context (`context_harvester.py`), steps through multi-section pages with explicit user permission before auto-scrolling (`guided_walkthrough.py`, `scroll_and_stale_tracker.py`, `take_back_guard.py`), and surfaces background task handoffs in a slide-in **Arc Dock**.
+- **Proactive Morning Deck & Standing Context (`backend/sunday/proactive/`, `standing_context.py`):** Foreground-aware nudges, meeting countdowns, standing context ledger, and learned how-tos (`/proactive/*`, `/memory/how-tos`).
 
 ### Security, Network & Prompt-Injection Model
 - **Localhost Default + TLS for Mobile ([docs/SECURITY.md](./docs/SECURITY.md)):** Sunday Core binds to **`127.0.0.1:8000`** by default (`--host 127.0.0.1`). Never expose plain `http://` over LAN (`0.0.0.0`) because bearer tokens and passwords would travel in cleartext. For the Mobile companion, terminate HTTPS using [deploy/cloud/Caddyfile](./deploy/cloud/Caddyfile) or use an encrypted WireGuard / Tailscale / `adb reverse` tunnel.
@@ -194,9 +201,9 @@ Sunday/
 ├── start-sunday.ps1 / .bat    # Local Windows launcher (127.0.0.1:8000)
 ├── docker-compose.yml         # Self-hosted backend + pgvector stack
 ├── backend/sunday/            # FastAPI core, 9-stage cognition, ModelGateway, A1-B2 autonomy,
-│                              # RAG memory, research, skills, scheduler, worker adapters
+│                              # RAG memory, proactive companion, Draw DSL, research, skills, worker adapters
 ├── apps/
-│   ├── desktop/               # Tauri v2 + React 18 + Three.js HoloCore UI
+│   ├── desktop/               # Tauri v2 + React 18 + Three.js HoloCore, Notch, Canvas & Arc Dock UI
 │   ├── mobile/                # React 18 + Capacitor Android companion
 │   └── pc-worker/             # Out-of-process Windows execution agent
 ├── deploy/cloud/              # Dockerfile, production compose & Caddyfile HTTPS proxy

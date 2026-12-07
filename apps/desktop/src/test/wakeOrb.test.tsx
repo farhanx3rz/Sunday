@@ -350,4 +350,201 @@ describe('WakeWordOrb timeouts, overlay click-through, and host TTS dedup', () =
     rerender(<WakeWordOrb authenticated backendUrl="http://127.0.0.1:8000" initialTheme="typing_cursor" onSynthesizeSpeech={onSynth} />)
     expect(getByTestId('wake-word-orb-root')).toBeTruthy()
   })
+
+  it('forwards draw_ops from /voice/fast-assist to sunday:canvas-ops for drawing', async () => {
+    const drawOps = [
+      { op: 'figure3d', id: 'solar-1', x: 760, y: 240, w: 360, h: 280, title: 'Solar System', parts: [{ kind: 'sphere', r: 0.7, color: 'gold' }] },
+    ]
+    const receivedOps: unknown[] = []
+    const onCanvasOps = (ev: Event) => {
+      receivedOps.push((ev as CustomEvent).detail)
+    }
+    window.addEventListener('sunday:canvas-ops', onCanvasOps)
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url.includes('/voice/fast-assist')) {
+        return new Response(
+          JSON.stringify({
+            wake_detected: true,
+            handled_fast: false,
+            action: 'conversation_answer',
+            reply: 'Here is a simple 3D solar system model.',
+            draw_ops: drawOps,
+            tts_played_on_host: true,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      return new Response(JSON.stringify({ always_on: true, running: false, events: [] }), { status: 200 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const onSynth = vi.fn().mockResolvedValue(new Blob(['wav'], { type: 'audio/wav' }))
+
+    render(<WakeWordOrb authenticated backendUrl="http://127.0.0.1:8000" onSynthesizeSpeech={onSynth} />)
+
+    await act(async () => {
+      window.dispatchEvent(
+        new CustomEvent('sunday:wake-utterance', {
+          detail: { transcript: 'Can you draw a solar system for me?', seq: 901, awake_at_capture: true },
+        }),
+      )
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    window.removeEventListener('sunday:canvas-ops', onCanvasOps)
+    expect(receivedOps).toHaveLength(1)
+    expect(receivedOps[0]).toEqual(drawOps)
+  })
+
+  it('includes canvas_state in /voice/fast-assist, emits tts-line + notch-voice-turn for boards, and handles sunday:orb-barge-in', async () => {
+    const drawOps = [
+      { op: 'board', id: 'board-1', title: 'HTTP Lifecycle', elements: [{ kind: 'box', id: 'b1', text: 'Client' }] },
+    ]
+    const ttsLines: Array<Record<string, unknown>> = []
+    const subtitles: Array<Record<string, unknown>> = []
+    const notchTurns: Array<Record<string, unknown>> = []
+    const capturedBodies: Array<Record<string, unknown>> = []
+
+    const onTtsLine = (ev: Event) => ttsLines.push((ev as CustomEvent).detail)
+    const onSubtitle = (ev: Event) => subtitles.push((ev as CustomEvent).detail)
+    const onNotchTurn = (ev: Event) => notchTurns.push((ev as CustomEvent).detail)
+
+    window.addEventListener('sunday:tts-line', onTtsLine)
+    window.addEventListener('sunday:canvas-subtitle', onSubtitle)
+    window.addEventListener('sunday:notch-voice-turn', onNotchTurn)
+
+    let resolveSynth: ((blob: Blob) => void) | null = null
+    const onSynth = vi.fn(
+      () =>
+        new Promise<Blob>((resolve) => {
+          resolveSynth = resolve
+        }),
+    )
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url.includes('/voice/fast-assist')) {
+        capturedBodies.push(init?.body ? JSON.parse(String(init.body)) : {})
+        return new Response(
+          JSON.stringify({
+            wake_detected: true,
+            handled_fast: false,
+            action: 'conversation_answer',
+            reply: 'Here is how HTTP works.',
+            draw_ops: drawOps,
+            tts_played_on_host: false,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      return new Response(JSON.stringify({ always_on: true, running: false, events: [] }), { status: 200 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    try {
+      const { queryByLabelText } = render(
+        <WakeWordOrb authenticated backendUrl="http://127.0.0.1:8000" onSynthesizeSpeech={onSynth} />,
+      )
+
+      // Feed live canvas_state from CanvasOverlayApp
+      await act(async () => {
+        window.dispatchEvent(new CustomEvent('sunday:canvas-state', { detail: { state: 'board: prev-1' } }))
+      })
+
+      await act(async () => {
+        window.dispatchEvent(
+          new CustomEvent('sunday:wake-utterance', {
+            detail: { transcript: 'Explain HTTP on a board', seq: 902, awake_at_capture: true },
+          }),
+        )
+        await Promise.resolve()
+        await Promise.resolve()
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+
+      expect(capturedBodies).toHaveLength(1)
+      expect(capturedBodies[0].canvas_state).toBe('board: prev-1')
+      expect(ttsLines).toContainEqual({ line: 0, text: 'Here is how HTTP works.' })
+      expect(subtitles).toContainEqual({ text: 'Here is how HTTP works.', clear: false })
+      expect(notchTurns).toContainEqual({
+        transcript: 'Explain HTTP on a board',
+        reply: 'Here is how HTTP works.',
+        hasDrawings: true,
+      })
+
+      // Notch barge-in event interrupts active Orb speech and flushes canvas tts-line
+      expect(queryByLabelText('Stop speaking')).toBeTruthy()
+      await act(async () => {
+        window.dispatchEvent(new CustomEvent('sunday:orb-barge-in'))
+      })
+      expect(queryByLabelText('Stop speaking')).toBeNull()
+      expect(ttsLines).toContainEqual({ flush: true })
+      expect(subtitles).toContainEqual({ text: '', clear: true })
+
+      resolveSynth?.(new Blob(['wav'], { type: 'audio/wav' }))
+    } finally {
+      window.removeEventListener('sunday:tts-line', onTtsLine)
+      window.removeEventListener('sunday:canvas-subtitle', onSubtitle)
+      window.removeEventListener('sunday:notch-voice-turn', onNotchTurn)
+    }
+  })
+
+  it('wakes on sunday:orb-scroll-prompt, accepts bare voice reply without wake word, and supports Yes auto-scroll click', async () => {
+    const sentBodies: Array<Record<string, unknown>> = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString()
+        if (url.includes('/voice/fast-assist')) {
+          const b = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>
+          sentBodies.push(b)
+          return new Response(
+            JSON.stringify({
+              wake_detected: true,
+              handled_fast: true,
+              dismiss_orb: true,
+              action: 'walkthrough_scroll_granted',
+              walkthrough_scroll_granted: true,
+              auto_scroll: true,
+              reply: 'Scrolling down and continuing automatically.',
+              tts_played_on_host: true,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          )
+        }
+        return new Response(JSON.stringify({ always_on: true, running: false, events: [] }), { status: 200 })
+      }),
+    )
+
+    const onSynth = vi.fn().mockResolvedValue(new Blob(['wav'], { type: 'audio/wav' }))
+    const { getByTestId, queryByTestId } = render(
+      <WakeWordOrb authenticated backendUrl="http://127.0.0.1:8000" onSynthesizeSpeech={onSynth} />,
+    )
+
+    await act(async () => {
+      window.dispatchEvent(
+        new CustomEvent('sunday:orb-scroll-prompt', {
+          detail: { active: true, prompt: 'Scroll down and keep explaining automatically?' },
+        }),
+      )
+    })
+
+    expect(getByTestId('orb-scroll-prompt-actions')).toBeTruthy()
+    expect(getByTestId('orb-scroll-yes-btn')).toBeTruthy()
+
+    await act(async () => {
+      fireEvent.click(getByTestId('orb-scroll-yes-btn'))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(sentBodies).toHaveLength(1)
+    expect(sentBodies[0].transcript).toBe('yes keep scrolling')
+    expect(queryByTestId('orb-scroll-prompt-actions')).toBeNull()
+  })
 })

@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capability for Sunday main and floating orb overlay windows.",
-  "windows": ["main", "orb"],
+  "description": "Default capability for Sunday main, orb, ring, notch, canvas, and dock windows.",
+  "windows": ["main", "orb", "ring", "notch", "canvas", "dock"],
   "permissions": [
     "core:default",
     "store:default"

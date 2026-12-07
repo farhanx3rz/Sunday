@@ -137,7 +137,7 @@ async function cancelTaskData(taskId: string, token: string | null, backendUrl: 
   })
 }
 
-const CLOUD_BACKEND_URL = 'https://34.131.89.215.sslip.io'
+const CLOUD_BACKEND_URL = ((import.meta as unknown as { env?: Record<string, string> }).env?.VITE_CLOUD_BACKEND_URL || '').trim()
 const LOCAL_BACKEND_URL = 'http://127.0.0.1:8000'
 
 export function App() {
@@ -145,7 +145,7 @@ export function App() {
   const [authenticated, setAuthenticated] = useState(false)
   const [authStatus, setAuthStatus] = useState<AuthStatus>({
     hasToken: false,
-    backendUrl: 'https://34.131.89.215.sslip.io',
+    backendUrl: LOCAL_BACKEND_URL,
   })
   const [showAuthPage, setShowAuthPage] = useState(false)
   const [bootingBackend, setBootingBackend] = useState(() => isTauriEnvironment())
@@ -820,9 +820,9 @@ export function App() {
 
   const checkAuthStatus = useCallback(async () => {
     try {
-      let backendUrl = await getBackendUrl().catch(() => CLOUD_BACKEND_URL)
-      // Prefer Cloud Core whenever reachable so Phone and Desktop share one live core, falling back to local 127.0.0.1:8000 offline.
-      if (backendUrl === CLOUD_BACKEND_URL || backendUrl === LOCAL_BACKEND_URL || !backendUrl) {
+      let backendUrl = await getBackendUrl().catch(() => LOCAL_BACKEND_URL)
+      // If an optional cloud core URL is configured via VITE_CLOUD_BACKEND_URL, prefer it when reachable; otherwise use local 127.0.0.1:8000.
+      if (CLOUD_BACKEND_URL && (backendUrl === CLOUD_BACKEND_URL || backendUrl === LOCAL_BACKEND_URL || !backendUrl)) {
         try {
           const ctrl = new AbortController()
           const tid = window.setTimeout(() => ctrl.abort(), 2500)
@@ -835,13 +835,17 @@ export function App() {
           window.clearTimeout(tid)
           if (cloudRes.ok) {
             backendUrl = CLOUD_BACKEND_URL
-            void invoke('set_backend_url', { url: CLOUD_BACKEND_URL }).catch(() => {})
+            if (isTauriEnvironment()) void invoke('set_backend_url', { url: CLOUD_BACKEND_URL }).catch(() => {})
           } else {
             backendUrl = LOCAL_BACKEND_URL
+            if (isTauriEnvironment()) void invoke('set_backend_url', { url: LOCAL_BACKEND_URL }).catch(() => {})
           }
         } catch {
           backendUrl = LOCAL_BACKEND_URL
+          if (isTauriEnvironment()) void invoke('set_backend_url', { url: LOCAL_BACKEND_URL }).catch(() => {})
         }
+      } else if (!backendUrl) {
+        backendUrl = LOCAL_BACKEND_URL
       }
       setApiBaseUrl(backendUrl)
       setAuthStatus((prev) => ({ ...prev, backendUrl }))
@@ -886,6 +890,12 @@ export function App() {
           })
           if (res.ok) {
             const valData = await res.json().catch(() => ({}))
+            if (isLoopbackBackend(backendUrl)) {
+              localTokenRef.current = token
+              if (isTauriEnvironment()) {
+                void emit('sunday:local-token', { token, authenticated: true }).catch(() => {})
+              }
+            }
             setBackendOnline(true)
             setAuthStatus({ hasToken: true, tokenName: valData.name || 'desktop', backendUrl })
             authenticatedRef.current = true
@@ -1083,11 +1093,18 @@ export function App() {
             baseUrl: LOCAL_BACKEND_URL,
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ authenticated }),
+            body: JSON.stringify({
+              authenticated,
+              issue_local_token: authenticated && !localTokenRef.current,
+            }),
             skipAuth: true,
             skipUnauthorizedHandler: true,
           })
           if (res.ok) {
+            const sessionData = (await res.json().catch(() => ({}))) as { local_token?: string }
+            if (typeof sessionData?.local_token === 'string' && sessionData.local_token.trim()) {
+              localTokenRef.current = sessionData.local_token.trim()
+            }
             void emit('sunday:local-token', {
               token: localTokenRef.current,
               authenticated,
@@ -1109,7 +1126,8 @@ export function App() {
   const handleAuthenticated = useCallback(
     async (token: string) => {
       try {
-        const backendUrl = await getBackendUrl()
+        const backendUrl = authStatus.backendUrl || (await getBackendUrl())
+        setApiBaseUrl(backendUrl)
         if (isLoopbackBackend(backendUrl)) {
           localTokenRef.current = token
           if (isTauriEnvironment()) {
@@ -1129,7 +1147,7 @@ export function App() {
         setShowAuthPage(false)
       }
     },
-    [connectWebSocket, loadDashboardData],
+    [authStatus.backendUrl, connectWebSocket, loadDashboardData],
   )
 
   const handleLogout = useCallback(async () => {

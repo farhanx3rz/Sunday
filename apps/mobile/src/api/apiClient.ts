@@ -7,7 +7,7 @@
  * and 401 session expiration handling.
  */
 
-const CLOUD_BACKEND_URL = 'https://34.131.89.215.sslip.io'
+const CLOUD_BACKEND_URL = 'http://10.0.2.2:8000'
 const SESSION_TOKEN_KEY = 'sunday_mobile_token'
 const SESSION_TOKEN_NAME_KEY = 'sunday_mobile_token_name'
 const SESSION_BACKEND_URL_KEY = 'sunday_mobile_backend_url'

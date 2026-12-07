@@ -566,7 +566,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     setCheckingOta(true)
     setOtaFeedback('Checking for updates...')
     try {
-      const cleanBase = backendUrl.replace(/\/+$/, '') || 'https://34.131.89.215.sslip.io'
+      const cleanBase = backendUrl.replace(/\/+$/, '') || 'http://127.0.0.1:8000'
       const res = await fetch(`${cleanBase}/ota/version.json?t=${Date.now()}`, { cache: 'no-store' })
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       const manifest = (await res.json()) as { version?: string; url?: string; checksum?: string }

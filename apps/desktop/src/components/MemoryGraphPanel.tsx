@@ -93,7 +93,7 @@ function HubGlyph({ hubKey, size = 18 }: { hubKey: string; size?: number }) {
 export const MemoryGraphPanel: React.FC<MemoryGraphPanelProps> = ({
   authenticated,
   backendUrl,
-  userName = 'Farhan',
+  userName = 'User',
   syncNonce = 0,
 }) => {
   const [graph, setGraph] = useState<MemoryGraphResponse | null>(null)

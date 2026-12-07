@@ -32,7 +32,7 @@ from .providers.base import (
     TimeoutError,
 )
 from .providers.ollama import OllamaProvider
-from .providers.openai_compatible import BonsaiLocalProvider, DeepSeekProvider, GeminiProvider, GrokProvider, OmniRouteProvider, OpenAICompatibleProvider, SenseNovaProvider
+from .providers.openai_compatible import BonsaiLocalProvider, DeepSeekProvider, GeminiProvider, GrokProvider, NvidiaProvider, OmniRouteProvider, OpenAICompatibleProvider, SenseNovaProvider
 from .registry import ProviderRegistry
 from .router import (
     EscalationStateEnvelope,
@@ -164,6 +164,7 @@ class ModelGateway:
         self.registry.register(OpenAICompatibleProvider(), overwrite=True)
         self.registry.register(AnthropicProvider(), overwrite=True)
         self.registry.register(GrokProvider(), overwrite=True)
+        self.registry.register(NvidiaProvider(), overwrite=True)
         self.registry.register(DeepSeekProvider(), overwrite=True)
         self.registry.register(OmniRouteProvider(), overwrite=True)
         self.registry.register(GeminiProvider(), overwrite=True)
@@ -235,6 +236,40 @@ class ModelGateway:
         self.cooldown_manager.clear("grok")
         return entries
 
+    def sync_nvidia_models(self, discovered_models: Optional[List[ModelEntry]] = None) -> List[ModelEntry]:
+        """Synchronize NVIDIA NIM catalog entries with configured credentials."""
+        for existing in list(self.catalog.list_by_provider("nvidia")):
+            self.catalog.remove(existing.id)
+
+        if discovered_models is None:
+            entries = [
+                ModelEntry(
+                    id=f"nvidia:{model_name}",
+                    name=model_name,
+                    provider="nvidia",
+                    capabilities=NvidiaProvider.infer_capabilities(model_name),
+                    is_local=False,
+                    health=ModelHealth.HEALTHY,
+                    health_status=HealthStatus.AVAILABLE,
+                    context_window=131072,
+                    input_modalities=(
+                        ["text", "image"]
+                        if ModelCapability.VISION in NvidiaProvider.infer_capabilities(model_name)
+                        else ["text"]
+                    ),
+                    metadata_source="provider",
+                    metadata=NvidiaProvider.infer_metadata(model_name),
+                )
+                for model_name in NvidiaProvider.DEFAULT_MODELS
+            ]
+        else:
+            entries = discovered_models
+
+        for entry in entries:
+            self.register_model(entry)
+        self.cooldown_manager.clear("nvidia")
+        return entries
+
     def sync_deepseek_models(self, selected_model: Optional[str] = None) -> List[ModelEntry]:
         """Synchronize DeepSeek catalog with ONLY the selected Flash/Pro model."""
         for existing in list(self.catalog.list_by_provider("deepseek")):
@@ -304,6 +339,8 @@ class ModelGateway:
         """Ensure all configured online providers are synced into the catalog for stacking."""
         if self.credential_resolver.has_api_key("grok") and not self.catalog.list_by_provider("grok"):
             self.sync_grok_models()
+        if self.credential_resolver.has_api_key("nvidia") and not self.catalog.list_by_provider("nvidia"):
+            self.sync_nvidia_models()
         if self.credential_resolver.has_api_key("deepseek") and not self.catalog.list_by_provider("deepseek"):
             selected_ds = self._provider_selected_models.get("deepseek") or (
                 self.preferences.preferred_model
@@ -351,6 +388,40 @@ class ModelGateway:
         for entry in entries:
             self.register_model(entry)
         self.cooldown_manager.clear("grok")
+        return entries
+
+    def sync_nvidia_models(self, discovered_models: Optional[List[ModelEntry]] = None) -> List[ModelEntry]:
+        """Synchronize NVIDIA NIM catalog entries with configured credentials."""
+        for existing in list(self.catalog.list_by_provider("nvidia")):
+            self.catalog.remove(existing.id)
+
+        if discovered_models is None:
+            entries = [
+                ModelEntry(
+                    id=f"nvidia:{model_name}",
+                    name=model_name,
+                    provider="nvidia",
+                    capabilities=NvidiaProvider.infer_capabilities(model_name),
+                    is_local=False,
+                    health=ModelHealth.HEALTHY,
+                    health_status=HealthStatus.AVAILABLE,
+                    context_window=131072,
+                    input_modalities=(
+                        ["text", "image"]
+                        if ModelCapability.VISION in NvidiaProvider.infer_capabilities(model_name)
+                        else ["text"]
+                    ),
+                    metadata_source="provider",
+                    metadata=NvidiaProvider.infer_metadata(model_name),
+                )
+                for model_name in NvidiaProvider.DEFAULT_MODELS
+            ]
+        else:
+            entries = discovered_models
+
+        for entry in entries:
+            self.register_model(entry)
+        self.cooldown_manager.clear("nvidia")
         return entries
 
     def clear_provider_models(self, provider_name: str) -> None:

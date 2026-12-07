@@ -2,7 +2,7 @@ import React from 'react'
 import ReactDOM from 'react-dom/client'
 import { Capacitor } from '@capacitor/core'
 import { CapacitorUpdater } from '@capgo/capacitor-updater'
-import { clearSessionToken, isSessionRemembered } from './api/apiClient'
+import { clearSessionToken, getStoredBackendUrl, isSessionRemembered } from './api/apiClient'
 import App from './App'
 import './index.css'
 
@@ -26,8 +26,10 @@ CapacitorUpdater.notifyAppReady().catch(() => {})
 if (Capacitor.isNativePlatform()) {
   void (async () => {
     try {
+      const base = (getStoredBackendUrl() || '').replace(/\/+$/, '')
+      if (!base) return
       const current = await CapacitorUpdater.current()
-      const res = await fetch(`https://34.131.89.215.sslip.io/ota/version.json?t=${Date.now()}`, {
+      const res = await fetch(`${base}/ota/version.json?t=${Date.now()}`, {
         cache: 'no-store',
       })
       if (!res.ok) return

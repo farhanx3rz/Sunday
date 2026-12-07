@@ -196,7 +196,7 @@ class WindowsFirewallManager:
 
         try:
             cmd = ["netsh", "advfirewall", "firewall", "show", "rule", f"name={cls.PRIMARY_RULE_NAME}", "verbose"]
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+            res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
             if res.returncode == 0:
                 rules = cls._parse_netsh_rules(res.stdout)
                 if len(rules) == 0:
@@ -231,7 +231,7 @@ class WindowsFirewallManager:
                     'ConvertTo-Json -Compress'
                 ),
             ]
-            res = subprocess.run(ps_cmd, capture_output=True, text=True, timeout=6)
+            res = subprocess.run(ps_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=6)
             if res.returncode == 0 and res.stdout.strip():
                 parsed = _json.loads(res.stdout.strip())
                 rules = parsed if isinstance(parsed, list) else [parsed]
@@ -406,7 +406,7 @@ class WindowsFirewallManager:
             cls.remove_firewall_block()
 
             cmd = ["powershell.exe", "-NoProfile", "-Command", command]
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=8)
+            res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=8)
 
             if res.returncode == 0 and cls.verify_rule_active():
                 logger.info("Successfully applied and verified Windows Firewall rule: %s", cls.PRIMARY_RULE_NAME)
@@ -439,7 +439,7 @@ class WindowsFirewallManager:
 
         try:
             cmd = ["powershell.exe", "-NoProfile", "-Command", cls.generate_powershell_unblock_command()]
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=8)
+            res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=8)
             return {"success": res.returncode == 0}
         except Exception as exc:
             return {"success": False, "error": str(exc)}

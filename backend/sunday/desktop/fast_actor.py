@@ -131,6 +131,10 @@ _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 
 _SKIP_WINDOW_TITLES = frozenset({
     "sunday orb",
+    "sunday notch",
+    "sunday canvas",
+    "sunday arc dock",
+    "sunday point ring",
     "program manager",
     "windows input experience",
     "microsoft text input application",
@@ -623,7 +627,7 @@ def _foreground_window_meta(*, include_windows: bool = False) -> Dict[str, Any]:
     needs_fallback = hwnd != 0 and (
         not title or title.lower() in _SKIP_WINDOW_TITLES or cls in _SKIP_WINDOW_CLASSES
     )
-    if include_windows or (needs_fallback and title.lower() == "sunday orb"):
+    if include_windows or (needs_fallback and title.lower() in _SKIP_WINDOW_TITLES):
         visible_windows = _enumerate_visible_windows()
         if needs_fallback and visible_windows:
             for w in visible_windows:
@@ -881,9 +885,12 @@ def capture_fast_screen_context(
     *,
     include_screenshot_b64: bool = True,
     include_controls: bool = True,
-    max_width: int = 1280,
+    include_highlight: bool = False,
+    include_screen_map: bool = False,
+    capture_full_monitor: bool = True,
+    max_width: int = 1920,
 ) -> Dict[str, Any]:
-    """Capture active foreground window metadata, tabs/UIA targets, and cropped JPEG screen snapshot."""
+    """Capture active foreground window metadata, tabs/UIA targets, and cropped/full-monitor JPEG snapshot."""
     t0 = time.perf_counter()
     meta = _foreground_window_meta(include_windows=True)
     tabs = _collect_window_tabs(meta["hwnd"]) if (include_controls and meta["hwnd"]) else []
@@ -894,8 +901,12 @@ def capture_fast_screen_context(
         if extra_tabs:
             controls = extra_tabs + controls
     screenshot_b64: Optional[str] = None
-    img_w = int(meta["screen_width"] or 1920)
-    img_h = int(meta["screen_height"] or 1080)
+    mon_l = 0
+    mon_t = 0
+    mon_w = int(meta["screen_width"] or 1920)
+    mon_h = int(meta["screen_height"] or 1080)
+    img_w = mon_w
+    img_h = mon_h
     crop_origin = [0, 0]
     if include_screenshot_b64:
         try:
@@ -904,7 +915,22 @@ def capture_fast_screen_context(
 
             sct_cls = getattr(mss, "MSS", mss.mss)
             with sct_cls() as sct:
-                mon = sct.monitors[1] if len(sct.monitors) > 1 else sct.monitors[0]
+                win_rect = meta.get("window_rect")
+                ref_pt = meta.get("cursor") or [0, 0]
+                if isinstance(win_rect, list) and len(win_rect) == 4:
+                    ref_pt = [(int(win_rect[0]) + int(win_rect[2])) // 2, (int(win_rect[1]) + int(win_rect[3])) // 2]
+
+                monitors = sct.monitors[1:] if len(sct.monitors) > 1 else [sct.monitors[0]]
+                mon = monitors[0]
+                for cand in monitors:
+                    cl = int(cand.get("left", 0))
+                    ct = int(cand.get("top", 0))
+                    cr = cl + int(cand.get("width", 0))
+                    cb = ct + int(cand.get("height", 0))
+                    if cl <= ref_pt[0] < cr and ct <= ref_pt[1] < cb:
+                        mon = cand
+                        break
+
                 mon_l = int(mon.get("left", 0))
                 mon_t = int(mon.get("top", 0))
                 mon_w = int(mon.get("width", meta["screen_width"]))
@@ -913,8 +939,7 @@ def capture_fast_screen_context(
                 mon_b = mon_t + mon_h
 
                 grab_region = mon
-                win_rect = meta.get("window_rect")
-                if isinstance(win_rect, list) and len(win_rect) == 4:
+                if not capture_full_monitor and isinstance(win_rect, list) and len(win_rect) == 4:
                     wl = max(mon_l, int(win_rect[0]))
                     wt = max(mon_t, int(win_rect[1]))
                     wr = min(mon_r, int(win_rect[2]))
@@ -953,23 +978,25 @@ def capture_fast_screen_context(
                         fill=(12, 14, 18),
                     )
                 buf = io.BytesIO()
-                img.save(buf, format="JPEG", quality=72, optimize=False)
+                img.save(buf, format="JPEG", quality=85, optimize=False)
                 screenshot_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
         except Exception:
             screenshot_b64 = None
 
-    return {
+    result: Dict[str, Any] = {
         "window_title": meta["title"],
         "process_name": meta.get("process_name", ""),
         "class_name": meta.get("class_name", ""),
         "app_name": meta.get("app_name", ""),
         "window_rect": meta.get("window_rect"),
         "hwnd": meta["hwnd"],
-        "screen_width": meta["screen_width"],
-        "screen_height": meta["screen_height"],
+        "screen_width": mon_w if capture_full_monitor else meta["screen_width"],
+        "screen_height": mon_h if capture_full_monitor else meta["screen_height"],
+        "monitor_origin": [mon_l, mon_t],
         "image_width": img_w,
         "image_height": img_h,
         "crop_origin": crop_origin,
+        "captured_full_monitor": bool(capture_full_monitor),
         "cursor": meta["cursor"],
         "visible_windows": [w["title"] for w in (meta.get("visible_windows") or [])[:12]],
         "tabs": tabs,
@@ -977,6 +1004,27 @@ def capture_fast_screen_context(
         "screenshot_b64": screenshot_b64,
         "capture_ms": round((time.perf_counter() - t0) * 1000.0, 2),
     }
+
+    if include_highlight:
+        try:
+            from sunday.desktop.context_harvester import harvest_highlighted_text
+
+            hl = harvest_highlighted_text(allow_clipboard_fallback=False)
+            result["highlighted_text"] = hl.get("text", "")
+            result["highlight_source"] = hl.get("source", "none")
+        except Exception:
+            result["highlighted_text"] = ""
+            result["highlight_source"] = "none"
+
+    if include_screen_map:
+        try:
+            from sunday.desktop.context_harvester import build_structured_screen_map
+
+            result["screen_map"] = build_structured_screen_map(result)
+        except Exception:
+            result["screen_map"] = ""
+
+    return result
 
 
 _PREWARM_LOCK = threading.Lock()
@@ -1010,7 +1058,23 @@ def prewarm_screen_context(*, force: bool = False) -> None:
     def _worker() -> None:
         global _PREWARM_CACHE, _PREWARM_INFLIGHT
         try:
-            ctx = capture_fast_screen_context(include_screenshot_b64=True, include_controls=True)
+            ctx = capture_fast_screen_context(
+                include_screenshot_b64=True,
+                include_controls=True,
+            )
+            if ctx.get("screenshot_b64") and not os.environ.get("PYTEST_CURRENT_TEST"):
+                try:
+                    from sunday.desktop.context_harvester import (
+                        detect_visual_highlights_and_zones,
+                        extract_positioned_ocr_screen_items,
+                    )
+
+                    pos_ocr = extract_positioned_ocr_screen_items(ctx)
+                    if pos_ocr:
+                        ctx["ocr_items"] = pos_ocr
+                    detect_visual_highlights_and_zones(ctx, pos_ocr)
+                except Exception:
+                    pass
             with _PREWARM_LOCK:
                 _PREWARM_CACHE = (time.monotonic(), ctx)
         except Exception:
@@ -1041,6 +1105,8 @@ def get_prewarmed_screen_context(*, max_age_s: float = 6.0, wait_s: float = 0.5)
 
 
 _RAPID_OCR_ENGINE: Any = None
+_OCR_CACHE_LOCK = threading.Lock()
+_OCR_ITEMS_CACHE: Dict[Tuple[str, int, int], List[Any]] = {}
 
 
 def extract_screen_ocr_items(
@@ -1053,6 +1119,7 @@ def extract_screen_ocr_items(
     global _RAPID_OCR_ENGINE
     if not (image_b64 or "").strip():
         return []
+    import hashlib
     from datetime import datetime, timezone
     from sunday.vision.contracts import OcrTextItem
     from sunday.vision.coordinates import build_bounding_box
@@ -1066,6 +1133,21 @@ def extract_screen_ocr_items(
         return []
     if len(img_bytes) < 64:
         return []
+
+    cache_key = (hashlib.sha1(img_bytes).hexdigest()[:20], int(image_width), int(image_height))
+    with _OCR_CACHE_LOCK:
+        cached = _OCR_ITEMS_CACHE.get(cache_key)
+        if cached is not None:
+            return list(cached)
+
+    def _cache_and_return(found: List[OcrTextItem]) -> List[OcrTextItem]:
+        trimmed = found[:250]
+        if trimmed:
+            with _OCR_CACHE_LOCK:
+                if len(_OCR_ITEMS_CACHE) >= 8:
+                    _OCR_ITEMS_CACHE.pop(next(iter(_OCR_ITEMS_CACHE)))
+                _OCR_ITEMS_CACHE[cache_key] = list(trimmed)
+        return trimmed
 
     captured_at = datetime.now(timezone.utc).isoformat()
     items: List[OcrTextItem] = []
@@ -1100,7 +1182,7 @@ def extract_screen_ocr_items(
                 )
             )
         if items:
-            return items
+            return _cache_and_return(items)
     except Exception:
         pass
 
@@ -1118,6 +1200,8 @@ def extract_screen_ocr_items(
             tmp_path = tf.name
         escaped_path = tmp_path.replace("'", "''")
         ps_script = f"""
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $null = [Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
 $null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
@@ -1145,10 +1229,6 @@ if ($null -ne $engine) {{
         $maxX = ($words | ForEach-Object {{ $_.BoundingRect.X + $_.BoundingRect.Width }} | Measure-Object -Maximum).Maximum
         $maxY = ($words | ForEach-Object {{ $_.BoundingRect.Y + $_.BoundingRect.Height }} | Measure-Object -Maximum).Maximum
         $out += @{{ text = $line.Text; x1 = $minX; y1 = $minY; x2 = $maxX; y2 = $maxY }}
-        foreach ($w in $words) {{
-            $r = $w.BoundingRect
-            $out += @{{ text = $w.Text; x1 = $r.X; y1 = $r.Y; x2 = ($r.X + $r.Width); y2 = ($r.Y + $r.Height) }}
-        }}
     }}
 }}
 $stream.Dispose()
@@ -1159,8 +1239,10 @@ ConvertTo-Json -InputObject @($out) -Compress
             ["powershell", "-NoProfile", "-EncodedCommand", encoded],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=6.0,
-            creationflags=0x08000000,
+            creationflags=0x08000000 if sys.platform == "win32" else 0,
         )
         raw_out = (proc.stdout or "").strip()
         if raw_out:
@@ -1196,7 +1278,7 @@ ConvertTo-Json -InputObject @($out) -Compress
                 os.unlink(tmp_path)
             except OSError:
                 pass
-    return items[:250]
+    return _cache_and_return(items)
 
 
 def _cdp_list_tabs(port: int = 9222, timeout: float = 0.25) -> List[Dict[str, Any]]:
@@ -1528,11 +1610,20 @@ async def visual_ground_and_click(
 def _win32_click(x: int, y: int, *, button: str = "left", double: bool = False) -> None:
     if sys.platform != "win32":
         return
+    from sunday.desktop.take_back_guard import UserTakeBackError, get_take_back_guard
+
+    guard = get_take_back_guard()
+    if guard.check_interrupted():
+        raise UserTakeBackError("User took back desktop control before click")
+
     import ctypes.wintypes as wt
 
     user32 = ctypes.windll.user32
     user32.SetCursorPos(int(x), int(y))
+    guard.update_expected_pos((int(x), int(y)))
     time.sleep(0.01)
+    if guard.check_interrupted():
+        raise UserTakeBackError("User took back desktop control during click")
     if button == "right":
         down, up = _MOUSEEVENTF_RIGHTDOWN, _MOUSEEVENTF_RIGHTUP
     elif button == "middle":
@@ -1676,6 +1767,10 @@ def _win32_type_text(text: str) -> None:
     """Type unicode text cleanly into the focused control using Win32 SendInput."""
     if sys.platform != "win32" or not text:
         return
+    from sunday.desktop.take_back_guard import UserTakeBackError, get_take_back_guard
+
+    if get_take_back_guard().check_interrupted():
+        raise UserTakeBackError("User took back desktop control before typing")
     import ctypes.wintypes as wt
 
     _INPUT_KEYBOARD = 1

@@ -382,6 +382,7 @@ class ModelRouter:
             is_deepseek = prov_lower == "deepseek"
             is_gemini = prov_lower == "gemini"
             is_grok = prov_lower == "grok"
+            is_nvidia = prov_lower == "nvidia"
             is_reasoning = bool(model.metadata.get("reasoning")) or (
                 any(tok in lower_name for tok in ("qwen3", "r1", "qwq", "reason", "grok-3", "grok-4", "sensenova", "pro"))
                 and "non-reasoning" not in lower_name
@@ -415,8 +416,10 @@ class ModelRouter:
             elif req.category == TaskCategory.VISION and model.supports(ModelCapability.VISION):
                 score += 35.0
                 reasons.append("Dedicated vision/multimodal model for image input")
-                if is_gemini or is_grok:
+                if is_gemini or is_nvidia or is_grok:
                     score += 25.0
+                    if is_nvidia and "super-vl" in lower_name:
+                        score += 8.0
                     reasons.append("Multimodal cloud vision model prioritized")
                 if is_gui_grounding and model.is_local and (model.estimated_vram_mb or 0) <= 2500:
                     score += 25.0
@@ -478,6 +481,22 @@ class ModelRouter:
                 elif is_grok and req.category in {TaskCategory.REASONING, TaskCategory.RESEARCH, TaskCategory.GENERAL}:
                     score += 20.0
                     reasons.append("Grok specialized for real-time/reasoning queries")
+                elif is_nvidia:
+                    if "super-vl" in lower_name and req.category in {TaskCategory.VISION, TaskCategory.RESEARCH, TaskCategory.CODING, TaskCategory.REASONING}:
+                        score += 36.0
+                        reasons.append("NVIDIA Nemotron 3.5 Super VL 120B prioritized for complex/multimodal cloud task")
+                    elif "lightning" in lower_name:
+                        score += 34.0
+                        reasons.append("NVIDIA Nemotron 3.5 Lightning 30B prioritized for fast balanced cloud performance")
+                    elif "bolt" in lower_name and req.category in {TaskCategory.GENERAL, TaskCategory.SUMMARIZATION, TaskCategory.EXTRACTION}:
+                        score += 34.0
+                        reasons.append("NVIDIA Nemotron 3.5 Bolt prioritized for ultra-low-latency cloud response")
+                    elif "minimax" in lower_name:
+                        score += 26.0
+                        reasons.append("MiniMax M3.1 Flash available for fast cross-family cloud redundancy")
+                    else:
+                        score += 24.0
+                        reasons.append("NVIDIA NIM cloud model available")
 
                 if analysis.specialist_affinity == prov_lower:
                     score += 30.0
@@ -515,7 +534,7 @@ class ModelRouter:
             # Compact / fast-tier model bonus for lightweight classification, routing, and short extractions
             is_compact_fast = bool(model.metadata.get("fast_tier")) or (
                 (model.estimated_vram_mb is not None and model.estimated_vram_mb <= 3500)
-                or any(tok in lower_name for tok in ("0.5b", "1b", "1.5b", "2b", "3b", "4b", "mini", "nano", "fast", "flash"))
+                or any(tok in lower_name for tok in ("0.5b", "1b", "1.5b", "2b", "3b", "4b", "mini", "nano", "fast", "flash", "lightning", "bolt"))
             )
             is_lightweight_task = (
                 self.preferences.prefer_fast
@@ -635,8 +654,16 @@ class ModelRouter:
                     eff_prov = getattr(self.preferences, "auto_preferred_provider", None) or self.preferences.preferred_provider
                     eff_model = getattr(self.preferences, "auto_preferred_model", None) or self.preferences.preferred_model
 
-                pref_prov_bonus = 15.0 if operating_mode == OperatingMode.AUTO else 25.0
-                pref_model_bonus = 15.0 if operating_mode == OperatingMode.AUTO else 25.0
+                pref_prov_bonus = (
+                    45.0
+                    if (operating_mode == OperatingMode.AUTO and not self.preferences.prefer_local)
+                    else (15.0 if operating_mode == OperatingMode.AUTO else 25.0)
+                )
+                pref_model_bonus = (
+                    30.0
+                    if (operating_mode == OperatingMode.AUTO and not self.preferences.prefer_local)
+                    else (15.0 if operating_mode == OperatingMode.AUTO else 25.0)
+                )
                 if eff_prov and prov_lower == eff_prov.lower():
                     score += pref_prov_bonus
                     reasons.append(f"Matches preferred provider '{eff_prov}'")
