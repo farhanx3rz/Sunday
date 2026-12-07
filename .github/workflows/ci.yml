@@ -77,7 +77,7 @@ jobs:
       - name: Install backend dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install pytest pytest-asyncio httpx
+          pip install pytest pytest-asyncio httpx psutil
           pip install -r backend/requirements.txt
       - name: Run cognition, verification, coding-orchestrator, and system-profile suites
         run: |
@@ -98,7 +98,7 @@ jobs:
       - name: Install backend dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install pytest pytest-asyncio httpx
+          pip install pytest pytest-asyncio httpx psutil
           pip install -r backend/requirements.txt
       - name: Run security, phase2, skills, self-awareness, and remediation suites
         run: |
@@ -118,7 +118,7 @@ jobs:
       - name: Install Alembic & SQLAlchemy
         run: |
           python -m pip install --upgrade pip
-          pip install alembic sqlalchemy aiosqlite pydantic pydantic-settings
+          pip install -r backend/requirements.txt
       - name: Verify Alembic 0014 migration upgrade & downgrade
         run: |
           python -c "from alembic.config import Config; from alembic import command; cfg = Config('backend/sunday/db/alembic/alembic.ini'); cfg.set_main_option('sqlalchemy.url', 'sqlite:///ci_migration_test.db'); command.upgrade(cfg, 'head'); command.downgrade(cfg, '0013_skills_workflows'); command.upgrade(cfg, 'head')"

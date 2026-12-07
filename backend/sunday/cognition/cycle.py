@@ -3072,11 +3072,12 @@ class AdaptiveCycleController:
             )
             if m_py and " -m " not in m_py.group("prefix"):
                 script_ref = m_py.group("script")
-                script_p = Path(script_ref)
+                script_ref_norm = script_ref.replace("\\", "/") if os.name != "nt" else script_ref
+                script_p = Path(script_ref_norm)
                 if script_p.is_absolute():
                     exists_now = script_p.is_file()
                 elif cwd_path is not None:
-                    exists_now = (cwd_path / script_ref).is_file()
+                    exists_now = (cwd_path / script_ref_norm).is_file()
                 else:
                     exists_now = script_p.is_file() or any(
                         p.name.lower() == script_p.name.lower() and p.is_file() for p in written_py_paths

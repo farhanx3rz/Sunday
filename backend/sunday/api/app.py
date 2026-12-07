@@ -262,7 +262,7 @@ def _is_stale_vision_refusal(content: str) -> bool:
 
 def _extract_windows_ocr_text_sync(image_b64: str) -> str:
     """Extract readable text from a base64-encoded image using Windows WinRT OCR."""
-    if os.name != "nt" or not image_b64.strip():
+    if sys.platform != "win32" or not image_b64.strip():
         return ""
     raw = image_b64.strip()
     if raw.startswith("data:") and "," in raw:
@@ -313,7 +313,7 @@ $stream.Dispose()
             text=True,
             encoding="utf-8",
             errors="replace",
-            creationflags=0x08000000 if os.name == "nt" else 0,
+            creationflags=0x08000000 if sys.platform == "win32" else 0,
             timeout=6.0,
         )
         lines = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()]
@@ -685,7 +685,9 @@ def _conversation_prompt(
         if profile_summary and (personal_or_project or memory_intent != "general"):
             system_sections.append(f"[User Profile & Preferences]\n{profile_summary[:1200]}")
         elif profile_summary:
-            system_sections.append("[User Context]\nUser's name is Farhan.")
+            uname = str(personal_context.get("user_name") or "").strip()
+            if uname:
+                system_sections.append(f"[User Context]\nUser's name is {uname}.")
 
         core_blocks_text = str(personal_context.get("core_blocks_text") or "").strip()
         include_core_blocks = (
