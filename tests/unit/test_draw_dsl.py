@@ -193,6 +193,7 @@ def test_windows_ocr_uses_utf8_encoding_and_replaces_errors(monkeypatch) -> None
         seen["kwargs"] = kwargs
         return types.SimpleNamespace(stdout="U3 — Memory usage\nRetained size: 12.4 MB\n", stderr="", returncode=0)
 
+    monkeypatch.setattr(app_mod.sys, "platform", "win32")
     monkeypatch.setattr(app_mod.subprocess, "run", fake_run)
     dummy_b64 = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"0" * 128).decode("ascii")
     out = app_mod._extract_windows_ocr_text_sync(dummy_b64)
