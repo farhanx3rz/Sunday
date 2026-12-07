@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 import hashlib
+import hmac
 import json
 import secrets
 import threading
@@ -501,7 +502,7 @@ class ApprovalStore:
             if step_id is not None and rec.step_id != str(step_id):
                 raise ToolError("permission_denied", "Approval step scope mismatch")
 
-            if approval_receipt and rec.approval_receipt != approval_receipt:
+            if approval_receipt and not hmac.compare_digest(str(rec.approval_receipt or ""), str(approval_receipt)):
                 raise ToolError("permission_denied", "Approval receipt mismatch")
 
             if rec.status == ApprovalStatus.CONSUMED:
@@ -527,7 +528,7 @@ class ApprovalStore:
                 account_id=account_id,
                 execution_location=execution_location,
             )
-            if current_bound != rec.bound_hash:
+            if not hmac.compare_digest(current_bound, str(rec.bound_hash or "")):
                 rec.status = ApprovalStatus.INVALIDATED
                 self._persist_record(rec)
                 raise ToolError(

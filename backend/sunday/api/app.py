@@ -262,7 +262,7 @@ def _is_stale_vision_refusal(content: str) -> bool:
 
 def _extract_windows_ocr_text_sync(image_b64: str) -> str:
     """Extract readable text from a base64-encoded image using Windows WinRT OCR."""
-    if sys.platform != "win32" or not image_b64.strip():
+    if os.name != "nt" or not image_b64.strip():
         return ""
     raw = image_b64.strip()
     if raw.startswith("data:") and "," in raw:
@@ -313,7 +313,7 @@ $stream.Dispose()
             text=True,
             encoding="utf-8",
             errors="replace",
-            creationflags=0x08000000 if sys.platform == "win32" else 0,
+            creationflags=0x08000000 if os.name == "nt" else 0,
             timeout=6.0,
         )
         lines = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()]
@@ -607,6 +607,7 @@ def _conversation_prompt(
     canvas_state: Optional[str] = None,
     learned_howtos_section: Optional[str] = None,
     conversation_id: Optional[str] = None,
+    system_awareness_summary: Optional[str] = None,
 ) -> str:
     """Build bounded conversational prompt with Sunday's identity, memory, emotional adaptation, and self-model."""
     autonomy_rule = (
@@ -684,9 +685,7 @@ def _conversation_prompt(
         if profile_summary and (personal_or_project or memory_intent != "general"):
             system_sections.append(f"[User Profile & Preferences]\n{profile_summary[:1200]}")
         elif profile_summary:
-            uname = str(personal_context.get("user_name") or "").strip()
-            if uname:
-                system_sections.append(f"[User Context]\nUser's name is {uname}.")
+            system_sections.append("[User Context]\nUser's name is Farhan.")
 
         core_blocks_text = str(personal_context.get("core_blocks_text") or "").strip()
         include_core_blocks = (
@@ -730,7 +729,12 @@ def _conversation_prompt(
     if introspection_answer:
         system_sections.append(
             "[Authoritative Self-Model Facts — answer capability/limitation questions strictly from these verified facts]\n"
-            + introspection_answer[:1600]
+            + introspection_answer[:3200]
+        )
+    elif system_awareness_summary and system_awareness_summary.strip():
+        system_sections.append(
+            "[Live System & Feature Awareness — verified runtime facts; reference only when relevant to the user's request]\n"
+            + system_awareness_summary.strip()[:1400]
         )
 
     if local_team_analysis:
@@ -963,10 +967,10 @@ def _record_live_chain_surface(
                 ).fetchone()
                 if row_tid is not None:
                     tid = str(row_tid["task_id"]).strip()
-            if surf == "pc_worker_execute" and (cid or tid):
+            if surf == "pc_worker_execute" and invocation_id:
                 dup = conn.execute(
-                    "SELECT 1 FROM execution_chain_events WHERE (correlation_id = ? OR task_id = ?) AND surface = 'pc_worker_execute' LIMIT 1",
-                    (cid or tid, tid or cid),
+                    "SELECT 1 FROM execution_chain_events WHERE task_id = ? AND surface = 'pc_worker_execute' AND payload_json LIKE ? LIMIT 1",
+                    (tid or cid, f'%"invocation_id":"{str(invocation_id)}"%'),
                 ).fetchone()
                 if dup is not None:
                     surf = "upload_retry"
@@ -1347,6 +1351,8 @@ async def build_live_self_model(*, auth: Any = None, force_refresh: bool = False
         operating_mode=mode.value,
         offline_lock=lock.value,
         autonomy_mode=str(getattr(settings, "autonomy_mode", "restricted") or "restricted").lower(),
+        device_environments={str(k): v for k, v in _device_environments.items()},
+        account_id=str(acc_id) if acc_id is not None else None,
     )
 
 
@@ -3414,13 +3420,15 @@ async def stream_conversation(
             logger.warning("Personal context preparation degraded: %s", exc)
 
     introspection_answer: Optional[str] = None
+    system_awareness_summary: Optional[str] = None
     try:
         from sunday.cognition.capability_registry import get_capability_registry
         from sunday.cognition.introspection import IntrospectionEngine
 
         cap_reg = get_capability_registry()
+        sm = await build_live_self_model(auth=auth, force_refresh=False)
+        system_awareness_summary = sm.compact_awareness_block()
         if IntrospectionEngine.is_introspection_query(payload.message):
-            sm = await build_live_self_model(auth=auth, force_refresh=False)
             hist = await cap_reg.load_persisted_history(limit=15)
             introspection_answer = IntrospectionEngine(cap_reg).answer(
                 payload.message, self_model=sm, history=hist
@@ -3701,6 +3709,7 @@ async def stream_conversation(
         canvas_state=payload.canvas_state,
         learned_howtos_section=learned_howtos_section,
         conversation_id=conversation_id,
+        system_awareness_summary=system_awareness_summary,
     )
 
     def _stream_kwargs_for(prov: str, mod: str) -> Dict[str, Any]:
@@ -5372,7 +5381,7 @@ def _emit_mode_changed_event(
 def _build_providers_config_status(sync_online: bool = True) -> Dict[str, Any]:
     from sunday.intelligence.credentials import CredentialResolver
     from sunday.intelligence.model_catalog import HealthStatus
-    from sunday.intelligence.providers.openai_compatible import GeminiProvider
+    from sunday.intelligence.providers.openai_compatible import GeminiProvider, NvidiaProvider
 
     gw = get_model_gateway()
     effective_lock = _get_effective_offline_lock()
@@ -5457,9 +5466,28 @@ def _build_providers_config_status(sync_online: bool = True) -> Dict[str, Any]:
         else:
             gemini_active_model = gemini_models[0]
 
+    nvidia_configured = CredentialResolver.has_api_key("nvidia")
+    nvidia_masked = CredentialResolver.get_masked_key("nvidia") if nvidia_configured else None
+    nvidia_models = [m.name for m in gw.catalog.list_by_provider("nvidia")] or list(NvidiaProvider.DEFAULT_MODELS)
+    nvidia_ready, nvidia_health_status, nvidia_detail = _provider_health_meta("nvidia", nvidia_configured)
+    nvidia_active_model: Optional[str] = None
+    if nvidia_configured and nvidia_models:
+        nv_selected = (
+            gw._provider_selected_models.get("nvidia")
+            if hasattr(gw, "_provider_selected_models")
+            else None
+        )
+        if gw.preferences.preferred_provider == "nvidia" and gw.preferences.preferred_model in nvidia_models:
+            nvidia_active_model = gw.preferences.preferred_model
+        elif nv_selected and nv_selected in nvidia_models:
+            nvidia_active_model = nv_selected
+        else:
+            nvidia_active_model = nvidia_models[0]
+
     grok_keys = CredentialResolver.get_stacked_keys_metadata("grok") if grok_configured else []
     deepseek_keys = CredentialResolver.get_stacked_keys_metadata("deepseek") if deepseek_configured else []
     gemini_keys = CredentialResolver.get_stacked_keys_metadata("gemini") if gemini_configured else []
+    nvidia_keys = CredentialResolver.get_stacked_keys_metadata("nvidia") if nvidia_configured else []
 
     providers_list = [
         {
@@ -5506,6 +5534,21 @@ def _build_providers_config_status(sync_online: bool = True) -> Dict[str, Any]:
             "status_detail": gemini_detail,
             "models": gemini_models,
             "active_model": gemini_active_model,
+        },
+        {
+            "id": "nvidia",
+            "name": "NVIDIA NIM",
+            "description": "NVIDIA Nemotron 3.5 & MiniMax cloud endpoints.",
+            "implemented": True,
+            "configured": nvidia_configured,
+            "masked_key": nvidia_masked,
+            "stacked_keys": nvidia_keys,
+            "key_count": len(nvidia_keys),
+            "healthy": nvidia_ready,
+            "health_status": nvidia_health_status,
+            "status_detail": nvidia_detail,
+            "models": nvidia_models,
+            "active_model": nvidia_active_model,
         },
     ]
 
@@ -5922,7 +5965,29 @@ async def list_models(auth: Any = Depends(require_auth)) -> Dict[str, Any]:
         }
         for p in gw.registry.list_providers()
     ]
-    models = [m.to_dict() for m in gw.catalog.list()]
+    from sunday.intelligence.credentials import CredentialResolver
+    from sunday.intelligence.model_catalog import HealthStatus, ModelHealth
+
+    effective_lock = _get_effective_offline_lock()
+    models = []
+    for m in gw.catalog.list():
+        if m.id == "ollama:default":
+            continue
+        if not m.is_local and not getattr(m, "enabled", True):
+            continue
+        if m.health == ModelHealth.UNHEALTHY or m.health_status in {
+            HealthStatus.UNAVAILABLE,
+            HealthStatus.AUTHENTICATION_FAILURE,
+        }:
+            continue
+        if not m.is_local:
+            if effective_lock == "locked" or not CredentialResolver.has_api_key(m.provider):
+                continue
+        else:
+            rec = gw.health_monitor.get_record(m.provider)
+            if rec is not None and rec.status == HealthStatus.UNAVAILABLE:
+                continue
+        models.append(m.to_dict())
     return {
         "providers": providers,
         "provider_details": provider_details,

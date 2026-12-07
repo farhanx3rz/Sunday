@@ -252,13 +252,14 @@ async def record_skill_feedback(
     if rec is None:
         return JSONResponse(status_code=404, content={"error": "skill_not_found"})
     loop = get_skill_learning_loop()
-    stats = loop.record_execution(
+    fb = loop.record_user_feedback(
         skill_id,
-        success=payload.success,
-        latency_ms=payload.latency_ms,
-        error_summary=payload.error_summary,
-        user_feedback=payload.user_feedback,
+        account_id=str(acc_uuid),
+        skill_version=rec.version,
+        helpful=payload.success,
+        comment=payload.user_feedback or payload.error_summary or "",
     )
+    stats = loop.get_stats(skill_id, account_id=str(acc_uuid), skill_version=rec.version)
     refined_rec = None
     if payload.refine or not payload.success:
         refined_def = loop.refine_skill_definition(
@@ -266,13 +267,19 @@ async def record_skill_feedback(
             failure_reason=payload.error_summary,
             user_feedback=payload.user_feedback,
         )
+        from sunday.skills.learning_loop import _bump_patch_version
+
+        candidate_ver = refined_def.version
+        while await svc.inspect_skill(str(acc_uuid), skill_id, version=candidate_ver) is not None:
+            candidate_ver = _bump_patch_version(candidate_ver)
+        refined_def = refined_def.model_copy(update={"version": candidate_ver})
         registered = await svc.register_skill(
             account_id=str(acc_uuid),
             owner_id=str(acc_uuid),
             definition=refined_def,
         )
         refined_rec = registered.model_dump(mode="json")
-    return {"stats": stats, "refined_skill": refined_rec}
+    return {"stats": stats, "feedback": fb, "refined_skill": refined_rec}
 
 
 @router.get("/skills/{skill_id}/export-md")

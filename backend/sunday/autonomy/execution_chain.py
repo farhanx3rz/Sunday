@@ -40,6 +40,7 @@ class ExecutionChainLedger:
                     """
                     CREATE TABLE IF NOT EXISTS execution_chain_events (
                         seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                        account_id TEXT NOT NULL DEFAULT 'default',
                         task_id TEXT NOT NULL,
                         task_seq INTEGER NOT NULL,
                         correlation_id TEXT NOT NULL,
@@ -53,6 +54,12 @@ class ExecutionChainLedger:
                         ON execution_chain_events(task_id, task_seq);
                     """
                 )
+                cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(execution_chain_events)").fetchall()}
+                if "account_id" not in cols:
+                    conn.execute("ALTER TABLE execution_chain_events ADD COLUMN account_id TEXT NOT NULL DEFAULT 'default'")
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS ix_exec_chain_correlation_id ON execution_chain_events(correlation_id)"
+                )
                 conn.commit()
 
     def record_surface_event(
@@ -61,6 +68,7 @@ class ExecutionChainLedger:
         task_id: str,
         correlation_id: str,
         surface: str,
+        account_id: str = "default",
         payload: Optional[Dict[str, Any]] = None,
         timestamp: Optional[str] = None,
     ) -> Dict[str, Any]:
@@ -68,6 +76,7 @@ class ExecutionChainLedger:
         tid = str(task_id).strip()
         cid = str(correlation_id).strip()
         surf = str(surface).strip().lower()
+        acct = str(account_id or "default").strip() or "default"
         body = dict(payload or {})
 
         with self._lock:
@@ -90,14 +99,15 @@ class ExecutionChainLedger:
                 conn.execute(
                     """
                     INSERT INTO execution_chain_events(
-                        task_id, task_seq, correlation_id, surface, prev_hash, entry_hash, payload_json, timestamp
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        account_id, task_id, task_seq, correlation_id, surface, prev_hash, entry_hash, payload_json, timestamp
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (tid, task_seq, cid, surf, prev_hash, entry_hash, canonical_json(canonical_body), ts),
+                    (acct, tid, task_seq, cid, surf, prev_hash, entry_hash, canonical_json(canonical_body), ts),
                 )
                 conn.commit()
 
         return {
+            "account_id": acct,
             "task_id": tid,
             "task_seq": task_seq,
             "correlation_id": cid,
@@ -108,14 +118,20 @@ class ExecutionChainLedger:
             "timestamp": ts,
         }
 
-    def export_chain(self, task_id: str) -> Dict[str, Any]:
+    def export_chain(self, task_id: str, *, account_id: Optional[str] = None) -> Dict[str, Any]:
         tid = str(task_id).strip()
         with self._lock:
             with closing(connect_wal(self.db_path)) as conn:
-                rows = conn.execute(
-                    "SELECT * FROM execution_chain_events WHERE task_id = ? ORDER BY task_seq ASC",
-                    (tid,),
-                ).fetchall()
+                if account_id is not None:
+                    rows = conn.execute(
+                        "SELECT * FROM execution_chain_events WHERE task_id = ? AND account_id = ? ORDER BY task_seq ASC",
+                        (tid, str(account_id)),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT * FROM execution_chain_events WHERE task_id = ? ORDER BY task_seq ASC",
+                        (tid,),
+                    ).fetchall()
 
         events: List[Dict[str, Any]] = []
         for r in rows:

@@ -61,3 +61,79 @@ jobs:
           npm ci
           npm test
           npm run build
+
+  backend-verification-and-cognition:
+    name: Remediation Verification & Cognition
+    runs-on: ubuntu-latest
+    env:
+      PYTHONPATH: backend:apps/pc-worker
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest pytest-asyncio httpx
+          pip install -r backend/requirements.txt
+      - name: Run cognition, verification, coding-orchestrator, and system-profile suites
+        run: |
+          pytest tests/cognition tests/unit/test_coding_orchestrator.py tests/unit/test_system_profile.py tests/unit/test_efficiency_telemetry.py -q -rs
+
+  backend-security-tenancy-recovery:
+    name: Remediation Security, Tenancy & Recovery
+    runs-on: ubuntu-latest
+    env:
+      PYTHONPATH: backend:apps/pc-worker
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest pytest-asyncio httpx
+          pip install -r backend/requirements.txt
+      - name: Run security, phase2, skills, self-awareness, and remediation suites
+        run: |
+          pytest tests/security tests/phase2 tests/skills tests/integration/test_self_awareness.py tests/cognition/test_remediation_verification.py tests/security/test_coding_agent_remediation.py tests/integration/test_remediation_evidence_skills_autonomy.py -q -rs
+
+  backend-migrations:
+    name: Alembic 0014 Migration Verification
+    runs-on: ubuntu-latest
+    env:
+      PYTHONPATH: backend
+      SUNDAY_DATABASE_URL: sqlite+aiosqlite:///ci_migration_test.db
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Alembic & SQLAlchemy
+        run: |
+          python -m pip install --upgrade pip
+          pip install alembic sqlalchemy aiosqlite pydantic pydantic-settings
+      - name: Verify Alembic 0014 migration upgrade & downgrade
+        run: |
+          python -c "from alembic.config import Config; from alembic import command; cfg = Config('backend/sunday/db/alembic/alembic.ini'); cfg.set_main_option('sqlalchemy.url', 'sqlite:///ci_migration_test.db'); command.upgrade(cfg, 'head'); command.downgrade(cfg, '0013_skills_workflows'); command.upgrade(cfg, 'head')"
+
+  rsi-release-gate:
+    name: RSI Readiness Release Gate
+    needs:
+      - backend-tests
+      - desktop-tests
+      - mobile-tests
+      - backend-verification-and-cognition
+      - backend-security-tenancy-recovery
+      - backend-migrations
+    runs-on: ubuntu-latest
+    steps:
+      - name: Enforce release gate
+        run: |
+          echo "All required verification, security, coding-agent isolation, tenancy, migration, desktop, and mobile suites passed."

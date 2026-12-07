@@ -227,11 +227,18 @@ class Orchestrator:
             context=context,
         )
 
-        rec = (
+        raw_rec = (
             getattr(result, "final_status_recommendation", "")
             or getattr(result, "status_recommendation", "")
             or ""
-        ).lower()
+        ).strip().lower()
+        from sunday.cognition.schemas import TaskRecommendation
+
+        try:
+            rec_enum: Optional[TaskRecommendation] = TaskRecommendation(raw_rec)
+        except ValueError:
+            rec_enum = None
+        rec = rec_enum.value if rec_enum is not None else "invalid"
 
         # Checkpoint plan steps and execution evidence into metadata
         updated_metadata = dict(task.metadata or {})
@@ -288,21 +295,6 @@ class Orchestrator:
             await self.task_manager.update(task_id, {"result": summary, "metadata": updated_metadata})
             await self.task_manager.update_status(task_id, TaskStatus.VERIFYING)
             await self.task_manager.update_status(task_id, TaskStatus.COMPLETED)
-            mem_svc = getattr(self.brain, "memory_service", None)
-            if mem_svc is not None and hasattr(mem_svc, "record_task_outcome"):
-                acc_id = str(context.get("account_id") or "00000000-0000-4000-8000-000000000001")
-                own_id = str(context.get("owner_id") or "00000000-0000-4000-8000-000000000001")
-                try:
-                    await mem_svc.record_task_outcome(
-                        account_id=acc_id,
-                        owner_id=own_id,
-                        task_id=task_id,
-                        user_request=task.user_request,
-                        summary=summary,
-                        success=True,
-                    )
-                except Exception:
-                    pass
         elif rec == "failed":
             err_msg = summary or "Cognitive cycle failed"
             await self.task_manager.update(task_id, {"error": err_msg, "result": summary, "metadata": updated_metadata})
@@ -314,13 +306,96 @@ class Orchestrator:
             await self.task_manager.update(task_id, {"result": summary, "metadata": updated_metadata})
             await self.task_manager.update_status(task_id, TaskStatus.INTERRUPTED)
         elif rec == "cancelled":
-            await self.task_manager.update(task_id, {"result": summary, "metadata": updated_metadata})
+            await self.task_manager.update(task_id, {"cancelled": True, "result": summary, "metadata": updated_metadata})
             await self.task_manager.update_status(task_id, TaskStatus.CANCELLED)
         else:
-            # Default fallback for unknown recommendations: verify and complete
-            await self.task_manager.update(task_id, {"result": summary, "metadata": updated_metadata})
-            await self.task_manager.update_status(task_id, TaskStatus.VERIFYING)
-            await self.task_manager.update_status(task_id, TaskStatus.COMPLETED)
+            # Fail closed on unknown, empty, or malformed cognitive recommendations
+            updated_metadata["invalid_recommendation"] = raw_rec
+            err_msg = f"Invalid cognitive recommendation: {raw_rec!r}"
+            await self.task_manager.update(task_id, {"error": err_msg, "result": summary, "metadata": updated_metadata})
+            await self.task_manager.update_status(task_id, TaskStatus.FAILED)
+
+        # Authoritative server-side canonical execution event + episodic memory outcome recording
+        try:
+            from sunday.cognition.outcome_verifier import VerificationStatus
+            from sunday.core.execution_events import (
+                ExecutionEvent,
+                ExecutionStatus,
+                FailureCategory,
+                get_outcome_publisher,
+            )
+
+            ov_raw = verification_evidence.get("outcome_verification") if isinstance(verification_evidence, dict) else None
+            ver_status_str = str(ov_raw.get("status") or "").lower() if isinstance(ov_raw, dict) else ""
+            if ver_status_str in {"passed", "failed", "not_verified"}:
+                ver_status = VerificationStatus(ver_status_str)
+            elif isinstance(ov_raw, dict) and ov_raw.get("passed") is False:
+                ver_status = VerificationStatus.FAILED
+            else:
+                ver_status = VerificationStatus.NOT_VERIFIED
+
+            exec_status_map = {
+                "completed": ExecutionStatus.COMPLETED,
+                "failed": ExecutionStatus.FAILED,
+                "waiting_approval": ExecutionStatus.WAITING_APPROVAL,
+                "interrupted": ExecutionStatus.INTERRUPTED,
+                "cancelled": ExecutionStatus.CANCELLED,
+            }
+            exec_status = exec_status_map.get(rec, ExecutionStatus.FAILED)
+            fail_cat = FailureCategory.NONE
+            if rec == "invalid":
+                fail_cat = FailureCategory.INVALID_RECOMMENDATION
+            elif exec_status == ExecutionStatus.CANCELLED:
+                fail_cat = FailureCategory.CANCELLED
+            elif exec_status == ExecutionStatus.INTERRUPTED:
+                fail_cat = FailureCategory.INTERRUPTED
+            elif ver_status == VerificationStatus.FAILED:
+                fail_cat = FailureCategory.VERIFICATION_FAILED
+            elif exec_status == ExecutionStatus.FAILED:
+                fail_cat = FailureCategory.TOOL_ERROR
+
+            acc_for_ev = str(context.get("account_id") or getattr(task, "account_id", None) or "default")
+            own_for_ev = str(context.get("owner_id") or getattr(task, "owner_id", None) or acc_for_ev)
+            dur_ms = float(getattr(result, "execution_time_seconds", 0.0) or 0.0) * 1000.0
+            ev = ExecutionEvent(
+                account_id=acc_for_ev,
+                owner_id=own_for_ev,
+                task_id=str(task_id),
+                correlation_id=str(updated_metadata.get("correlation_id") or task_id),
+                execution_mode=str(context.get("operating_mode") or "local"),
+                duration_ms=max(0.0, dur_ms),
+                execution_status=exec_status,
+                verification_status=ver_status,
+                failure_category=fail_cat,
+                retry_count=int(getattr(result, "replan_attempts", 0) or 0),
+                approval_outcome="pending" if exec_status == ExecutionStatus.WAITING_APPROVAL else "not_required",
+                source_component="orchestrator.cognitive_handler",
+            )
+            get_outcome_publisher().publish(ev)
+        except Exception:
+            pass
+
+        mem_svc = getattr(self.brain, "memory_service", None)
+        if mem_svc is not None and hasattr(mem_svc, "record_task_outcome") and rec in {
+            "completed",
+            "failed",
+            "interrupted",
+            "cancelled",
+            "invalid",
+        }:
+            acc_id = str(context.get("account_id") or getattr(task, "account_id", None) or "00000000-0000-4000-8000-000000000001")
+            own_id = str(context.get("owner_id") or getattr(task, "owner_id", None) or "00000000-0000-4000-8000-000000000001")
+            try:
+                await mem_svc.record_task_outcome(
+                    account_id=acc_id,
+                    owner_id=own_id,
+                    task_id=task_id,
+                    user_request=task.user_request,
+                    summary=summary or f"Task {rec}",
+                    success=(rec == "completed"),
+                )
+            except Exception:
+                pass
 
     async def _default_handler(self, task_id: UUID) -> None:
         plan = self._plans.get(task_id)
@@ -341,6 +416,8 @@ class Orchestrator:
                 "metadata": {
                     "plan": plan_dict,
                     "plan_steps": plan_dict.get("steps", []),
+                    "execution_mode": "placeholder_unexecuted",
+                    "verification_status": "not_verified",
                 },
             },
         )
@@ -395,6 +472,10 @@ class Orchestrator:
 
     async def cancel(self, task_id: UUID) -> Task:
         await self.worker.cancel(task_id)
+        try:
+            await self.task_manager.update(task_id, {"cancelled": True})
+        except Exception:
+            pass
         return await self.task_manager.cancel(task_id)
 
     async def pause(self, task_id: UUID) -> Task:

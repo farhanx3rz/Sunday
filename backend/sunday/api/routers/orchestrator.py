@@ -17,18 +17,15 @@ async def _orchestrator_auth(
     request: Request,
     authorization: Optional[str] = Header(None),
 ) -> Any:
-    """Enforce token auth remotely; allow loopback desktop requests with Host/Origin validation."""
+    """Require authenticated token (supports dependency_overrides in tests)."""
     override = request.app.dependency_overrides.get(require_auth)
     if override is not None:
         val = override()
         if hasattr(val, "__await__"):
             return await val
         return val
-    if authorization or request.headers.get("X-API-Key"):
-        tok = await get_api_token(request, authorization)
-        return await verify_token(request=request, token=tok)
-    validate_provisioning_request(request)
-    return {"sub": "local-desktop", "account_id": "default"}
+    tok = await get_api_token(request, authorization)
+    return await verify_token(request=request, token=tok)
 
 
 class PaneSpecInput(BaseModel):
@@ -129,14 +126,19 @@ async def dispatch_workspace(
             workspace_id=workspace_id,
             request_id=payload.request_id,
             prompt=payload.prompt,
+            account_id=_account_name(auth),
             target_pane_ids=payload.target_pane_ids,
             cli_override=payload.cli_override,
             wait=payload.wait,
         )
         return res.to_dict()
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except Exception as exc:
+        if "sandbox_unavailable" in str(exc):
+            raise HTTPException(status_code=503, detail=str(exc))
         raise HTTPException(status_code=400, detail=str(exc))
 
 
@@ -148,7 +150,9 @@ async def get_pane_output(
 ) -> Dict[str, Any]:
     _require_workspace_owner(workspace_id, auth)
     try:
-        return get_coding_orchestrator().get_pane_output(workspace_id, pane_id)
+        return get_coding_orchestrator().get_pane_output(workspace_id, pane_id, account_id=_account_name(auth))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
 
@@ -161,7 +165,9 @@ async def stop_pane(
 ) -> Dict[str, Any]:
     _require_workspace_owner(workspace_id, auth)
     try:
-        return get_coding_orchestrator().stop_pane(workspace_id, pane_id)
+        return get_coding_orchestrator().stop_pane(workspace_id, pane_id, account_id=_account_name(auth))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
 
@@ -170,10 +176,16 @@ async def stop_pane(
 async def delete_workspace(
     workspace_id: str,
     cleanup_worktrees: bool = True,
+    force_dirty: bool = False,
     auth: Any = Depends(_orchestrator_auth),
 ) -> Dict[str, Any]:
     _require_workspace_owner(workspace_id, auth)
-    removed = get_coding_orchestrator().delete_workspace(workspace_id, cleanup_worktrees=cleanup_worktrees)
+    removed = get_coding_orchestrator().delete_workspace(
+        workspace_id,
+        cleanup_worktrees=cleanup_worktrees,
+        account_id=_account_name(auth),
+        force_dirty=force_dirty,
+    )
     if not removed:
         raise HTTPException(status_code=404, detail="Workspace not found")
     return {"deleted": True, "workspace_id": workspace_id}

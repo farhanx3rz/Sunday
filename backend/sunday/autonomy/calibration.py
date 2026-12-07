@@ -14,8 +14,13 @@ from ._chain_utils import canonical_json, connect_wal, resolve_autonomy_db
 
 
 def _provenance_secret() -> bytes:
-    raw = os.environ.get("SUNDAY_PROVENANCE_SECRET") or "sunday-b1-competence-provenance-v1"
-    return raw.encode("utf-8")
+    raw = os.environ.get("SUNDAY_PROVENANCE_SECRET")
+    if raw:
+        return raw.encode("utf-8")
+    env_mode = os.environ.get("SUNDAY_ENV", "").strip().lower()
+    if env_mode in {"prod", "production"}:
+        raise RuntimeError("SUNDAY_PROVENANCE_SECRET is required in production")
+    return b"sunday-b1-dev-only-secret-do-not-use-in-prod"
 
 
 def _compute_observation_provenance(
@@ -63,13 +68,17 @@ class CalibratedCompetenceModel:
                     """
                     CREATE TABLE IF NOT EXISTS competence_observations (
                         seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                        account_id TEXT NOT NULL DEFAULT 'default',
                         task_class TEXT NOT NULL,
                         predicted_local_prob REAL NOT NULL,
                         actual_success INTEGER NOT NULL,
                         execution_mode TEXT NOT NULL DEFAULT 'local',
+                        model_provider TEXT DEFAULT '',
+                        model_name TEXT DEFAULT '',
+                        capability_id TEXT DEFAULT '',
                         task_id TEXT DEFAULT '',
                         event_id TEXT DEFAULT '',
-                        verified_source TEXT DEFAULT 'live_api',
+                        verified_source TEXT DEFAULT 'canonical_outcome_event',
                         provenance_hash TEXT DEFAULT '',
                         timestamp TEXT NOT NULL
                     );
@@ -78,14 +87,19 @@ class CalibratedCompetenceModel:
                     """
                 )
                 cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(competence_observations)").fetchall()}
-                if "event_id" not in cols:
-                    conn.execute("ALTER TABLE competence_observations ADD COLUMN event_id TEXT DEFAULT ''")
-                if "verified_source" not in cols:
-                    conn.execute("ALTER TABLE competence_observations ADD COLUMN verified_source TEXT DEFAULT 'live_api'")
-                if "provenance_hash" not in cols:
-                    conn.execute("ALTER TABLE competence_observations ADD COLUMN provenance_hash TEXT DEFAULT ''")
+                for col_name, ddl in (
+                    ("account_id", "TEXT NOT NULL DEFAULT 'default'"),
+                    ("model_provider", "TEXT DEFAULT ''"),
+                    ("model_name", "TEXT DEFAULT ''"),
+                    ("capability_id", "TEXT DEFAULT ''"),
+                    ("event_id", "TEXT DEFAULT ''"),
+                    ("verified_source", "TEXT DEFAULT 'canonical_outcome_event'"),
+                    ("provenance_hash", "TEXT DEFAULT ''"),
+                ):
+                    if col_name not in cols:
+                        conn.execute(f"ALTER TABLE competence_observations ADD COLUMN {col_name} {ddl}")
                 conn.execute(
-                    "CREATE INDEX IF NOT EXISTS ix_comp_obs_event_id ON competence_observations(event_id)"
+                    "CREATE INDEX IF NOT EXISTS ix_comp_obs_event_id ON competence_observations(account_id, event_id)"
                 )
                 conn.commit()
 
@@ -94,7 +108,7 @@ class CalibratedCompetenceModel:
         prov = str(row["provenance_hash"] or "") if "provenance_hash" in keys else ""
         src = str(row["verified_source"] or "") if "verified_source" in keys else ""
         ev_id = str(row["event_id"] or "") if "event_id" in keys else ""
-        if not prov or src in {"", "direct_sql_seed", "forged"}:
+        if not prov or src in {"", "direct_sql_seed", "forged", "client_unverified", "live_api"}:
             return False
         expected = _compute_observation_provenance(
             task_class=str(row["task_class"]),
@@ -157,31 +171,39 @@ class CalibratedCompetenceModel:
         predicted_local_prob: float,
         actual_success: bool,
         execution_mode: str = "local",
+        account_id: str = "default",
+        model_provider: str = "",
+        model_name: str = "",
+        capability_id: str = "",
         task_id: str = "",
         event_id: str = "",
-        verified_source: str = "live_api",
+        verified_source: str = "canonical_outcome_event",
         timestamp: Optional[str] = None,
     ) -> Dict[str, Any]:
         cls_key = str(task_class or "general").strip().lower() or "general"
+        acct = str(account_id or "default").strip() or "default"
         pred = round(max(0.0, min(1.0, float(predicted_local_prob))), 6)
         actual = 1 if actual_success else 0
         mode = str(execution_mode or "local").lower()
         tid = str(task_id or "")
         ev_id = str(event_id or "").strip()
-        src = str(verified_source or "live_api").strip() or "live_api"
+        src = str(verified_source or "canonical_outcome_event").strip() or "canonical_outcome_event"
+        if src in {"live_api", "client_unverified", "direct_sql_seed", "forged"}:
+            raise PermissionError(f"Untrusted competence observation source '{src}' cannot train B1 calibration")
         ts = timestamp or datetime.now(timezone.utc).isoformat()
         with self._lock:
             with closing(connect_wal(self.db_path)) as conn:
                 if ev_id:
                     existing = conn.execute(
-                        "SELECT seq, task_class, predicted_local_prob, actual_success, provenance_hash FROM competence_observations WHERE event_id = ? LIMIT 1",
-                        (ev_id,),
+                        "SELECT seq, task_class, predicted_local_prob, actual_success, provenance_hash FROM competence_observations WHERE account_id = ? AND event_id = ? LIMIT 1",
+                        (acct, ev_id),
                     ).fetchone()
                     if existing is not None:
                         p_ex = float(existing["predicted_local_prob"])
                         a_ex = int(existing["actual_success"])
                         return {
                             "seq": int(existing["seq"]),
+                            "account_id": acct,
                             "task_class": str(existing["task_class"]),
                             "predicted_local_prob": p_ex,
                             "actual_success": bool(a_ex),
@@ -203,15 +225,21 @@ class CalibratedCompetenceModel:
                 cur = conn.execute(
                     """
                     INSERT INTO competence_observations(
-                        task_class, predicted_local_prob, actual_success, execution_mode,
+                        account_id, task_class, predicted_local_prob, actual_success, execution_mode,
+                        model_provider, model_name, capability_id,
                         task_id, event_id, verified_source, provenance_hash, timestamp
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (cls_key, pred, actual, mode, tid, ev_id, src, prov, ts),
+                    (
+                        acct, cls_key, pred, actual, mode,
+                        str(model_provider or ""), str(model_name or ""), str(capability_id or ""),
+                        tid, ev_id, src, prov, ts,
+                    ),
                 )
                 conn.commit()
         return {
             "seq": int(cur.lastrowid),
+            "account_id": acct,
             "task_class": cls_key,
             "predicted_local_prob": pred,
             "actual_success": bool(actual),
@@ -220,6 +248,33 @@ class CalibratedCompetenceModel:
             "provenance_hash": prov,
             "deduplicated": False,
         }
+
+    def ingest_canonical_event(self, event: Any, *, predicted_local_prob: Optional[float] = None) -> Optional[Dict[str, Any]]:
+        """Ingest only verified canonical ExecutionEvents into B1 calibration."""
+        ver_st = getattr(getattr(event, "verification_status", None), "value", str(getattr(event, "verification_status", "not_verified"))).lower()
+        if ver_st == "not_verified":
+            return None
+        ex_st = getattr(getattr(event, "execution_status", None), "value", str(getattr(event, "execution_status", "failed"))).lower()
+        task_cls = str(getattr(event, "capability_id", None) or getattr(event, "tool_id", None) or "general")
+        acct = str(getattr(event, "account_id", "default") or "default")
+        pred_p = (
+            float(predicted_local_prob)
+            if predicted_local_prob is not None
+            else float(self.predict_local_confidence(task_cls)["local_confidence"])
+        )
+        return self.record_observation(
+            task_class=task_cls,
+            predicted_local_prob=pred_p,
+            actual_success=(ver_st == "passed" and ex_st == "completed"),
+            execution_mode=str(getattr(event, "execution_mode", "local") or "local"),
+            account_id=acct,
+            model_provider=str(getattr(event, "model_provider", "") or ""),
+            model_name=str(getattr(event, "model_name", "") or ""),
+            capability_id=str(getattr(event, "capability_id", "") or ""),
+            task_id=str(getattr(event, "task_id", "") or ""),
+            event_id=str(getattr(event, "event_id", "") or ""),
+            verified_source="canonical_outcome_event",
+        )
 
     def evaluate_escalation(
         self,

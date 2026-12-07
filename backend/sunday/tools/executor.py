@@ -97,12 +97,85 @@ class ToolExecutor:
                 per_loop[contract.tool_id] = sem
             return sem
 
-    def _record_invocation(self, res: ToolResult, idempotency_key: Optional[UUID]) -> ToolResult:
+    def _record_invocation(
+        self,
+        res: ToolResult,
+        idempotency_key: Optional[UUID],
+        *,
+        account_id: str = "default",
+        owner_id: Optional[str] = None,
+        operating_mode: str = "local",
+    ) -> ToolResult:
         with self._lock:
             self._invocations[res.invocation_id] = res
             self._task_invocations.setdefault(res.task_id, []).append(res.invocation_id)
             if res.success and res.dispatch_state in {"completed", "returned"} and idempotency_key is not None:
                 self._idempotency_results[(res.task_id, res.step_id, str(idempotency_key))] = res
+        try:
+            from sunday.cognition.outcome_verifier import VerificationStatus
+            from sunday.core.execution_events import (
+                ExecutionEvent,
+                ExecutionStatus,
+                FailureCategory,
+                get_outcome_publisher,
+            )
+
+            cap_prefix = res.tool_id.split(".")[0] if "." in res.tool_id else res.tool_id
+            cap_map = {
+                "files": "files.operations",
+                "browser": "browser.automation",
+                "desktop": "desktop.automation",
+                "vision": "vision.perception",
+                "research": "research.web_intelligence",
+                "scheduler": "automation.scheduler",
+                "skills": "skills.workflows",
+                "memory": "memory.long_term",
+                "worker": "pc.automation",
+                "system": "system.core_tools",
+            }
+            if res.dispatch_state == "waiting_approval":
+                ex_status = ExecutionStatus.WAITING_APPROVAL
+                ver_status = VerificationStatus.NOT_VERIFIED
+                fail_cat = FailureCategory.APPROVAL_REQUIRED
+            elif res.dispatch_state == "rejected":
+                ex_status = ExecutionStatus.BLOCKED
+                ver_status = VerificationStatus.FAILED
+                err_c = res.error.code if res.error else ""
+                fail_cat = (
+                    FailureCategory.VALIDATION_ERROR
+                    if "validation" in err_c
+                    else FailureCategory.PERMISSION_DENIED
+                )
+            elif res.success:
+                ex_status = ExecutionStatus.COMPLETED
+                ver_status = VerificationStatus.PASSED if res.verified else VerificationStatus.NOT_VERIFIED
+                fail_cat = FailureCategory.NONE
+            else:
+                ex_status = ExecutionStatus.FAILED
+                ver_status = VerificationStatus.FAILED
+                fail_cat = FailureCategory.NON_ZERO_EXIT if res.exit_code != 0 else FailureCategory.TOOL_ERROR
+
+            ev = ExecutionEvent(
+                account_id=str(account_id or "default"),
+                owner_id=owner_id or str(account_id or "default"),
+                task_id=str(res.task_id),
+                correlation_id=str(res.task_id),
+                invocation_id=str(res.invocation_id),
+                capability_id=cap_map.get(cap_prefix, cap_prefix),
+                tool_id=res.tool_id,
+                tool_version=res.tool_version,
+                execution_mode=operating_mode,
+                duration_ms=max(0.0, float(res.duration_ms)),
+                execution_status=ex_status,
+                verification_status=ver_status,
+                failure_category=fail_cat,
+                approval_outcome="pending" if ex_status == ExecutionStatus.WAITING_APPROVAL else "approved" if res.success else "not_required",
+                evidence_references=list(res.evidence_refs),
+                source_component="tool_executor",
+            )
+            get_outcome_publisher().publish(ev)
+        except Exception:
+            pass
         return res
 
     def list_invocations(self, task_id: Optional[UUID] = None) -> List[ToolResult]:
@@ -358,7 +431,13 @@ class ToolExecutor:
                 dispatch_state="rejected",
                 error=err,
             )
-            return self._record_invocation(res, idempotency_key)
+            return self._record_invocation(
+            res,
+            idempotency_key,
+            account_id=account_id,
+            owner_id=owner_id,
+            operating_mode=operating_mode,
+        )
 
         # 2. Registry allowlist lookup
         try:
@@ -378,7 +457,13 @@ class ToolExecutor:
                 dispatch_state="rejected",
                 error=exc.detail,
             )
-            return self._record_invocation(res, idempotency_key)
+            return self._record_invocation(
+            res,
+            idempotency_key,
+            account_id=account_id,
+            owner_id=owner_id,
+            operating_mode=operating_mode,
+        )
 
         # 3. Pre-execution cancellation check
         if cancellation_event is not None and cancellation_event.is_set():
@@ -397,7 +482,13 @@ class ToolExecutor:
                 dispatch_state="cancelled",
                 error=err,
             )
-            return self._record_invocation(res, idempotency_key)
+            return self._record_invocation(
+            res,
+            idempotency_key,
+            account_id=account_id,
+            owner_id=owner_id,
+            operating_mode=operating_mode,
+        )
 
         # 4. Idempotency & duplicate non-idempotent side-effect protection
         if idempotency_key is not None:
@@ -428,7 +519,13 @@ class ToolExecutor:
                 dispatch_state="rejected",
                 error=err,
             )
-            return self._record_invocation(res, idempotency_key)
+            return self._record_invocation(
+            res,
+            idempotency_key,
+            account_id=account_id,
+            owner_id=owner_id,
+            operating_mode=operating_mode,
+        )
 
         if contract.idempotency == IdempotencyBehavior.NON_IDEMPOTENT:
             with self._lock:
@@ -458,7 +555,13 @@ class ToolExecutor:
                     dispatch_state="rejected",
                     error=err,
                 )
-                return self._record_invocation(res, idempotency_key)
+                return self._record_invocation(
+            res,
+            idempotency_key,
+            account_id=account_id,
+            owner_id=owner_id,
+            operating_mode=operating_mode,
+        )
 
         # 5. PermissionBroker evaluation (durable LOCKED supersedes caller unlocked)
         from sunday.core.network_policy import network_policy
@@ -499,7 +602,13 @@ class ToolExecutor:
                 dispatch_state="rejected",
                 error=err,
             )
-            return self._record_invocation(res, idempotency_key)
+            return self._record_invocation(
+            res,
+            idempotency_key,
+            account_id=account_id,
+            owner_id=owner_id,
+            operating_mode=operating_mode,
+        )
 
         if decision.decision == PolicyDecision.REQUIRE_APPROVAL:
             err = ToolErrorDetail(
@@ -522,7 +631,13 @@ class ToolExecutor:
                 dispatch_state="waiting_approval",
                 error=err,
             )
-            return self._record_invocation(res, idempotency_key)
+            return self._record_invocation(
+            res,
+            idempotency_key,
+            account_id=account_id,
+            owner_id=owner_id,
+            operating_mode=operating_mode,
+        )
 
         # 6. Validate input schema strictly before consuming one-time approvals or executing side effects
         try:
@@ -542,7 +657,13 @@ class ToolExecutor:
                 dispatch_state="rejected",
                 error=exc.detail,
             )
-            return self._record_invocation(res, idempotency_key)
+            return self._record_invocation(
+            res,
+            idempotency_key,
+            account_id=account_id,
+            owner_id=owner_id,
+            operating_mode=operating_mode,
+        )
 
         # 7. Consume hash-bound one-time approval receipt if an approval was attached/required
         meta_approval_id = decision.metadata.get("approval_id")
@@ -576,7 +697,13 @@ class ToolExecutor:
                     dispatch_state="rejected",
                     error=exc.detail,
                 )
-                return self._record_invocation(res, idempotency_key)
+                return self._record_invocation(
+            res,
+            idempotency_key,
+            account_id=account_id,
+            owner_id=owner_id,
+            operating_mode=operating_mode,
+        )
 
         # Mark non-idempotent step as entered so a retry/restart cannot duplicate it
         if contract.idempotency == IdempotencyBehavior.NON_IDEMPOTENT:
@@ -659,7 +786,13 @@ class ToolExecutor:
             device_id=device_id,
             arguments=proposal.arguments,
         )
-        return self._record_invocation(res, idempotency_key)
+        return self._record_invocation(
+            res,
+            idempotency_key,
+            account_id=account_id,
+            owner_id=owner_id,
+            operating_mode=operating_mode,
+        )
 
     async def _execute_cloud(
         self,
@@ -954,6 +1087,39 @@ class ToolExecutor:
         if not disp_res.success and isinstance(disp_res.evidence, dict) and disp_res.evidence.get("error_code"):
             err_code = str(disp_res.evidence["error_code"])
 
+        effective_success = bool(disp_res.success)
+        effective_exit_code = 0 if effective_success else 1
+        effective_summary = disp_res.summary
+
+        if effective_success and isinstance(disp_res.evidence, dict):
+            from sunday.cognition.evaluation import _extract_nested_return_codes
+
+            nested_rcs = [c for c in _extract_nested_return_codes(disp_res.evidence) if c != 0]
+            if nested_rcs:
+                effective_success = False
+                effective_exit_code = nested_rcs[0]
+                err_code = "non_zero_return_code"
+                effective_summary = f"Paired device returned non-zero code {effective_exit_code}: {disp_res.summary}"
+
+        verified_flag = effective_success
+        if effective_success and contract.verifier is not None:
+            try:
+                v_out = contract.verifier(validated_input, disp_res.evidence, tool_ctx)
+                if inspect.isawaitable(v_out):
+                    v_out = await v_out
+                verified_flag = bool(v_out)
+                if not verified_flag:
+                    effective_success = False
+                    effective_exit_code = 1
+                    err_code = "verification_failed"
+                    effective_summary = f"Paired device verification failed: {disp_res.summary}"
+            except Exception as v_exc:
+                verified_flag = False
+                effective_success = False
+                effective_exit_code = 1
+                err_code = "verification_error"
+                effective_summary = f"Paired device verifier error: {v_exc}"
+
         return normalize_tool_result(
             invocation_id=tool_ctx.invocation_id,
             task_id=tool_ctx.task_id,
@@ -961,14 +1127,14 @@ class ToolExecutor:
             tool_id=contract.tool_id,
             tool_version=contract.version,
             execution_location=ExecutionLocation.PAIRED_DEVICE,
-            success=disp_res.success,
+            success=effective_success,
             output=disp_res.evidence,
-            summary=disp_res.summary,
+            summary=effective_summary,
             evidence_refs=[f"dispatch:{dispatch_id}", f"device:{tool_ctx.device_id}"],
             changed_resources=changed_resources,
-            exit_code=0 if disp_res.success else 1,
+            exit_code=effective_exit_code,
             duration_ms=(time.perf_counter() - started) * 1000.0,
-            verified=disp_res.success,
-            dispatch_state="returned" if disp_res.success else "failed",
-            error=None if disp_res.success else ToolErrorDetail(code=err_code, message=disp_res.summary, retryable=False),
+            verified=verified_flag,
+            dispatch_state="returned" if effective_success else "failed",
+            error=None if effective_success else ToolErrorDetail(code=err_code, message=effective_summary, retryable=False),
         )

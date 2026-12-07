@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 from dataclasses import dataclass, field
+from enum import Enum
 import io
 import json
 import os
@@ -14,17 +15,36 @@ from sunday.cognition.planning import PlanGraph
 from sunday.cognition.schemas import StepObservation
 
 
+class VerificationStatus(str, Enum):
+    PASSED = "passed"
+    FAILED = "failed"
+    NOT_VERIFIED = "not_verified"
+
+
+class VerificationPolicy(str, Enum):
+    REQUIRED = "required"
+    NOT_REQUIRED = "not_required"
+
+
 @dataclass
 class OutcomeVerificationReport:
     """Structured result from independent post-execution deliverable and state checks."""
 
     passed: bool
+    status: VerificationStatus = VerificationStatus.NOT_VERIFIED
+    policy: VerificationPolicy = VerificationPolicy.REQUIRED
+    verified: bool = False
     checks: List[Dict[str, Any]] = field(default_factory=list)
     failures: List[str] = field(default_factory=list)
+    reason: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return {
             "passed": self.passed,
+            "status": self.status.value,
+            "policy": self.policy.value,
+            "verified": self.verified,
+            "reason": self.reason,
             "checks": list(self.checks),
             "failures": list(self.failures),
         }
@@ -105,9 +125,13 @@ class OutcomeVerifier:
         """Independently verify file artifacts, spreadsheets, browser evidence, desktop state, and code tests."""
         if not has_live_tool_executor:
             return OutcomeVerificationReport(
-                passed=True,
-                checks=[{"kind": "skipped_unwired_executor", "passed": True}],
+                passed=False,
+                status=VerificationStatus.NOT_VERIFIED,
+                policy=VerificationPolicy.REQUIRED,
+                verified=False,
+                checks=[{"kind": "skipped_unwired_executor", "status": "not_verified", "passed": False}],
                 failures=[],
+                reason="live_tool_executor_unavailable",
             )
 
         checks: List[Dict[str, Any]] = []
@@ -125,10 +149,38 @@ class OutcomeVerifier:
         cls._verify_no_doubled_extensions(user_request, observations, checks, failures)
         cls._verify_json_deliverable_integrity(user_request, plan_graph, observations, checks, failures)
 
+        if failures:
+            return OutcomeVerificationReport(
+                passed=False,
+                status=VerificationStatus.FAILED,
+                policy=VerificationPolicy.REQUIRED,
+                verified=False,
+                checks=checks,
+                failures=failures,
+                reason="; ".join(failures[:3]),
+            )
+
+        if not checks:
+            requested_files = cls._extract_requested_output_files(user_request)
+            policy = VerificationPolicy.REQUIRED if requested_files else VerificationPolicy.NOT_REQUIRED
+            return OutcomeVerificationReport(
+                passed=(policy == VerificationPolicy.NOT_REQUIRED),
+                status=VerificationStatus.NOT_VERIFIED,
+                policy=policy,
+                verified=False,
+                checks=checks,
+                failures=[],
+                reason="no_verifiable_checks_matched",
+            )
+
         return OutcomeVerificationReport(
-            passed=len(failures) == 0,
+            passed=True,
+            status=VerificationStatus.PASSED,
+            policy=VerificationPolicy.REQUIRED,
+            verified=True,
             checks=checks,
-            failures=failures,
+            failures=[],
+            reason="all_checks_passed",
         )
 
     @classmethod

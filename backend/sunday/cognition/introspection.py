@@ -59,6 +59,30 @@ class IntrospectionEngine:
             r"\bcross[- ]session\s+memory\b",
             r"\bdo\s+you\s+(?:have|store|retain|keep)\s+(?:long[- ]term\s+|cross[- ]session\s+|persistent\s+)?(?:memory|memories)\b",
             r"\bremember\s+across\s+sessions\b",
+            r"\b(?:system|machine|pc|my|this)\s+specs?\b",
+            r"\bhardware\b",
+            r"\bwhat\s+(?:gpu|cpu|os|graphics\s+card|processor|display|monitor)s?\b",
+            r"\bhow\s+much\s+(?:ram|vram|memory|disk|storage|space)\b",
+            r"\binstalled\s+(?:clis?|tools|runtimes)\b",
+            r"\bcan\s+(?:my|this)\s+(?:pc|system|machine|computer)\s+run\b",
+            r"\bsystem\s+info\b",
+            r"\b(?:are\s+you\s+)?system\s+aware\b",
+            r"\bwhat\s+features\b",
+            r"\bwhat\s+else\s+can\s+you\s+do\b",
+            r"\byour\s+capabilities\b",
+            r"\bcan\s+you\s+draw\s+on\b",
+            r"\bscreen\s+drawing\b",
+            r"\bvisual\s+teaching\b",
+            r"\bguided\s+walkthrough\b",
+            r"\bcoding\s+orchestrator\b",
+            r"\bcoding\s+cli\b",
+            r"\bmorning\s+deck\b",
+            r"\bproactive\b",
+            r"\bmessaging\s+channels?\b",
+            r"\bcan\s+you\s+(?:schedule|research)\b",
+            r"\bwhat\s+skills\b",
+            r"\bvoice\s+capabilit",
+            r"\b(?:text\s+to\s+speech|speech\s+to\s+text)\b",
         ]
         return any(re.search(p, q) for p in patterns)
 
@@ -114,6 +138,13 @@ class IntrospectionEngine:
                 policy_note,
             ]
             return {"category": "permissions", "answer": "\n".join(lines), "evidence": state}
+
+        if any(k in q for k in ("draw", "canvas", "walkthrough", "screen teaching", "visual teaching", "companion")):
+            matched = [c for c in self_model.capabilities if c.id in ("companion.screen_teaching", "vision.perception")]
+            lines = ["**Companion & Visual Teaching Capabilities:**"]
+            for c in matched:
+                lines.append(f"- **{c.name}** (`{c.id}`): status=**{c.status}** — {c.description}")
+            return {"category": "companion", "answer": "\n".join(lines), "evidence": [c.model_dump(mode="json") for c in matched]}
 
         if any(
             k in q
@@ -179,7 +210,7 @@ class IntrospectionEngine:
             ]
             return {"category": "memory", "answer": "\n".join(lines), "evidence": mem}
 
-        if "model" in q:
+        if "model" in q and not any(k in q for k in ("specs", "hardware", "gpu", "vram", "cpu", "ram", "disk", "storage", "can my pc run", "can this machine run")):
             lines = [
                 f"Active model: **{state.get('active_model', 'none')}**",
                 f"Local models: {', '.join(state.get('local_models', [])) or 'none'}",
@@ -187,11 +218,92 @@ class IntrospectionEngine:
             ]
             return {"category": "models", "answer": "\n".join(lines), "evidence": state}
 
+        if any(
+            k in q
+            for k in (
+                "specs",
+                "spec ",
+                "hardware",
+                "gpu",
+                "vram",
+                "cpu",
+                "processor",
+                "ram",
+                "disk",
+                "storage",
+                "monitor",
+                "display",
+                "battery",
+                "installed cli",
+                "installed runtime",
+                "system info",
+                "what os",
+                "can my pc run",
+                "can this machine run",
+                "system aware",
+            )
+        ):
+            sp = self_model.system_profile or {}
+            detail_block = ""
+            if sp:
+                try:
+                    from sunday.core.system_profile import HostSystemProfile
+
+                    detail_block = HostSystemProfile.model_validate(sp).detailed_summary()
+                except Exception:
+                    detail_block = f"- **OS:** {sp.get('os_name', 'unknown')} {sp.get('os_release', '')}\n- **CPU:** {sp.get('cpu_name', 'unknown')}\n- **RAM:** {sp.get('ram_available_gb', '?')}/{sp.get('ram_total_gb', '?')} GB"
+            else:
+                detail_block = "Host hardware profile is not yet populated."
+
+            lines = [
+                "**Host System & Runtime Profile:**",
+                detail_block,
+                f"- **Active Model:** {state.get('active_model', 'none')} | **Local Models:** {', '.join(state.get('local_models', [])) or 'none'} | **Cloud Models:** {', '.join(state.get('cloud_models', [])) or 'none'}",
+            ]
+            return {"category": "system_hardware", "answer": "\n".join(lines), "evidence": sp or state}
+
+        if any(k in q for k in ("coding orchestrator", "coding cli", "worktree")):
+            matched = [c for c in self_model.capabilities if c.id == "coding.orchestrator"]
+            clis = (self_model.system_profile or {}).get("installed_coding_clis") or []
+            lines = ["**Multi-Agent Coding CLI Orchestrator:**"]
+            for c in matched:
+                lines.append(f"- **{c.name}** (`{c.id}`): status=**{c.status}** — {c.description}")
+            lines.append(f"- **Detected Coding CLIs on Host:** {', '.join(clis) or 'none'}")
+            return {"category": "coding", "answer": "\n".join(lines), "evidence": {"capabilities": [c.model_dump(mode="json") for c in matched], "installed_coding_clis": clis}}
+
+        if any(k in q for k in ("channel", "telegram", "whatsapp", "discord", "slack", "messaging")):
+            matched = [c for c in self_model.capabilities if c.id == "channels.messaging"]
+            lines = ["**Multi-Channel Messaging Capabilities:**"]
+            for c in matched:
+                lim_note = f" (Unavailable: {'; '.join(c.limitations)})" if not c.operational and c.limitations else ""
+                lines.append(f"- **{c.name}** (`{c.id}`): status=**{c.status}**{lim_note} — {c.description}")
+            return {"category": "channels", "answer": "\n".join(lines), "evidence": [c.model_dump(mode="json") for c in matched]}
+
+        if any(k in q for k in ("research", "schedule", "reminder", "skill", "morning deck", "proactive", "voice", "tts", "stt", "elevenlabs", "kokoro", "whistle")):
+            target_ids = (
+                "research.web_intelligence",
+                "automation.scheduler",
+                "skills.workflows",
+                "proactive.morning_deck",
+                "voice.stt",
+                "voice.tts",
+                "voice.cloud_tts",
+            )
+            matched = [c for c in self_model.capabilities if c.id in target_ids]
+            lines = ["**Research, Automation, Proactive & Voice Capabilities:**"]
+            for c in matched:
+                lim_note = f" (Unavailable: {'; '.join(c.limitations)})" if not c.operational and c.limitations else ""
+                lines.append(f"- **{c.name}** (`{c.id}`): status=**{c.status}**{lim_note} — {c.description}")
+            return {"category": "features", "answer": "\n".join(lines), "evidence": [c.model_dump(mode="json") for c in matched]}
+
         # General "What can you do?" / "What tools do you have?"
         lines = [
             f"I am **{self_model.identity.get('name', 'Sunday')}** — {self_model.identity.get('purpose', '')}",
-            f"**Operational Capabilities ({len(op_caps)}):**",
         ]
+        host_compact = self_model._host_compact_text() if hasattr(self_model, "_host_compact_text") else ""
+        if host_compact:
+            lines.append(f"**Host System:**\n{host_compact}")
+        lines.append(f"**Operational Capabilities ({len(op_caps)}):**")
         for c in op_caps:
             tools_str = f" [tools: {', '.join(c.tools[:5])}{'...' if len(c.tools) > 5 else ''}]" if c.tools else ""
             lines.append(f"- **{c.name}** (`{c.id}`): {c.description}{tools_str}")

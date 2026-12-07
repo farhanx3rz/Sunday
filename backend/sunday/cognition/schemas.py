@@ -349,13 +349,28 @@ class StepObservation(BaseModel):
         }
 
 
+class TaskRecommendation(str, Enum):
+    COMPLETED = "completed"
+    FAILED = "failed"
+    WAITING_APPROVAL = "waiting_approval"
+    INTERRUPTED = "interrupted"
+    CANCELLED = "cancelled"
+
+
 class CognitiveResult(BaseModel):
     """Final outcome produced by the CognitiveBrain reasoning cycle."""
 
     model_config = ConfigDict(populate_by_name=True)
 
     task_id: UUID = Field(..., description="Unique task identifier")
-    final_status_recommendation: str = Field(default="completed", alias="status_recommendation", description="Recommended task status")
+    final_status_recommendation: str = Field(default=TaskRecommendation.COMPLETED.value, alias="status_recommendation", description="Recommended task status")
+
+    def parsed_recommendation(self) -> Optional[TaskRecommendation]:
+        raw = str(self.final_status_recommendation or "").strip().lower()
+        try:
+            return TaskRecommendation(raw)
+        except ValueError:
+            return None
     summary: str = Field(..., description="Summary of reasoning and execution outcome")
     steps_executed: List[PlanStep] = Field(default_factory=list, description="List of plan steps executed")
     unresolved_uncertainties: List[str] = Field(default_factory=list, description="Uncertainties remaining unresolved")

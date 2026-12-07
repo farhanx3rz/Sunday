@@ -12,6 +12,43 @@ from typing import Any, Dict, List, Optional, Sequence, Union
 from sunday.cognition.context import sanitize_observation_payload
 from sunday.cognition.schemas import PlanStep, StepObservation, StepStatus
 
+_RETURN_CODE_KEYS = frozenset({"return_code", "exit_code", "returncode"})
+_BENIGN_ERROR_PHRASES = re.compile(
+    r"\b(?:0|zero|no|without)\s+(?:errors?|failures?|failed)\b",
+    flags=re.IGNORECASE,
+)
+
+
+def _extract_nested_return_codes(obj: Any, *, _depth: int = 0) -> List[int]:
+    """Recursively extract integer return/exit codes from structured dict/list payloads."""
+    if _depth > 6:
+        return []
+    codes: List[int] = []
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if str(k).lower() in _RETURN_CODE_KEYS:
+                if isinstance(v, bool):
+                    continue
+                if isinstance(v, int):
+                    codes.append(v)
+                elif isinstance(v, str) and v.strip().lstrip("+-").isdigit():
+                    try:
+                        codes.append(int(v.strip()))
+                    except ValueError:
+                        pass
+            elif isinstance(v, (dict, list)):
+                codes.extend(_extract_nested_return_codes(v, _depth=_depth + 1))
+    elif isinstance(obj, list):
+        for item in obj[:50]:
+            if isinstance(item, (dict, list)):
+                codes.extend(_extract_nested_return_codes(item, _depth=_depth + 1))
+    return codes
+
+
+def _contains_error_signal(text: str) -> bool:
+    cleaned = _BENIGN_ERROR_PHRASES.sub("", text or "").lower()
+    return "500 internal error" in cleaned or "failure" in cleaned or "error" in cleaned
+
 
 class MetacognitiveEvaluator:
     """Evaluates step observations against success criteria."""
@@ -45,15 +82,26 @@ class MetacognitiveEvaluator:
 
         obs_text = ""
         effective_exit_code = exit_code
+        obs_success: Optional[bool] = None
+        obs_error: Optional[str] = None
+        obs_output_obj: Any = None
 
         if isinstance(observation, str):
             obs_text = observation
         elif isinstance(observation, dict):
+            obs_success = observation.get("success") if isinstance(observation.get("success"), bool) else None
+            obs_error = str(observation.get("error")) if observation.get("error") else None
+            obs_output_obj = observation.get("output") if "output" in observation else observation.get("result")
+            if obs_output_obj is None and observation:
+                obs_output_obj = observation
             obs_text = str(observation.get("output") or observation.get("result") or observation.get("error") or "")
             if effective_exit_code is None and "exit_code" in observation:
                 effective_exit_code = observation["exit_code"]
         elif hasattr(observation, "output"):
-            obs_text = str(observation.output or getattr(observation, "error", "") or "")
+            obs_success = getattr(observation, "success", None)
+            obs_error = str(getattr(observation, "error", "")) if getattr(observation, "error", None) else None
+            obs_output_obj = getattr(observation, "output", None)
+            obs_text = str(obs_output_obj or obs_error or "")
             if effective_exit_code is None and hasattr(observation, "exit_code"):
                 effective_exit_code = getattr(observation, "exit_code")
 
@@ -71,8 +119,8 @@ class MetacognitiveEvaluator:
             }
 
         # 2a. Explicit tool failure override (even if exit_code == 0 or stdout looks empty/benign)
-        if getattr(observation, "success", None) is False:
-            err_detail = str(getattr(observation, "error", "") or obs_text or "Tool reported failure")
+        if obs_success is False:
+            err_detail = str(obs_error or obs_text or "Tool reported failure")
             return {
                 "outcome": "FAILURE",
                 "score": 0.0,
@@ -82,18 +130,19 @@ class MetacognitiveEvaluator:
                 "reasoning": "Tool observation explicitly reported success=False",
             }
 
-        # 2b. Rule: Structured successful tool dict output bypasses substring heuristics
+        # 2b. Rule: Structured successful tool dict output — inspect nested return codes, emptiness, crashes & contradictions
         if (
-            hasattr(observation, "output")
-            and isinstance(observation.output, dict)
-            and getattr(observation, "success", False) is True
+            isinstance(obs_output_obj, dict)
+            and obs_success is True
             and (effective_exit_code is None or effective_exit_code == 0)
-            and not getattr(observation, "error", None)
+            and not obs_error
         ):
-            rc = observation.output.get("return_code")
-            if isinstance(rc, int) and rc != 0:
-                stdout_txt = str(observation.output.get("stdout") or "").strip()
-                stderr_txt = str(observation.output.get("stderr") or "").strip()
+            nested_codes = _extract_nested_return_codes(obs_output_obj)
+            non_zero_codes = [c for c in nested_codes if c != 0]
+            if non_zero_codes:
+                rc = non_zero_codes[0]
+                stdout_txt = str(obs_output_obj.get("stdout") or "").strip()
+                stderr_txt = str(obs_output_obj.get("stderr") or "").strip()
                 combined_parts = [p for p in (stdout_txt, stderr_txt) if p]
                 err_detail = "\n".join(combined_parts)[:1500]
                 return {
@@ -104,6 +153,58 @@ class MetacognitiveEvaluator:
                     "recommendation": "Inspect command stderr/stdout and adjust arguments",
                     "reasoning": f"Subprocess returned non-zero return_code {rc}",
                 }
+
+            requires_evidence = any(
+                tok in crit_lower for tok in ("content", "verify", "file", "created", "output", "exists", "stdout", "result")
+            )
+            if not obs_output_obj and requires_evidence:
+                return {
+                    "outcome": "FAILURE",
+                    "score": 0.0,
+                    "passed": False,
+                    "error": "Empty structured output returned when positive evidence was required",
+                    "recommendation": "Check command output channels",
+                    "reasoning": "Criteria required evidence but structured output was empty",
+                }
+
+            # Inspect text fields inside structured output for fatal/error/contradiction signals
+            text_blob = " ".join(
+                str(obs_output_obj.get(k) or "")
+                for k in ("stdout", "stderr", "error", "message", "status")
+                if obs_output_obj.get(k)
+            ).strip()
+            blob_lower = text_blob.lower()
+            if any(k in blob_lower for k in cls.FATAL_KEYWORDS):
+                return {
+                    "outcome": "FAILURE",
+                    "score": 0.0,
+                    "passed": False,
+                    "error": text_blob[:1500],
+                    "recommendation": "Fatal crash detected in structured output.",
+                    "reasoning": "Fatal keyword detected in structured tool output",
+                }
+            if obs_output_obj.get("passed") is False or obs_output_obj.get("ok") is False or (
+                "exists" in crit_lower and obs_output_obj.get("exists") is False
+            ):
+                return {
+                    "outcome": "FAILURE",
+                    "score": 0.0,
+                    "passed": False,
+                    "error": text_blob or str(obs_output_obj)[:500],
+                    "recommendation": "Structured output contradicted step criteria",
+                    "reasoning": "Structured output reported passed=False, ok=False, or exists=False",
+                }
+            if _contains_error_signal(text_blob):
+                has_succ = any(tok in blob_lower for tok in ("success", "created", "exists", "completed"))
+                return {
+                    "outcome": "PARTIAL" if has_succ else "FAILURE",
+                    "score": 0.5 if has_succ else 0.0,
+                    "passed": False,
+                    "error": text_blob[:1500],
+                    "recommendation": "Review error/mixed output in structured tool response",
+                    "reasoning": "Structured tool output contained error indicators",
+                }
+
             return {
                 "outcome": "SUCCESS",
                 "score": 1.0,
@@ -125,7 +226,14 @@ class MetacognitiveEvaluator:
             }
 
         # 4. Rule: Empty observation check when criteria required output
-        if ("content" in crit_lower or "verify" in crit_lower or "file" in crit_lower or "created" in crit_lower) and not obs_text.strip():
+        if (
+            "content" in crit_lower
+            or "verify" in crit_lower
+            or "file" in crit_lower
+            or "created" in crit_lower
+            or "output" in crit_lower
+            or "exists" in crit_lower
+        ) and not obs_text.strip():
             return {
                 "outcome": "FAILURE",
                 "score": 0.0,
@@ -136,7 +244,7 @@ class MetacognitiveEvaluator:
             }
 
         # 5. Rule: Explicit error detection & ambiguous output
-        has_error = "500 internal error" in obs_lower or "failure" in obs_lower or "error" in obs_lower
+        has_error = _contains_error_signal(obs_lower)
         has_success = "success" in obs_lower or "created" in obs_lower or "exists" in obs_lower or "completed" in obs_lower
 
         if has_error and has_success:

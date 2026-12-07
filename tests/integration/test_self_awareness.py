@@ -157,3 +157,87 @@ def test_introspection_engine_answers_accurately():
 
     hist_ans = engine.answer("What capabilities have you gained?", self_model=sm)
     assert "capability.registered" in hist_ans["answer"]
+
+
+def test_full_feature_discovery_host_awareness_and_prompt_wiring():
+    from sunday.api.app import _conversation_prompt
+    from sunday.core.system_profile import HostSystemProfile
+
+    reg = CapabilityRegistry()
+    hm = SystemHealthMonitor()
+    tool_reg = create_default_tool_registry()
+    assert len(tool_reg.list_tools(include_disabled=True)) == 66
+
+    discovered = reg.discover_builtin_capabilities(tool_registry=tool_reg)
+    ids = {c.id for c in discovered}
+    for expected_id in (
+        "system.host_awareness",
+        "companion.screen_teaching",
+        "coding.orchestrator",
+        "channels.messaging",
+        "proactive.morning_deck",
+        "autonomy.governance",
+        "voice.cloud_tts",
+    ):
+        assert expected_id in ids, f"Missing expected built-in capability: {expected_id}"
+
+    hm.record_passive_signal("local_inference", healthy=True, detail="qwen3.5-9b:latest")
+    hm.record_passive_signal("postgresql", healthy=True, detail="Connected")
+    hm.record_passive_signal("memory", healthy=True, detail="Operational")
+    hm.record_passive_signal("voice_cloud_tts", healthy=False, detail="API key not configured")
+
+    fake_profile = HostSystemProfile(
+        os_name="Windows",
+        os_release="11",
+        architecture="AMD64",
+        hostname="WORKSTATION",
+        python_version="3.12.0",
+        cpu_name="AMD Ryzen 9 7950X",
+        cpu_cores_physical=16,
+        cpu_cores_logical=32,
+        ram_total_gb=64.0,
+        ram_available_gb=48.5,
+        ram_used_percent=24.2,
+        installed_coding_clis=["Antigravity CLI (antigravity)"],
+    ).model_dump(mode="json")
+
+    sm = SelfModelGenerator(reg, hm).generate(
+        operating_mode="local",
+        offline_lock="unlocked",
+        system_profile=fake_profile,
+    )
+    assert sm.system_profile["cpu_name"] == "AMD Ryzen 9 7950X"
+    compact_block = sm.compact_awareness_block()
+    assert "AMD Ryzen 9 7950X" in compact_block
+    assert "Operational features" in compact_block
+
+    engine = IntrospectionEngine(reg)
+    assert IntrospectionEngine.is_introspection_query("What GPU and RAM do I have?")
+    assert IntrospectionEngine.is_introspection_query("Can you draw on my screen?")
+    assert IntrospectionEngine.is_introspection_query("Do you have a coding orchestrator?")
+    assert IntrospectionEngine.is_introspection_query("What messaging channels do you support?")
+
+    hw_ans = engine.answer("What are my system specs?", self_model=sm)
+    assert hw_ans["category"] == "system_hardware"
+    assert "AMD Ryzen 9 7950X" in hw_ans["answer"]
+    assert "48.5 GB available / 64.0 GB total" in hw_ans["answer"]
+
+    draw_ans = engine.answer("Can you draw on my screen?", self_model=sm)
+    assert draw_ans["category"] == "companion"
+    assert "Hyperaware Screen Companion" in draw_ans["answer"]
+
+    coding_ans = engine.answer("Do you have a coding orchestrator?", self_model=sm)
+    assert coding_ans["category"] == "coding"
+    assert "Antigravity CLI" in coding_ans["answer"]
+
+    chan_ans = engine.answer("What messaging channels do you support?", self_model=sm)
+    assert chan_ans["category"] == "channels"
+    assert "24 messaging channel adapters" in chan_ans["answer"]
+
+    prompt = _conversation_prompt(
+        [],
+        "Hi Sunday",
+        system_awareness_summary=compact_block,
+    )
+    assert "[Live System & Feature Awareness" in prompt
+    assert "AMD Ryzen 9 7950X" in prompt

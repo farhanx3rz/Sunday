@@ -3,10 +3,17 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import os
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+import shutil
+import subprocess
+from typing import Any, Dict, List, Optional, Tuple
 
 from sunday.files.path_safety import DEFAULT_DENIED_SYSTEM_PATHS, PathSafetyError, PathSafetyGuard, check_raw_path_syntax
+
+
+class SandboxUnavailableError(RuntimeError):
+    """Raised when a required container/OS sandbox runtime is unavailable (fail closed)."""
 
 
 @dataclass
@@ -17,6 +24,29 @@ class DockerCodingSandbox:
     memory_limit: str = "1g"
     pids_limit: int = 128
     cpus: str = "2.0"
+    user: str = "1000:1000"
+
+    @staticmethod
+    def check_available(timeout_s: float = 2.0) -> Tuple[bool, str]:
+        """Probe whether Docker CLI and daemon are available without hanging."""
+        exe = shutil.which("docker")
+        if not exe:
+            return False, "docker CLI not found in PATH"
+        try:
+            kwargs: Dict[str, Any] = {
+                "capture_output": True,
+                "text": True,
+                "timeout": timeout_s,
+                "check": False,
+            }
+            if os.name == "nt":
+                kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            proc = subprocess.run([exe, "info", "--format", "{{.ServerVersion}}"], **kwargs)
+            if proc.returncode == 0 and proc.stdout.strip():
+                return True, f"Docker {proc.stdout.strip()}"
+            return False, (proc.stderr or "Docker daemon unavailable").strip()[:160]
+        except Exception as exc:
+            return False, str(exc)[:160]
 
     def build_run_command(
         self,
@@ -25,8 +55,11 @@ class DockerCodingSandbox:
         command: List[str],
         approved_roots: Optional[List[str]] = None,
         read_only_mount: bool = False,
+        require_approved_roots: bool = False,
     ) -> Dict[str, Any]:
         check_raw_path_syntax(workspace_root)
+        if require_approved_roots and not approved_roots:
+            raise PathSafetyError("approved_roots is required for sandboxed execution")
         roots = approved_roots if approved_roots is not None else [workspace_root]
         guard = PathSafetyGuard(roots, denied_paths=DEFAULT_DENIED_SYSTEM_PATHS)
         resolved = guard.resolve_and_validate(workspace_root, must_exist=None)
@@ -48,9 +81,13 @@ class DockerCodingSandbox:
             "docker",
             "run",
             "--rm",
+            f"--user={self.user}",
+            "--read-only",
+            "--tmpfs=/tmp:rw,noexec,nosuid,size=128m",
+            "--ipc=none",
             "--network=none",
             "--cap-drop=ALL",
-            "--security-opt=no-new-privileges",
+            "--security-opt=no-new-privileges:true",
             f"--pids-limit={self.pids_limit}",
             f"--memory={self.memory_limit}",
             f"--cpus={self.cpus}",
@@ -66,4 +103,5 @@ class DockerCodingSandbox:
             "workspace": str(resolved),
             "network_disabled": True,
             "read_only": read_only_mount,
+            "non_root_user": self.user,
         }

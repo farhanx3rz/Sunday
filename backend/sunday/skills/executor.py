@@ -453,6 +453,9 @@ class SkillService:
 
         pending_approval_id = approval_id
         pending_approval_receipt = approval_receipt
+        started_perf = __import__("time").perf_counter()
+        exec_id = str(uuid.uuid4())
+        all_steps_verified = bool(rendered_steps)
 
         for step, rendered_args in rendered_steps:
             proposal = ActionProposal(
@@ -512,7 +515,10 @@ class SkillService:
                     error_message=res.error.message if res.error else None,
                 )
             )
+            if not getattr(res, "verified", True):
+                all_steps_verified = False
             if not res.success:
+                elapsed_ms = (__import__("time").perf_counter() - started_perf) * 1000.0
                 err_msg = (res.error.message if res.error else res.summary) or f"Step '{step.step_id}' failed"
                 await self.repo.update_fields(
                     str(account_id),
@@ -520,6 +526,49 @@ class SkillService:
                     version=rec.version,
                     fields={"last_error": err_msg},
                 )
+                try:
+                    from sunday.cognition.outcome_verifier import VerificationStatus
+                    from sunday.core.execution_events import (
+                        ExecutionEvent,
+                        ExecutionStatus,
+                        FailureCategory,
+                        get_outcome_publisher,
+                    )
+                    from sunday.skills.learning_loop import get_skill_learning_loop
+
+                    get_skill_learning_loop().record_execution(
+                        rec.skill_id,
+                        account_id=str(account_id),
+                        skill_version=rec.version,
+                        success=False,
+                        verification_status=VerificationStatus.FAILED.value,
+                        latency_ms=elapsed_ms,
+                        failure_category=(res.error.code if res.error else "tool_error"),
+                        error_summary=err_msg,
+                        execution_id=exec_id,
+                        task_id=str(resolved_task_id),
+                        inputs_metadata=provided_inputs,
+                    )
+                    get_outcome_publisher().publish(
+                        ExecutionEvent(
+                            account_id=str(account_id),
+                            owner_id=str(owner_id),
+                            task_id=str(resolved_task_id),
+                            correlation_id=str(resolved_task_id),
+                            invocation_id=exec_id,
+                            capability_id="skills.workflows",
+                            tool_id=f"skill:{rec.skill_id}",
+                            tool_version=rec.version,
+                            execution_mode=norm_mode,
+                            duration_ms=elapsed_ms,
+                            execution_status=ExecutionStatus.FAILED,
+                            verification_status=VerificationStatus.FAILED,
+                            failure_category=FailureCategory.TOOL_ERROR,
+                            source_component="skill_service",
+                        )
+                    )
+                except Exception:
+                    pass
                 return SkillExecutionResult(
                     skill_id=rec.skill_id,
                     version=rec.version,
@@ -530,6 +579,7 @@ class SkillService:
                     error=err_msg,
                 )
 
+        elapsed_ms = (__import__("time").perf_counter() - started_perf) * 1000.0
         now = datetime.now(timezone.utc).replace(tzinfo=None)
         await self.repo.update_fields(
             str(account_id),
@@ -542,6 +592,48 @@ class SkillService:
                 "last_error": None,
             },
         )
+        try:
+            from sunday.cognition.outcome_verifier import VerificationStatus
+            from sunday.core.execution_events import (
+                ExecutionEvent,
+                ExecutionStatus,
+                FailureCategory,
+                get_outcome_publisher,
+            )
+            from sunday.skills.learning_loop import get_skill_learning_loop
+
+            ver_st = VerificationStatus.PASSED if all_steps_verified else VerificationStatus.NOT_VERIFIED
+            get_skill_learning_loop().record_execution(
+                rec.skill_id,
+                account_id=str(account_id),
+                skill_version=rec.version,
+                success=True,
+                verification_status=ver_st.value,
+                latency_ms=elapsed_ms,
+                execution_id=exec_id,
+                task_id=str(resolved_task_id),
+                inputs_metadata=provided_inputs,
+            )
+            get_outcome_publisher().publish(
+                ExecutionEvent(
+                    account_id=str(account_id),
+                    owner_id=str(owner_id),
+                    task_id=str(resolved_task_id),
+                    correlation_id=str(resolved_task_id),
+                    invocation_id=exec_id,
+                    capability_id="skills.workflows",
+                    tool_id=f"skill:{rec.skill_id}",
+                    tool_version=rec.version,
+                    execution_mode=norm_mode,
+                    duration_ms=elapsed_ms,
+                    execution_status=ExecutionStatus.COMPLETED,
+                    verification_status=ver_st,
+                    failure_category=FailureCategory.NONE,
+                    source_component="skill_service",
+                )
+            )
+        except Exception:
+            pass
         self._emit(
             EventType.SKILL_EXECUTED,
             account_id=str(account_id),

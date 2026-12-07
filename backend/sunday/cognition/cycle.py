@@ -919,12 +919,28 @@ class AdaptiveCycleController:
                     from sunday.core.health_monitor import get_system_health_monitor
 
                     cap_reg = get_capability_registry()
+                    if not cap_reg.list_all():
+                        cap_reg.discover_builtin_capabilities(
+                            tool_registry=getattr(self.tool_executor, "registry", None)
+                        )
+                    dev_envs: Optional[Dict[str, Any]] = None
+                    try:
+                        import importlib
+
+                        api_app = importlib.import_module("sunday.api.app")
+                        raw_envs = getattr(api_app, "_device_environments", None)
+                        if isinstance(raw_envs, dict) and raw_envs:
+                            dev_envs = {str(k): v for k, v in raw_envs.items()}
+                    except Exception:
+                        dev_envs = None
+
                     if cap_reg.list_all():
                         sm = SelfModelGenerator(cap_reg, get_system_health_monitor()).generate(
                             model_gateway=self.model_gateway,
                             operating_mode=str(context.get("operating_mode", "local")),
                             offline_lock=str(context.get("offline_lock", "unlocked")),
                             autonomy_mode=str(context.get("autonomy_mode", "restricted")),
+                            device_environments=dev_envs,
                         )
                         context_mgr.update_self_awareness(sm.relevant_context_for(user_request))
                 except Exception as sa_err:
@@ -1944,7 +1960,7 @@ class AdaptiveCycleController:
                         observations=observations,
                         has_live_tool_executor=self._has_live_tool_executor(),
                     )
-                    if not ov_check.passed and replanning_engine.should_replan():
+                    if ov_check.status.value == "failed" and replanning_engine.should_replan():
                         ov_err = "; ".join(ov_check.failures[:3])
                         anchor_step = PlanStep(
                             step_id=f"verify_gate_{replanning_engine.replan_count + 1}",
@@ -2093,7 +2109,10 @@ class AdaptiveCycleController:
                 has_live_tool_executor=self._has_live_tool_executor(),
             )
             verification_evidence["outcome_verification"] = outcome_report.to_dict()
-            if all_completed and not outcome_report.passed:
+            if all_completed and (
+                outcome_report.status.value == "failed"
+                or (not outcome_report.passed and outcome_report.reason != "live_tool_executor_unavailable")
+            ):
                 all_completed = False
                 final_status = "failed"
                 unresolved_uncertainties.extend(outcome_report.failures)

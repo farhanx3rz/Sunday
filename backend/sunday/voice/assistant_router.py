@@ -331,7 +331,13 @@ def _build_csv_or_doc(kind: str, target_raw: str, content_spec: str, safe_roots:
     step = PlanStep(step_id="doc-1", tool="files.write", description=f"Create {resolved.name}", success_criteria=[f"{resolved.name} exists on disk"], arguments={"path": str(resolved)})
     obs = StepObservation(step_id="doc-1", action="files.write", success=True, status="COMPLETED", output={"path": str(resolved)})
     ver = OutcomeVerifier.verify(f"create {resolved.name}", PlanGraph([step]), [obs], has_live_tool_executor=True)
-    return {"ok": ver.passed, "path": str(resolved), "verified": ver.passed, "failures": ver.failures}
+    return {
+        "ok": ver.passed,
+        "path": str(resolved),
+        "verified": ver.verified,
+        "verification_status": ver.status.value,
+        "failures": ver.failures,
+    }
 
 
 def _organize_folder(folder_raw: str, safe_roots: List[str], base_dir: Optional[str]) -> Dict[str, Any]:

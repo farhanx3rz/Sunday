@@ -102,13 +102,15 @@ class InMemoryTaskManager:
             task = self._tasks.get(task_id)
             if task is None:
                 raise KeyError(f"Task {task_id} not found")
-            if status == TaskStatus.COMPLETED and task.status in {
-                TaskStatus.WAITING_APPROVAL,
-                TaskStatus.INTERRUPTED,
-                TaskStatus.PAUSED,
+            if task.status == status and status in {
+                TaskStatus.COMPLETED,
+                TaskStatus.FAILED,
+                TaskStatus.CANCELLED,
             }:
                 return task
             self._transition(task, status)
+            if status == TaskStatus.CANCELLED:
+                task.cancelled = True
             task.mark_updated()
         event_type = self._status_to_event(status)
         self.publisher.emit(event_type, task_id=task_id, payload={"status": status})
@@ -123,18 +125,24 @@ class InMemoryTaskManager:
                 status = update.get("status")
                 result = update.get("result")
                 error = update.get("error")
+                cancelled = update.get("cancelled")
                 metadata = update.get("metadata")
             else:
                 status = update.status
                 result = update.result
                 error = update.error
+                cancelled = update.cancelled
                 metadata = update.metadata
             if status is not None:
                 self._transition(task, status)
+                if status == TaskStatus.CANCELLED:
+                    task.cancelled = True
             if result is not None:
                 task.result = result
             if error is not None:
                 task.error = error
+            if cancelled is not None:
+                task.cancelled = bool(cancelled)
             if metadata is not None:
                 task.metadata.update(metadata)
             task.mark_updated()

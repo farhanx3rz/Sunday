@@ -8,6 +8,7 @@ consistent. An in-memory-only store is provided as a test adapter.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Union
@@ -511,6 +512,7 @@ class AsyncTaskManager:
         self.publisher = publisher or EventPublisher()
         # _logic uses a silent no-op publisher so events never fire before persistence
         self._logic = InMemoryTaskManager(publisher=EventPublisher())
+        self._async_lock = asyncio.Lock()
 
     async def create(self, task_create: TaskCreate) -> Task:
         task = self._logic.create(task_create)
@@ -529,39 +531,40 @@ class AsyncTaskManager:
         return task
 
     async def update_status(self, task_id: UUID, status: TaskStatus) -> Task:
-        old_task = self._logic.get(task_id)
-        if old_task is None:
-            raise KeyError(f"Task {task_id} not found")
-        if status == TaskStatus.COMPLETED and old_task.status in {
-            TaskStatus.WAITING_APPROVAL,
-            TaskStatus.INTERRUPTED,
-            TaskStatus.PAUSED,
-        }:
-            return old_task
-        old_task_copy = old_task.model_copy(deep=True)
+        async with self._async_lock:
+            old_task = self._logic.get(task_id)
+            if old_task is None:
+                raise KeyError(f"Task {task_id} not found")
+            if old_task.status == status and status in {
+                TaskStatus.COMPLETED,
+                TaskStatus.FAILED,
+                TaskStatus.CANCELLED,
+            }:
+                return old_task
+            old_task_copy = old_task.model_copy(deep=True)
 
-        task = self._logic.update_status(task_id, status)
-        event_type = InMemoryTaskManager._status_to_event(status)
-        payload = json.dumps(
-            {"status": status.value if hasattr(status, "value") else str(status)},
-            default=str,
-        )
-
-        try:
-            await self.store.save_with_event(
-                task,
-                event_type.value if hasattr(event_type, "value") else str(event_type),
-                payload,
+            task = self._logic.update_status(task_id, status)
+            event_type = InMemoryTaskManager._status_to_event(status)
+            payload = json.dumps(
+                {"status": status.value if hasattr(status, "value") else str(status)},
+                default=str,
             )
-        except Exception:
-            # Failed persistence does not leave misleading in-memory task state
-            with self._logic._lock:
-                self._logic._tasks[task_id] = old_task_copy
-            raise
 
-        # Emit event AFTER successful store operation and commit
-        self.publisher.emit(event_type, task_id=task_id, payload={"status": status})
-        return task
+            try:
+                await self.store.save_with_event(
+                    task,
+                    event_type.value if hasattr(event_type, "value") else str(event_type),
+                    payload,
+                )
+            except Exception:
+                # Failed persistence does not leave misleading in-memory task state
+                with self._logic._lock:
+                    self._logic._tasks[task_id] = old_task_copy
+                raise
+
+            # Emit event AFTER successful store operation and commit
+            self.publisher.emit(event_type, task_id=task_id, payload={"status": status})
+            return task
 
     async def update(self, task_id: UUID, update: TaskUpdate | dict) -> Task:
         old_task = self._logic.get(task_id)

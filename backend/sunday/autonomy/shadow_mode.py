@@ -43,8 +43,13 @@ def _snapshot_tree(root: Path) -> Dict[str, Dict[str, Any]]:
     snap: Dict[str, Dict[str, Any]] = {}
     if not root.is_dir():
         return snap
+    root_res = root.resolve()
     for p in sorted(root.rglob("*")):
-        if not p.is_file():
+        if p.is_symlink() or not p.is_file():
+            continue
+        try:
+            p.resolve().relative_to(root_res)
+        except (ValueError, OSError):
             continue
         rel = p.relative_to(root).as_posix()
         data = p.read_bytes()
@@ -59,6 +64,36 @@ def _snapshot_tree(root: Path) -> Dict[str, Dict[str, Any]]:
             "text": text,
         }
     return snap
+
+
+def _copy_tree_no_symlinks(src_root: Path, dst_root: Path) -> None:
+    """Copy directory tree into shadow sandbox without following or copying external symlinks."""
+    src_res = src_root.resolve()
+    dst_root.mkdir(parents=True, exist_ok=True)
+    for root_str, dirnames, filenames in os.walk(src_root, followlinks=False):
+        cur = Path(root_str)
+        safe_dirs = []
+        for d in dirnames:
+            dp = cur / d
+            if dp.is_symlink():
+                continue
+            try:
+                dp.resolve().relative_to(src_res)
+                safe_dirs.append(d)
+            except (ValueError, OSError):
+                continue
+        dirnames[:] = safe_dirs
+        rel_dir = cur.relative_to(src_root)
+        (dst_root / rel_dir).mkdir(parents=True, exist_ok=True)
+        for fn in filenames:
+            sp = cur / fn
+            if sp.is_symlink():
+                continue
+            try:
+                sp.resolve().relative_to(src_res)
+            except (ValueError, OSError):
+                continue
+            shutil.copy2(sp, dst_root / rel_dir / fn)
 
 
 class ShadowModeRunner:
@@ -80,6 +115,7 @@ class ShadowModeRunner:
                     CREATE TABLE IF NOT EXISTS shadow_runs (
                         seq INTEGER PRIMARY KEY AUTOINCREMENT,
                         shadow_id TEXT UNIQUE NOT NULL,
+                        account_id TEXT NOT NULL DEFAULT 'default',
                         task_class TEXT NOT NULL,
                         enabled INTEGER NOT NULL,
                         predicted_evidence_json TEXT NOT NULL,
@@ -91,6 +127,10 @@ class ShadowModeRunner:
                         ON shadow_runs(task_class, seq);
                     """
                 )
+                cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(shadow_runs)").fetchall()}
+                if "account_id" not in cols:
+                    conn.execute("ALTER TABLE shadow_runs ADD COLUMN account_id TEXT NOT NULL DEFAULT 'default'")
+                conn.execute("CREATE INDEX IF NOT EXISTS ix_shadow_runs_acct ON shadow_runs(account_id, seq)")
                 conn.commit()
 
     def is_class_enabled(self, task_class: str) -> Dict[str, Any]:
@@ -119,10 +159,13 @@ class ShadowModeRunner:
         task_class: str,
         steps: List[Dict[str, Any]],
         base_dir: str,
+        account_id: str = "default",
+        approved_roots: Optional[List[str]] = None,
         shadow_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         cls_key = str(task_class or "").strip().lower()
         sid = shadow_id or str(uuid.uuid4())
+        acct = str(account_id or "default").strip() or "default"
         now = datetime.now(timezone.utc).isoformat()
         gate = self.is_class_enabled(cls_key)
         if not gate["enabled"]:
@@ -130,8 +173,8 @@ class ShadowModeRunner:
             with self._lock:
                 with closing(connect_wal(self.db_path)) as conn:
                     conn.execute(
-                        "INSERT INTO shadow_runs(shadow_id, task_class, enabled, predicted_evidence_json, created_at) VALUES (?, ?, 0, ?, ?)",
-                        (sid, cls_key, canonical_json(evidence), now),
+                        "INSERT INTO shadow_runs(shadow_id, account_id, task_class, enabled, predicted_evidence_json, created_at) VALUES (?, ?, ?, 0, ?, ?)",
+                        (sid, acct, cls_key, canonical_json(evidence), now),
                     )
                     conn.commit()
             return {
@@ -143,12 +186,19 @@ class ShadowModeRunner:
                 "simulated_evidence": evidence,
             }
 
+        from sunday.files.path_safety import DEFAULT_DENIED_SYSTEM_PATHS, PathSafetyGuard, check_raw_path_syntax
+
+        check_raw_path_syntax(base_dir)
         src_root = Path(base_dir).resolve()
+        eff_roots = approved_roots if approved_roots is not None else [str(src_root)]
+        guard = PathSafetyGuard(eff_roots, denied_paths=DEFAULT_DENIED_SYSTEM_PATHS)
+        guard.resolve_and_validate(str(src_root), must_exist=None)
+
         sandbox_parent = Path(tempfile.mkdtemp(prefix="sunday_shadow_"))
         sandbox_root = sandbox_parent / "workspace"
         try:
             if src_root.is_dir():
-                shutil.copytree(src_root, sandbox_root)
+                _copy_tree_no_symlinks(src_root, sandbox_root)
             else:
                 sandbox_root.mkdir(parents=True, exist_ok=True)
 
@@ -157,6 +207,15 @@ class ShadowModeRunner:
             step_predictions: List[Dict[str, Any]] = []
             all_ok = True
             escape_blocked = False
+            _CHECKED_PATH_KEYS = ("path", "src", "dst", "target", "arg", "extra", "dst_zip", "dst_dir", "src_zip", "root", "cwd")
+
+            def _resolve_subst(val: Any) -> str:
+                s = str(val).strip()
+                if "$last_output" in s:
+                    s = s.replace("$last_output", str(ctx.get("last_output") or ""))
+                if "$last_path" in s:
+                    s = s.replace("$last_path", str(ctx.get("last_path") or ""))
+                return s
 
             for idx, step in enumerate(steps[:12], start=1):
                 raw_tool = str(step.get("tool") or step.get("tool_id") or "").strip().lower()
@@ -187,11 +246,13 @@ class ShadowModeRunner:
                     })
                     break
                 sandbox_resolved = sandbox_root.resolve()
-                for path_key in ("path", "src", "dst", "target", "arg", "extra", "dst_zip", "dst_dir", "cwd"):
+                substituted_args = dict(raw_args)
+                for path_key in _CHECKED_PATH_KEYS:
                     if path_key in raw_args and raw_args[path_key]:
-                        raw_p = str(raw_args[path_key]).strip()
                         if path_key == "extra" and t_name not in {"copy_file", "move_file", "rename_path", "zip_path", "unzip_path"}:
                             continue
+                        raw_p = _resolve_subst(raw_args[path_key])
+                        substituted_args[path_key] = raw_p
                         try:
                             cand_raw = (sandbox_root / raw_p).resolve()
                             cand_user = resolve_user_path(raw_p, base_dir=str(sandbox_root)).resolve()
@@ -206,10 +267,10 @@ class ShadowModeRunner:
                         "tool": t_name,
                         "ok": False,
                         "predicted_summary": "Blocked: path escapes shadow sandbox root.",
-                        "predicted_path": str(raw_args.get("path") or ""),
+                        "predicted_path": str(substituted_args.get("path") or ""),
                     })
                     break
-                res = execute_pc_tool(t_name, raw_args, dry_run=False, context=ctx, base_dir=str(sandbox_root))
+                res = execute_pc_tool(t_name, substituted_args, dry_run=False, context=ctx, base_dir=str(sandbox_root))
                 if res.get("path"):
                     ctx["last_path"] = str(res["path"])
                 if res.get("output") is not None and str(res.get("output")) != "":
@@ -265,8 +326,8 @@ class ShadowModeRunner:
             with self._lock:
                 with closing(connect_wal(self.db_path)) as conn:
                     conn.execute(
-                        "INSERT INTO shadow_runs(shadow_id, task_class, enabled, predicted_evidence_json, created_at) VALUES (?, ?, 1, ?, ?)",
-                        (sid, cls_key, canonical_json(evidence), now),
+                        "INSERT INTO shadow_runs(shadow_id, account_id, task_class, enabled, predicted_evidence_json, created_at) VALUES (?, ?, ?, 1, ?, ?)",
+                        (sid, acct, cls_key, canonical_json(evidence), now),
                     )
                     conn.commit()
             return {
@@ -285,6 +346,7 @@ class ShadowModeRunner:
         self,
         shadow_id: str,
         *,
+        account_id: Optional[str] = None,
         actual_created: Optional[List[str]] = None,
         actual_modified: Optional[List[str]] = None,
         actual_deleted: Optional[List[str]] = None,
@@ -295,6 +357,10 @@ class ShadowModeRunner:
                 row = conn.execute("SELECT * FROM shadow_runs WHERE shadow_id = ?", (shadow_id,)).fetchone()
                 if row is None:
                     raise KeyError(f"Unknown shadow_id: {shadow_id}")
+                if account_id is not None and str(row["account_id"] or "default") != str(account_id):
+                    raise PermissionError(f"Shadow run '{shadow_id}' does not belong to account '{account_id}'")
+                if row["accuracy_score"] is not None:
+                    raise ValueError(f"Shadow run '{shadow_id}' actual outcome is immutable and already recorded")
                 pred = json.loads(str(row["predicted_evidence_json"]))
                 pred_set = (
                     {("+", p) for p in (pred.get("files_created") or [])}
@@ -332,11 +398,13 @@ class ShadowModeRunner:
             "actual_set_size": len(act_set),
         }
 
-    def get_run(self, shadow_id: str) -> Optional[Dict[str, Any]]:
+    def get_run(self, shadow_id: str, *, account_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         with self._lock:
             with closing(connect_wal(self.db_path)) as conn:
                 r = conn.execute("SELECT * FROM shadow_runs WHERE shadow_id = ?", (shadow_id,)).fetchone()
         if r is None:
+            return None
+        if account_id is not None and str(r["account_id"] or "default") != str(account_id):
             return None
         return {
             "shadow_id": str(r["shadow_id"]),

@@ -32,14 +32,14 @@ def test_git_worktree_lifecycle_and_parallel_dispatch(tmp_path: Path) -> None:
     assert any(c.cli_id == "antigravity" for c in clis)
     assert any(c.cli_id == "sunday_native" and c.installed for c in clis)
 
-    # Non-git directory workspace creation should succeed in direct mode without failing on .git worktree
+    # Non-git directory workspace creation succeeds when use_worktrees=False (use_worktrees=True fails closed)
     non_git = tmp_path / "plain_dir"
     non_git.mkdir(parents=True, exist_ok=True)
     direct_ws = orch.create_workspace(
         name="Plain Folder",
         repo_path=str(non_git),
         account_id="acct-dev",
-        use_worktrees=True,
+        use_worktrees=False,
     )
     assert len(direct_ws.panes) == 2
     assert direct_ws.panes["pane-1"].cwd == str(non_git.resolve())

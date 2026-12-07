@@ -150,6 +150,7 @@ class EarnedAutonomyLedger:
                     """
                     CREATE TABLE IF NOT EXISTS autonomy_categories (
                         category TEXT PRIMARY KEY,
+                        account_id TEXT NOT NULL DEFAULT 'default',
                         level INTEGER NOT NULL DEFAULT 1,
                         score REAL NOT NULL DEFAULT 0.0,
                         sample_size INTEGER NOT NULL DEFAULT 0,
@@ -162,6 +163,7 @@ class EarnedAutonomyLedger:
                     CREATE TABLE IF NOT EXISTS autonomy_outcomes (
                         seq INTEGER PRIMARY KEY AUTOINCREMENT,
                         record_id TEXT UNIQUE NOT NULL,
+                        account_id TEXT NOT NULL DEFAULT 'default',
                         category TEXT NOT NULL,
                         tool_id TEXT NOT NULL,
                         task_id TEXT NOT NULL,
@@ -179,6 +181,7 @@ class EarnedAutonomyLedger:
                         ON autonomy_outcomes(category, seq);
                     CREATE TABLE IF NOT EXISTS autonomy_ledger (
                         seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                        account_id TEXT NOT NULL DEFAULT 'default',
                         category TEXT NOT NULL,
                         entry_type TEXT NOT NULL,
                         prev_hash TEXT NOT NULL,
@@ -188,10 +191,17 @@ class EarnedAutonomyLedger:
                     );
                     """
                 )
+                for tbl in ("autonomy_categories", "autonomy_outcomes", "autonomy_ledger"):
+                    cols = {str(r["name"]) for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
+                    if "account_id" not in cols:
+                        conn.execute(f"ALTER TABLE {tbl} ADD COLUMN account_id TEXT NOT NULL DEFAULT 'default'")
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS ix_autonomy_outcomes_acct_inv ON autonomy_outcomes(account_id, invocation_id)"
+                )
                 now = datetime.now(timezone.utc).isoformat()
                 for cat in _DEFAULT_CATEGORIES:
                     conn.execute(
-                        "INSERT OR IGNORE INTO autonomy_categories(category, level, score, sample_size, clean_streak, updated_at) VALUES (?, 1, 0.0, 0, 0, ?)",
+                        "INSERT OR IGNORE INTO autonomy_categories(category, account_id, level, score, sample_size, clean_streak, updated_at) VALUES (?, 'default', 1, 0.0, 0, 0, ?)",
                         (cat, now),
                     )
                 conn.commit()
@@ -240,10 +250,33 @@ class EarnedAutonomyLedger:
             row = conn.execute("SELECT * FROM autonomy_categories WHERE category = ?", (category,)).fetchone()
         return row
 
-    def record_outcome(self, rec: VerifiedOutcomeRecord) -> Dict[str, Any]:
+    def record_outcome(
+        self,
+        rec: VerifiedOutcomeRecord,
+        *,
+        account_id: str = "default",
+        verification_status: str = "passed",
+    ) -> Dict[str, Any]:
         cat = str(rec.category or "general").strip().lower() or "general"
+        acct = str(account_id or "default").strip() or "default"
+        ver_status_norm = str(verification_status or "passed").strip().lower()
+        effective_verified = bool(rec.verification_passed) and (ver_status_norm == "passed")
         with self._lock:
             with closing(connect_wal(self.db_path)) as conn:
+                if rec.invocation_id:
+                    dup = conn.execute(
+                        "SELECT record_id, category, outcome_score FROM autonomy_outcomes WHERE account_id = ? AND invocation_id = ? LIMIT 1",
+                        (acct, rec.invocation_id),
+                    ).fetchone()
+                    if dup is not None:
+                        cat_row = self._ensure_category_locked(conn, cat)
+                        return {
+                            "record_id": str(dup["record_id"]),
+                            "category": str(dup["category"]),
+                            "level": int(cat_row["level"]),
+                            "deduplicated": True,
+                            "outcome_score": float(dup["outcome_score"]),
+                        }
                 cat_row = self._ensure_category_locked(conn, cat)
                 cur_level = AutonomyLevel(int(cat_row["level"]))
                 clean_streak = int(cat_row["clean_streak"])
@@ -253,42 +286,64 @@ class EarnedAutonomyLedger:
 
                 if cur_level >= AutonomyLevel.L2:
                     post_grad_total += 1
-                    if not rec.verification_passed or rec.duplicate_side_effect:
+                    if not effective_verified or rec.duplicate_side_effect:
                         post_grad_failures += 1
 
                 hist_rows = conn.execute(
-                    "SELECT outcome_score FROM autonomy_outcomes WHERE category = ? ORDER BY seq ASC",
-                    (cat,),
+                    "SELECT outcome_score FROM autonomy_outcomes WHERE category = ? AND account_id = ? ORDER BY seq ASC",
+                    (cat, acct),
                 ).fetchall()
                 scores = [float(r["outcome_score"]) for r in hist_rows]
-                o_score = rec.outcome_score()
 
-                new_level, new_streak, trans_reason = _evaluate_step(cur_level, clean_streak, list(scores), rec)
+                if ver_status_norm != "passed" and rec.verification_passed:
+                    # Unverified / skipped outcomes must NEVER increment streaks or graduate autonomy
+                    eff_rec = VerifiedOutcomeRecord(
+                        record_id=rec.record_id,
+                        category=rec.category,
+                        verification_passed=False,
+                        tool_id=rec.tool_id,
+                        task_id=rec.task_id,
+                        invocation_id=rec.invocation_id,
+                        consequential=rec.consequential,
+                        approval_outcome=rec.approval_outcome,
+                        replan_triggered=rec.replan_triggered,
+                        duplicate_side_effect=rec.duplicate_side_effect,
+                        timestamp=rec.timestamp,
+                        evidence={**dict(rec.evidence or {}), "verification_status": ver_status_norm},
+                    )
+                    o_score = 0.0
+                    new_level, new_streak, trans_reason = cur_level, clean_streak, ""
+                else:
+                    eff_rec = rec
+                    o_score = eff_rec.outcome_score()
+                    new_level, new_streak, trans_reason = _evaluate_step(cur_level, clean_streak, list(scores), eff_rec)
+
                 new_score = _compute_decayed_score(scores + [o_score], window=self.WINDOW_SIZE, decay=self.DECAY)
 
                 conn.execute(
                     """
                     INSERT INTO autonomy_outcomes(
-                        record_id, category, tool_id, task_id, invocation_id,
+                        record_id, account_id, category, tool_id, task_id, invocation_id,
                         verification_passed, consequential, approval_outcome,
                         replan_triggered, duplicate_side_effect, outcome_score,
                         timestamp, evidence_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
-                        rec.record_id,
+                        eff_rec.record_id,
+                        acct,
                         cat,
-                        rec.tool_id,
-                        rec.task_id,
-                        rec.invocation_id,
-                        int(bool(rec.verification_passed)),
-                        int(bool(rec.consequential)),
-                        str(rec.approval_outcome or "none").lower(),
-                        int(bool(rec.replan_triggered)),
-                        int(bool(rec.duplicate_side_effect)),
+                        eff_rec.tool_id,
+                        eff_rec.task_id,
+                        eff_rec.invocation_id,
+                        int(bool(eff_rec.verification_passed)),
+                        int(bool(eff_rec.consequential)),
+                        str(eff_rec.approval_outcome or "none").lower(),
+                        int(bool(eff_rec.replan_triggered)),
+                        int(bool(eff_rec.duplicate_side_effect)),
                         o_score,
-                        rec.timestamp,
-                        canonical_json(rec.evidence),
+                        eff_rec.timestamp,
+                        canonical_json(eff_rec.evidence),
                     ),
                 )
 
@@ -297,17 +352,19 @@ class EarnedAutonomyLedger:
                     category=cat,
                     entry_type="outcome",
                     payload={
-                        "record_id": rec.record_id,
-                        "tool_id": rec.tool_id,
-                        "task_id": rec.task_id,
-                        "verification_passed": bool(rec.verification_passed),
-                        "consequential": bool(rec.consequential),
-                        "approval_outcome": str(rec.approval_outcome or "none").lower(),
-                        "replan_triggered": bool(rec.replan_triggered),
-                        "duplicate_side_effect": bool(rec.duplicate_side_effect),
+                        "account_id": acct,
+                        "record_id": eff_rec.record_id,
+                        "tool_id": eff_rec.tool_id,
+                        "task_id": eff_rec.task_id,
+                        "verification_passed": bool(eff_rec.verification_passed),
+                        "verification_status": ver_status_norm,
+                        "consequential": bool(eff_rec.consequential),
+                        "approval_outcome": str(eff_rec.approval_outcome or "none").lower(),
+                        "replan_triggered": bool(eff_rec.replan_triggered),
+                        "duplicate_side_effect": bool(eff_rec.duplicate_side_effect),
                         "outcome_score": o_score,
                     },
-                    timestamp=rec.timestamp,
+                    timestamp=eff_rec.timestamp,
                 )
 
                 transition_entry = None
@@ -440,7 +497,39 @@ class EarnedAutonomyLedger:
                 conn.commit()
         return {"engaged": True, "demoted_count": len(demoted), "categories": demoted}
 
-    def reset_category(self, category: str = "all", *, level: int = 1) -> Dict[str, Any]:
+    def ingest_canonical_event(self, event: Any) -> Dict[str, Any]:
+        """Authoritative server-side ingestion from canonical ExecutionEvent."""
+        ver_status = getattr(getattr(event, "verification_status", None), "value", str(getattr(event, "verification_status", "not_verified"))).lower()
+        ex_status = getattr(getattr(event, "execution_status", None), "value", str(getattr(event, "execution_status", "failed"))).lower()
+        cat_raw = str(getattr(event, "capability_id", None) or getattr(event, "tool_id", None) or "general")
+        cat_map = {
+            "files.operations": "files_mutation",
+            "browser.automation": "browser_automation",
+            "desktop.automation": "desktop_ops",
+            "vision.perception": "desktop_ops",
+            "system.core_tools": "code_patch",
+            "research.web_intelligence": "research",
+        }
+        mapped_cat = cat_map.get(cat_raw, "general")
+        rec = VerifiedOutcomeRecord(
+            category=mapped_cat,
+            verification_passed=(ver_status == "passed" and ex_status == "completed"),
+            tool_id=str(getattr(event, "tool_id", None) or cat_raw),
+            task_id=str(getattr(event, "task_id", None) or ""),
+            invocation_id=str(getattr(event, "invocation_id", None) or getattr(event, "event_id", "")),
+            consequential=True,
+            approval_outcome=str(getattr(event, "approval_outcome", "not_required") or "not_required"),
+            replan_triggered=int(getattr(event, "retry_count", 0) or 0) > 0,
+            duplicate_side_effect=False,
+            evidence={"event_id": str(getattr(event, "event_id", "")), "source_component": str(getattr(event, "source_component", ""))},
+        )
+        return self.record_outcome(
+            rec,
+            account_id=str(getattr(event, "account_id", "default") or "default"),
+            verification_status=ver_status,
+        )
+
+    def reset_category(self, category: str = "all", *, level: int = 1, account_id: str = "default") -> Dict[str, Any]:
         """Reset one or all categories to a known baseline level (e.g. L1)."""
         now = datetime.now(timezone.utc).isoformat()
         target_lvl = max(0, min(3, int(level)))

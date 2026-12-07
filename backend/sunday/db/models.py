@@ -27,6 +27,10 @@ def _uuid() -> str:
     return str(uuid.uuid4())
 
 
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
 class TimestampMixin:
     created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
@@ -390,6 +394,88 @@ class Skill(Base, TimestampMixin):
     last_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
 
+class ExecutionEventModel(Base):
+    """Canonical server-derived execution & verification outcome event."""
+
+    __tablename__ = "execution_events"
+    __table_args__ = (
+        UniqueConstraint("source_component", "invocation_id", name="uq_exec_events_source_inv"),
+    )
+
+    event_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    schema_version: Mapped[str] = mapped_column(String(16), nullable=False, default="1.0")
+    account_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    owner_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    task_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
+    correlation_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
+    invocation_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    experiment_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    capability_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True, index=True)
+    tool_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    tool_version: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    model_provider: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    model_name: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    execution_mode: Mapped[str] = mapped_column(String(32), nullable=False, default="local")
+    started_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    completed_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow)
+    duration_ms: Mapped[float] = mapped_column(nullable=False, default=0.0)
+    execution_status: Mapped[str] = mapped_column(String(32), nullable=False)
+    verification_status: Mapped[str] = mapped_column(String(32), nullable=False, default="not_verified")
+    failure_category: Mapped[str] = mapped_column(String(64), nullable=False, default="none")
+    retry_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    approval_outcome: Mapped[str] = mapped_column(String(32), nullable=False, default="not_required")
+    evidence_references_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    source_component: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow)
+
+
+class SkillLearningStatModel(Base):
+    """Durable account- and version-scoped skill execution statistics."""
+
+    __tablename__ = "skill_learning_stats"
+
+    account_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    skill_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    skill_version: Mapped[str] = mapped_column(String(32), primary_key=True)
+    runs: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    successes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    failures: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    verified_passes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    not_verified_runs: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    total_latency_ms: Mapped[float] = mapped_column(nullable=False, default=0.0)
+    avg_latency_ms: Mapped[float] = mapped_column(nullable=False, default=0.0)
+    success_rate: Mapped[Optional[float]] = mapped_column(nullable=True)
+    failure_categories_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    recent_errors_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    feedback_notes_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow)
+
+
+class CodingWorkspaceModel(Base, TimestampMixin):
+    """Durable coding orchestrator workspace session metadata."""
+
+    __tablename__ = "coding_workspaces"
+
+    workspace_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    account_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    repo_path: Mapped[str] = mapped_column(Text, nullable=False)
+    sandbox_mode: Mapped[str] = mapped_column(String(32), nullable=False, default="governed_local")
+    session_json: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class CodingDispatchReceiptModel(Base):
+    """Durable idempotency receipt for coding orchestrator dispatches."""
+
+    __tablename__ = "coding_dispatch_receipts"
+
+    workspace_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    request_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    account_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    receipt_json: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow)
+
+
 from sunday.memory.models import (
     CapabilityEvent,
     MemoryAccessEvent,
@@ -425,6 +511,10 @@ __all__ = [
     "Schedule",
     "ScheduleRun",
     "Skill",
+    "ExecutionEventModel",
+    "SkillLearningStatModel",
+    "CodingWorkspaceModel",
+    "CodingDispatchReceiptModel",
     "MemoryItem",
     "MemoryEmbedding",
     "MemoryRelation",

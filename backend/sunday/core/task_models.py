@@ -71,6 +71,7 @@ class TaskUpdate(BaseModel):
     status: Optional[TaskStatus] = None
     result: Optional[str] = None
     error: Optional[str] = None
+    cancelled: Optional[bool] = None
     metadata: Optional[Dict[str, Any]] = None
 
 

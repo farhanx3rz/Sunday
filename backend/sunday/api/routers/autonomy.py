@@ -155,7 +155,10 @@ async def reset_autonomy_category(
     level: int = Query(default=1, ge=0, le=3),
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
-    return get_autonomy_ledger().reset_category(category, level=level)
+    if level > 1:
+        raise HTTPException(status_code=403, detail="Direct reset above L1 is forbidden; autonomy must be earned via verified outcomes")
+    app_mod = _app_mod()
+    return get_autonomy_ledger().reset_category(category, level=level, account_id=str(app_mod._account_id(auth)))
 
 
 @router.post("/system/autonomy/graduate")
@@ -171,6 +174,14 @@ async def record_autonomy_outcome(
     payload: OutcomeRequest,
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
+    import os
+
+    if os.environ.get("SUNDAY_ALLOW_CLIENT_AUTONOMY_OUTCOMES", "0") != "1":
+        raise HTTPException(
+            status_code=403,
+            detail="Client-submitted autonomy outcomes are untrusted; outcomes must be derived server-side",
+        )
+    app_mod = _app_mod()
     ledger = get_autonomy_ledger()
     rec = VerifiedOutcomeRecord(
         category=payload.category,
@@ -184,7 +195,7 @@ async def record_autonomy_outcome(
         duplicate_side_effect=payload.duplicate_side_effect,
         evidence=payload.evidence,
     )
-    return ledger.record_outcome(rec)
+    return ledger.record_outcome(rec, account_id=str(app_mod._account_id(auth)))
 
 
 @router.post("/system/autonomy/{category}/demote")
@@ -224,7 +235,9 @@ async def export_verified_execution_chain(
     task_id: str,
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
-    chain_doc = get_execution_chain_ledger().export_chain(task_id)
+    app_mod = _app_mod()
+    acct = str(app_mod._account_id(auth))
+    chain_doc = get_execution_chain_ledger().export_chain(task_id, account_id=acct)
     if not chain_doc.get("events"):
         raise HTTPException(status_code=404, detail=f"Execution chain for task '{task_id}' not found")
     return {
@@ -238,17 +251,19 @@ async def export_chain_by_correlation(
     correlation_id: str,
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
+    app_mod = _app_mod()
+    acct = str(app_mod._account_id(auth))
     ledger = get_execution_chain_ledger()
     from contextlib import closing
     from sunday.autonomy._chain_utils import connect_wal
     with closing(connect_wal(ledger.db_path)) as conn:
         row = conn.execute(
-            "SELECT task_id FROM execution_chain_events WHERE correlation_id = ? LIMIT 1",
-            (correlation_id.strip(),),
+            "SELECT task_id FROM execution_chain_events WHERE correlation_id = ? AND account_id = ? LIMIT 1",
+            (correlation_id.strip(), acct),
         ).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail=f"Execution chain for correlation_id '{correlation_id}' not found")
-    chain_doc = ledger.export_chain(str(row["task_id"]))
+    chain_doc = ledger.export_chain(str(row["task_id"]), account_id=acct)
     return {
         "export": chain_doc,
         "verification": verify_chain_export(chain_doc),
@@ -289,20 +304,9 @@ async def record_calibration_observation(
     payload: CalibrationObservationRequest,
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
-    model = get_competence_model()
-    pred_prob = (
-        float(payload.predicted_local_prob)
-        if payload.predicted_local_prob is not None
-        else float(model.predict_local_confidence(payload.task_class)["local_confidence"])
-    )
-    return model.record_observation(
-        task_class=payload.task_class,
-        predicted_local_prob=pred_prob,
-        actual_success=payload.actual_success,
-        execution_mode=payload.execution_mode,
-        task_id=payload.task_id,
-        event_id=payload.event_id,
-        verified_source="live_api",
+    raise HTTPException(
+        status_code=403,
+        detail="Client-submitted calibration observations cannot train B1 competence; use server-verified execution events",
     )
 
 
@@ -318,10 +322,12 @@ async def execute_shadow_run(
     payload: ShadowRunRequest,
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
+    app_mod = _app_mod()
     return get_shadow_runner().run_shadow(
         task_class=payload.task_class,
         steps=payload.steps,
         base_dir=payload.base_dir,
+        account_id=str(app_mod._account_id(auth)),
         shadow_id=payload.shadow_id,
     )
 
@@ -339,7 +345,8 @@ async def get_shadow_run(
     shadow_id: str,
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
-    item = get_shadow_runner().get_run(shadow_id)
+    app_mod = _app_mod()
+    item = get_shadow_runner().get_run(shadow_id, account_id=str(app_mod._account_id(auth)))
     if item is None:
         raise HTTPException(status_code=404, detail=f"Shadow run '{shadow_id}' not found")
     return item
@@ -351,14 +358,20 @@ async def record_shadow_actual_outcome(
     payload: ShadowActualRequest,
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
+    app_mod = _app_mod()
     try:
         res = get_shadow_runner().record_actual(
             shadow_id,
+            account_id=str(app_mod._account_id(auth)),
             actual_created=payload.actual_created,
             actual_modified=payload.actual_modified,
             actual_deleted=payload.actual_deleted,
             verification_passed=payload.verification_passed,
         )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     if "error" in res:
