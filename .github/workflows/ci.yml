@@ -130,6 +130,29 @@ jobs:
         run: |
           python -c "from alembic.config import Config; from alembic import command; cfg = Config('backend/sunday/db/alembic/alembic.ini'); cfg.set_main_option('sqlalchemy.url', 'sqlite:///ci_migration_test.db'); command.upgrade(cfg, 'head'); command.downgrade(cfg, '0013_skills_workflows'); command.upgrade(cfg, 'head')"
 
+  backend-persistence-memory-gauntlet:
+    name: Persistence, Memory & Gauntlet Suites
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTHONPATH: backend:apps/pc-worker
+      SUNDAY_DATABASE_URL: sqlite+aiosqlite:////tmp/ci_persistence_test.db
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest pytest-asyncio pytest-timeout httpx psutil
+          pip install -r backend/requirements.txt
+      - name: Run persistence, memory, and gauntlet suites
+        run: |
+          pytest --timeout=60 --timeout-method=thread tests/persistence/test_migration_0008.py tests/persistence/test_persistence.py tests/persistence/test_plan_persistence.py tests/memory tests/gauntlet -q -rs
+
   rsi-release-gate:
     name: RSI Readiness Release Gate
     needs:
@@ -139,6 +162,7 @@ jobs:
       - backend-verification-and-cognition
       - backend-security-tenancy-recovery
       - backend-migrations
+      - backend-persistence-memory-gauntlet
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

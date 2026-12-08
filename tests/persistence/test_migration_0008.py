@@ -72,12 +72,16 @@ def temp_sqlite_db():
 
 
 def test_migration_chain_integrity():
-    """Verify the forward-only 0007 -> ... -> 0013 migration chain."""
+    """Verify the forward-only 0007 -> ... -> 0014 migration chain."""
     cfg = _get_alembic_config("sqlite:///:memory:")
     script = ScriptDirectory.from_config(cfg)
 
     heads = script.get_heads()
-    assert heads == ["0013_skills_workflows"], f"Expected single 0013 head, got {heads}"
+    assert heads == ["0014_remediation_evidence"], f"Expected single 0014 head, got {heads}"
+
+    rev_0014 = script.get_revision("0014_remediation_evidence")
+    assert rev_0014 is not None
+    assert rev_0014.down_revision == "0013_skills_workflows"
 
     rev_0013 = script.get_revision("0013_skills_workflows")
     assert rev_0013 is not None

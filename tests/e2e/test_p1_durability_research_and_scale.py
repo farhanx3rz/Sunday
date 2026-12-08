@@ -5,11 +5,13 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta, timezone
 import json
+import os
 from pathlib import Path
 import random
 import shutil
 import sqlite3
 import statistics
+import tempfile
 import uuid
 
 import pytest
@@ -36,7 +38,12 @@ from sunday.research.credibility import CredibilityEvaluator
 from sunday.research.extraction import ContentExtractor, ExtractedDocument
 from sunday.research.source_registry import SourceRegistry
 
-EVIDENCE_PATH = Path(__file__).resolve().parents[2] / "reports" / "audit" / "P1_DURABILITY_AND_LARGE_SCALE_BENCHMARKS.json"
+_REPORT_DIR = (
+    Path(__file__).resolve().parents[2] / "reports" / "audit"
+    if os.environ.get("SUNDAY_WRITE_AUDIT_REPORTS") == "1"
+    else Path(tempfile.gettempdir()) / "sunday_test_reports" / "audit"
+)
+EVIDENCE_PATH = _REPORT_DIR / "P1_DURABILITY_AND_LARGE_SCALE_BENCHMARKS.json"
 
 
 def _save_bench(key: str, val: dict) -> None:

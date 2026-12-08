@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import json
+import os
 from pathlib import Path
+import tempfile
 import uuid
 
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -20,7 +22,12 @@ from sunday.research.credibility import CredibilityEvaluator, deduplicate_syndic
 from sunday.research.extraction import ExtractedDocument
 from sunday.research.source_registry import SourceRegistry
 
-EVIDENCE_PATH = Path(__file__).resolve().parents[2] / "reports" / "audit" / "P1_STRESS_EVIDENCE.json"
+_REPORT_DIR = (
+    Path(__file__).resolve().parents[2] / "reports" / "audit"
+    if os.environ.get("SUNDAY_WRITE_AUDIT_REPORTS") == "1"
+    else Path(tempfile.gettempdir()) / "sunday_test_reports" / "audit"
+)
+EVIDENCE_PATH = _REPORT_DIR / "P1_STRESS_EVIDENCE.json"
 
 
 def _save_stress(key: str, val: dict) -> None:

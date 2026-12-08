@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 import time
 from typing import Any, Dict, List
 import uuid
@@ -15,7 +16,12 @@ import pytest
 from sunday.cognition.coding_sandbox import DockerCodingSandbox
 from sunday.desktop.sandbox import check_elevation_boundary
 
-EVIDENCE_PATH = Path(__file__).resolve().parents[2] / "reports" / "audit" / "P0_P1_REAL_EXECUTION_EVIDENCE.json"
+_REPORT_DIR = (
+    Path(__file__).resolve().parents[2] / "reports" / "audit"
+    if os.environ.get("SUNDAY_WRITE_AUDIT_REPORTS") == "1"
+    else Path(tempfile.gettempdir()) / "sunday_test_reports" / "audit"
+)
+EVIDENCE_PATH = _REPORT_DIR / "P0_P1_REAL_EXECUTION_EVIDENCE.json"
 
 
 def _load_evidence() -> Dict[str, Any]:

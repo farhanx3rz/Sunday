@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import tempfile
 import threading
 import time
 from typing import Any, Dict, List
@@ -50,7 +51,12 @@ from sunday.security.permission_broker import PermissionBroker
 from sunday.skills.learner import SkillLearner
 from sunday.tools.registry import create_default_tool_registry
 
-EVIDENCE_PATH = Path(__file__).resolve().parents[2] / "reports" / "audit" / "P0_P1_E2E_VERIFICATION_EVIDENCE.json"
+_REPORT_DIR = (
+    Path(__file__).resolve().parents[2] / "reports" / "audit"
+    if os.environ.get("SUNDAY_WRITE_AUDIT_REPORTS") == "1"
+    else Path(tempfile.gettempdir()) / "sunday_test_reports" / "audit"
+)
+EVIDENCE_PATH = _REPORT_DIR / "P0_P1_E2E_VERIFICATION_EVIDENCE.json"
 _EVIDENCE_RECORDS: Dict[str, Any] = {}
 
 

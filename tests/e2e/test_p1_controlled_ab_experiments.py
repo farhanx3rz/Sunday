@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import random
+import tempfile
 from typing import Any, Dict, List
 
 from sunday.automation.heartbeat import HeartbeatEvaluator
@@ -25,7 +27,12 @@ from sunday.research.credibility import deduplicate_syndicated_sources
 from sunday.research.extraction import ExtractedDocument
 from sunday.research.source_registry import SourceRegistry
 
-EVIDENCE_PATH = Path(__file__).resolve().parents[2] / "reports" / "audit" / "P0_P1_REAL_EXECUTION_EVIDENCE.json"
+_REPORT_DIR = (
+    Path(__file__).resolve().parents[2] / "reports" / "audit"
+    if os.environ.get("SUNDAY_WRITE_AUDIT_REPORTS") == "1"
+    else Path(tempfile.gettempdir()) / "sunday_test_reports" / "audit"
+)
+EVIDENCE_PATH = _REPORT_DIR / "P0_P1_REAL_EXECUTION_EVIDENCE.json"
 
 
 def _save_evidence(key: str, val: Dict[str, Any]) -> None:
