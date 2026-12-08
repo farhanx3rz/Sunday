@@ -329,12 +329,14 @@ export const ModelsRoutingPanel: React.FC<ModelsRoutingPanelProps> = ({
           <div>
             <div className="flex items-center justify-between mb-3">
               <h3 className="text-[14.5px] font-semibold tracking-[-0.01em] text-white">
-                Discovered Model Catalog ({catalogModels.length})
+                Discovered Model Catalog ({catalogModels.filter((m) => (m.enabled !== false || (m.is_local !== false && m.provider === 'ollama')) && m.health !== 'unhealthy' && m.health_status !== 'unavailable').length})
               </h3>
               <span className="text-[12px] text-white/40">Local &amp; cloud endpoints</span>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-48 overflow-y-auto pr-1">
-              {catalogModels.map((m) => {
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[360px] overflow-y-auto pr-1">
+              {catalogModels
+                .filter((m) => (m.enabled !== false || (m.is_local !== false && m.provider === 'ollama')) && m.health !== 'unhealthy' && m.health_status !== 'unavailable')
+                .map((m) => {
                 const isEnabled = m.enabled !== false
                 const isLocalModel = m.is_local !== false && m.provider === 'ollama'
                 return (

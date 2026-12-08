@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
@@ -36,6 +36,8 @@ export interface RingCenterProps {
   prefix?: string;
   /** Suffix to show after the number (e.g., "%") */
   suffix?: string;
+  /** How to aggregate non-hovered ring values in the center ("sum" or "average") */
+  centerMode?: "sum" | "average";
 }
 
 /**
@@ -57,12 +59,19 @@ export function RingCenter({
   labelClassName = chartCenterLabelClassName,
   prefix,
   suffix,
+  centerMode = "sum",
 }: RingCenterProps) {
   const { data, totalValue, baseInnerRadius } = useRingStable();
   const { hoveredIndex } = useRingHover();
 
   const hoveredData = hoveredIndex === null ? null : data[hoveredIndex];
-  const displayValue = hoveredData ? hoveredData.value : totalValue;
+  const aggregatedValue =
+    centerMode === "average"
+      ? data.length > 0
+        ? Math.round((totalValue / data.length) * 10) / 10
+        : 0
+      : totalValue;
+  const displayValue = hoveredData ? hoveredData.value : aggregatedValue;
   const displayLabel = hoveredData ? hoveredData.label : defaultLabel;
 
   // Calculate center area size based on scaled baseInnerRadius

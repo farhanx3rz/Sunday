@@ -172,18 +172,18 @@ class InferenceTelemetryProfiler:
                 {"date": now_iso, "label": "idle", "ttft_ms": 0.0, "tokens_per_sec": 0.0, "ipw": 0.0, "watts": 0.0},
             ]
 
-        # Voice Orb KPIs + latency stage bars
+        # Voice Orb KPIs + latency stage bars (no fake defaults when no samples exist)
         v = voice_stats or {}
         if orb_samples:
-            avg_wake = round(sum(float(s.get("wake_ms", 85.0)) for s in orb_samples) / len(orb_samples), 1)
-            avg_stt = round(sum(float(s.get("stt_ms", 190.0)) for s in orb_samples) / len(orb_samples), 1)
-            avg_tts = round(sum(float(s.get("tts_ms", 145.0)) for s in orb_samples) / len(orb_samples), 1)
-            avg_barge = round(sum(float(s.get("barge_in_ms", 42.0)) for s in orb_samples) / len(orb_samples), 1)
+            avg_wake = round(sum(float(s.get("wake_ms", 0.0)) for s in orb_samples) / len(orb_samples), 1)
+            avg_stt = round(sum(float(s.get("stt_ms", 0.0)) for s in orb_samples) / len(orb_samples), 1)
+            avg_tts = round(sum(float(s.get("tts_ms", 0.0)) for s in orb_samples) / len(orb_samples), 1)
+            avg_barge = round(sum(float(s.get("barge_in_ms", 0.0)) for s in orb_samples) / len(orb_samples), 1)
         else:
-            avg_wake = float(v.get("wake_ms", 85.0))
-            avg_stt = float(v.get("stt_ms", 190.0))
-            avg_tts = float(v.get("tts_ms", 145.0))
-            avg_barge = float(v.get("barge_in_ms", 42.0))
+            avg_wake = float(v.get("wake_ms", 0.0))
+            avg_stt = float(v.get("stt_ms", 0.0))
+            avg_tts = float(v.get("tts_ms", 0.0))
+            avg_barge = float(v.get("barge_in_ms", 0.0))
 
         orb_block = {
             "samples": len(orb_samples),
@@ -200,7 +200,7 @@ class InferenceTelemetryProfiler:
             "stage_bars": [
                 {"stage": "Wake", "latency_ms": avg_wake},
                 {"stage": "STT", "latency_ms": avg_stt},
-                {"stage": "LLM TTFT", "latency_ms": eff["p50_ttft_ms"] or 180.0},
+                {"stage": "LLM TTFT", "latency_ms": eff["p50_ttft_ms"] or 0.0},
                 {"stage": "TTS", "latency_ms": avg_tts},
                 {"stage": "Barge-in", "latency_ms": avg_barge},
             ],
@@ -230,20 +230,25 @@ class InferenceTelemetryProfiler:
             "series": desktop_series,
         }
 
-        # Mobile companion & sync health
+        # Mobile companion & sync health (no fake defaults when no samples/devices exist)
         d = device_stats or {}
         paired_count = int(d.get("paired_count", len(mobile_samples)))
         active_count = int(d.get("active_count", paired_count))
         if mobile_samples:
-            avg_rtt = round(sum(float(s.get("api_rtt_ms", 28.0)) for s in mobile_samples) / len(mobile_samples), 1)
-            sync_ms = round(sum(float(s.get("sync_ms", 44.0)) for s in mobile_samples) / len(mobile_samples), 1)
-            push_pct = round(sum(float(s.get("push_delivery_pct", 98.0)) for s in mobile_samples) / len(mobile_samples), 1)
+            avg_rtt = round(sum(float(s.get("api_rtt_ms", 0.0)) for s in mobile_samples) / len(mobile_samples), 1)
+            sync_ms = round(sum(float(s.get("sync_ms", 0.0)) for s in mobile_samples) / len(mobile_samples), 1)
+            push_pct = round(sum(float(s.get("push_delivery_pct", 0.0)) for s in mobile_samples) / len(mobile_samples), 1)
+            auth_ping_ms = round(avg_rtt * 0.65, 1) if avg_rtt > 0 else 0.0
+            push_relay_ms = round(sync_ms * 1.25, 1) if sync_ms > 0 else 0.0
+            sync_health_pct = round(max(0.0, min(100.0, 100.0 - (avg_rtt / 20.0))), 1)
         else:
-            avg_rtt = float(d.get("api_rtt_ms", 28.0))
-            sync_ms = float(d.get("sync_ms", 44.0))
-            push_pct = float(d.get("push_delivery_pct", 100.0 if active_count > 0 else 95.0))
-        readiness_pct = round((active_count / paired_count) * 100.0, 1) if paired_count > 0 else 100.0
-        sync_health_pct = round(max(0.0, min(100.0, 100.0 - (avg_rtt / 20.0))), 1)
+            avg_rtt = float(d.get("api_rtt_ms", 0.0))
+            sync_ms = float(d.get("sync_ms", 0.0))
+            push_pct = float(d.get("push_delivery_pct", 0.0))
+            auth_ping_ms = round(avg_rtt * 0.65, 1) if avg_rtt > 0 else 0.0
+            push_relay_ms = round(sync_ms * 1.25, 1) if sync_ms > 0 else 0.0
+            sync_health_pct = round(max(0.0, min(100.0, 100.0 - (avg_rtt / 20.0))), 1) if avg_rtt > 0 else 0.0
+        readiness_pct = round((active_count / paired_count) * 100.0, 1) if paired_count > 0 else 0.0
 
         mobile_block = {
             "samples": len(mobile_samples),
@@ -260,9 +265,9 @@ class InferenceTelemetryProfiler:
             ],
             "latency_bars": [
                 {"metric": "LAN RTT", "ms": avg_rtt},
-                {"metric": "Auth Ping", "ms": round(avg_rtt * 0.65, 1)},
+                {"metric": "Auth Ping", "ms": auth_ping_ms},
                 {"metric": "State Sync", "ms": sync_ms},
-                {"metric": "Push Relay", "ms": round(sync_ms * 1.25, 1)},
+                {"metric": "Push Relay", "ms": push_relay_ms},
             ],
         }
 

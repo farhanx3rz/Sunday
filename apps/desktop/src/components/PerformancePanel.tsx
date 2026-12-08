@@ -182,39 +182,15 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({ backendUrl, 
     [data?.desktop.series],
   )
   const orbBars = useMemo(
-    () =>
-      data?.orb.stage_bars?.length
-        ? data.orb.stage_bars
-        : [
-            { stage: 'Wake', latency_ms: 85 },
-            { stage: 'STT', latency_ms: 190 },
-            { stage: 'LLM TTFT', latency_ms: 180 },
-            { stage: 'TTS', latency_ms: 145 },
-            { stage: 'Barge-in', latency_ms: 42 },
-          ],
+    () => data?.orb.stage_bars ?? [],
     [data?.orb.stage_bars],
   )
   const mobileRings = useMemo(
-    () =>
-      data?.mobile.rings?.length
-        ? data.mobile.rings
-        : [
-            { label: 'Sync Health', value: 98, maxValue: 100, color: '#38bdf8' },
-            { label: 'Push Delivery', value: 99, maxValue: 100, color: '#4cc38a' },
-            { label: 'Devices Ready', value: 100, maxValue: 100, color: '#f5a623' },
-          ],
+    () => data?.mobile.rings ?? [],
     [data?.mobile.rings],
   )
   const mobileBars = useMemo(
-    () =>
-      data?.mobile.latency_bars?.length
-        ? data.mobile.latency_bars
-        : [
-            { metric: 'LAN RTT', ms: 28 },
-            { metric: 'Auth Ping', ms: 18 },
-            { metric: 'State Sync', ms: 44 },
-            { metric: 'Push Relay', ms: 55 },
-          ],
+    () => data?.mobile.latency_bars ?? [],
     [data?.mobile.latency_bars],
   )
 
@@ -443,20 +419,26 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({ backendUrl, 
             </div>
           </div>
 
-          <div className="rounded-xl border border-white/[0.06] bg-black/30 p-3 min-h-[190px]">
-            <BarChart
-              data={orbBars}
-              xDataKey="stage"
-              aspectRatio="2.4 / 1"
-              margin={{ top: 18, right: 16, bottom: 34, left: 16 }}
-            >
-              <Grid horizontal />
-              <Bar dataKey="latency_ms" fill="#f5a623" lineCap="round" minBarHeight={6} />
-              <BarXAxis showAllLabels />
-              <ChartTooltip
-                rows={(point) => [{ color: '#f5a623', label: 'Latency (ms)', value: Number(point.latency_ms ?? 0) }]}
-              />
-            </BarChart>
+          <div className="rounded-xl border border-white/[0.06] bg-black/30 p-3 min-h-[190px] flex items-center justify-center">
+            {orbBars.length > 0 ? (
+              <div className="w-full">
+                <BarChart
+                  data={orbBars}
+                  xDataKey="stage"
+                  aspectRatio="2.4 / 1"
+                  margin={{ top: 18, right: 16, bottom: 34, left: 16 }}
+                >
+                  <Grid horizontal />
+                  <Bar dataKey="latency_ms" fill="#f5a623" lineCap="round" minBarHeight={6} />
+                  <BarXAxis showAllLabels />
+                  <ChartTooltip
+                    rows={(point) => [{ color: '#f5a623', label: 'Latency (ms)', value: Number(point.latency_ms ?? 0) }]}
+                  />
+                </BarChart>
+              </div>
+            ) : (
+              <span className="text-[12px] text-white/45">No voice pipeline telemetry recorded yet.</span>
+            )}
           </div>
         </section>
 
@@ -476,21 +458,27 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({ backendUrl, 
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-center">
-            <div className="sm:col-span-5 rounded-xl border border-white/[0.06] bg-black/30 p-3 flex flex-col items-center justify-center">
-              <RingChart data={mobileRings} size={172} strokeWidth={11} ringGap={5} baseInnerRadius={40}>
-                {mobileRings.map((ring, idx) => (
-                  <Ring key={ring.label} index={idx} color={ring.color} />
-                ))}
-                <RingCenter defaultLabel="Mobile" suffix="%" />
-              </RingChart>
-              <div className="flex flex-wrap justify-center gap-x-3 gap-y-1 mt-2 text-[10.5px] text-white/65">
-                {mobileRings.map((r) => (
-                  <span key={r.label} className="inline-flex items-center gap-1">
-                    <span className="size-2 rounded-full" style={{ backgroundColor: r.color }} />
-                    {r.label}: {r.value}%
-                  </span>
-                ))}
-              </div>
+            <div className="sm:col-span-5 rounded-xl border border-white/[0.06] bg-black/30 p-3 flex flex-col items-center justify-center min-h-[210px]">
+              {mobileRings.length > 0 ? (
+                <>
+                  <RingChart data={mobileRings} size={172} strokeWidth={11} ringGap={5} baseInnerRadius={40}>
+                    {mobileRings.map((ring, idx) => (
+                      <Ring key={ring.label} index={idx} color={ring.color} />
+                    ))}
+                    <RingCenter defaultLabel="Mobile" suffix="%" centerMode="average" />
+                  </RingChart>
+                  <div className="flex flex-wrap justify-center gap-x-3 gap-y-1 mt-2 text-[10.5px] text-white/65">
+                    {mobileRings.map((r) => (
+                      <span key={r.label} className="inline-flex items-center gap-1">
+                        <span className="size-2 rounded-full" style={{ backgroundColor: r.color }} />
+                        {r.label}: {r.value}%
+                      </span>
+                    ))}
+                  </div>
+                </>
+              ) : (
+                <span className="text-[12px] text-white/45">No mobile telemetry yet.</span>
+              )}
             </div>
 
             <div className="sm:col-span-7 space-y-2.5">
@@ -515,20 +503,26 @@ export const PerformancePanel: React.FC<PerformancePanelProps> = ({ backendUrl, 
                 </div>
               </div>
 
-              <div className="rounded-xl border border-white/[0.06] bg-black/30 p-3 min-h-[135px]">
-                <BarChart
-                  data={mobileBars}
-                  xDataKey="metric"
-                  aspectRatio="2.4 / 1"
-                  margin={{ top: 14, right: 12, bottom: 30, left: 12 }}
-                >
-                  <Grid horizontal />
-                  <Bar dataKey="ms" fill="#38bdf8" lineCap="round" minBarHeight={6} />
-                  <BarXAxis showAllLabels />
-                  <ChartTooltip
-                    rows={(point) => [{ color: '#38bdf8', label: 'Latency (ms)', value: Number(point.ms ?? 0) }]}
-                  />
-                </BarChart>
+              <div className="rounded-xl border border-white/[0.06] bg-black/30 p-3 min-h-[135px] flex items-center justify-center">
+                {mobileBars.length > 0 ? (
+                  <div className="w-full">
+                    <BarChart
+                      data={mobileBars}
+                      xDataKey="metric"
+                      aspectRatio="2.4 / 1"
+                      margin={{ top: 14, right: 12, bottom: 30, left: 12 }}
+                    >
+                      <Grid horizontal />
+                      <Bar dataKey="ms" fill="#38bdf8" lineCap="round" minBarHeight={6} />
+                      <BarXAxis showAllLabels />
+                      <ChartTooltip
+                        rows={(point) => [{ color: '#38bdf8', label: 'Latency (ms)', value: Number(point.ms ?? 0) }]}
+                      />
+                    </BarChart>
+                  </div>
+                ) : (
+                  <span className="text-[12px] text-white/45">No latency samples yet.</span>
+                )}
               </div>
             </div>
           </div>

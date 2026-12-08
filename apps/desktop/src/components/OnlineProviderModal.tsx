@@ -31,6 +31,12 @@ const getProviderMeta = (providerId: string) => {
         endpointLabel: 'Google Gemini (generativelanguage.googleapis.com)',
         validatingText: 'Validating API credentials with Google Gemini…',
       }
+    case 'nvidia':
+      return {
+        placeholder: 'Enter nvapi-... NVIDIA NIM API key',
+        endpointLabel: 'NVIDIA NIM (integrate.api.nvidia.com)',
+        validatingText: 'Validating API credentials with NVIDIA NIM…',
+      }
     default:
       return {
         placeholder: 'Enter xai-... API key',
@@ -46,6 +52,8 @@ const formatModelOptionLabel = (providerId: string, modelName: string): string =
     if (modelName === 'deepseek-reasoner') return 'Pro (deepseek-reasoner — DeepSeek-R1)'
   }
   if (providerId === 'gemini') {
+    if (modelName === 'gemini-3.5-flash-lite') return 'Flash Lite (gemini-3.5-flash-lite)'
+    if (modelName === 'gemini-3.5-flash') return 'Flash 3.5 (gemini-3.5-flash)'
     if (modelName === 'gemini-2.5-flash') return 'Flash (gemini-2.5-flash)'
     if (modelName === 'gemini-2.5-pro') return 'Pro (gemini-2.5-pro)'
   }
@@ -101,7 +109,25 @@ export const OnlineProviderModal: React.FC<OnlineProviderModalProps> = ({
       healthy: false,
       health_status: 'unconfigured',
       status_detail: 'API key not configured',
-      models: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'],
+      models: ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-2.5-flash', 'gemini-2.5-pro'],
+      active_model: null,
+    },
+    {
+      id: 'nvidia',
+      name: 'NVIDIA NIM',
+      description: 'NVIDIA Nemotron 3.5 & MiniMax cloud endpoints.',
+      implemented: true,
+      configured: false,
+      masked_key: null,
+      healthy: false,
+      health_status: 'unconfigured',
+      status_detail: 'API key not configured',
+      models: [
+        'nvidia/nemotron-3.5-super-vl-120b-a12b',
+        'nvidia/nemotron-3.5-lightning-30b-a3b',
+        'nvidia/nemotron-3.5-bolt-e4b',
+        'minimaxai/minimax-m3.1-flash',
+      ],
       active_model: null,
     },
   ]

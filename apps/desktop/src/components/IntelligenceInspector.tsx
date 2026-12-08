@@ -83,6 +83,7 @@ export const IntelligenceInspector: React.FC<IntelligenceInspectorProps> = ({
 
   const [capabilities, setCapabilities] = useState<CapabilityDTO[]>([])
   const [opState, setOpState] = useState<Record<string, unknown>>({})
+  const [systemProfile, setSystemProfile] = useState<Record<string, any> | null>(null)
   const [limitations, setLimitations] = useState<string[]>([])
   const [capHistory, setCapHistory] = useState<CapabilityEventDTO[]>([])
   const [obsData, setObsData] = useState<Record<string, any> | null>(null)
@@ -136,6 +137,7 @@ export const IntelligenceInspector: React.FC<IntelligenceInspectorProps> = ({
           const sm = data.self_model || {}
           setCapabilities(Array.isArray(sm.capabilities) ? sm.capabilities : [])
           setOpState(sm.operational_state || {})
+          setSystemProfile(sm.system_profile || null)
           setLimitations(Array.isArray(sm.limitations) ? sm.limitations : [])
           setCapHistory(Array.isArray(data.history) ? data.history : [])
         }
@@ -524,6 +526,80 @@ export const IntelligenceInspector: React.FC<IntelligenceInspectorProps> = ({
               </div>
             </div>
           </div>
+
+          {/* Host System & Hardware */}
+          {systemProfile && (
+            <div className="p-3 rounded-lg bg-secondary/30 border border-border space-y-2 text-[11.5px]">
+              <div className="text-[11px] font-semibold text-foreground/90 uppercase tracking-wider">
+                Host System &amp; Hardware
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
+                <div>
+                  <span className="text-muted-foreground">OS: </span>
+                  <span className="text-foreground">
+                    {String(systemProfile.os_name || '')} {String(systemProfile.os_release || '')} ({String(systemProfile.architecture || '')})
+                  </span>
+                </div>
+                <div>
+                  <span className="text-muted-foreground">CPU: </span>
+                  <span className="text-foreground">
+                    {String(systemProfile.cpu_name || 'Unknown')} ({String(systemProfile.cpu_cores_physical || 0)}C/{String(systemProfile.cpu_cores_logical || 0)}T)
+                  </span>
+                </div>
+                <div>
+                  <span className="text-muted-foreground">RAM: </span>
+                  <span className="text-foreground">
+                    {Number(systemProfile.ram_available_gb || 0).toFixed(1)} / {Number(systemProfile.ram_total_gb || 0).toFixed(1)} GB free
+                  </span>
+                </div>
+                <div>
+                  <span className="text-muted-foreground">GPU: </span>
+                  <span className="text-foreground">
+                    {Array.isArray(systemProfile.gpus) && systemProfile.gpus.length > 0
+                      ? systemProfile.gpus
+                          .map((g: any) =>
+                            g.vram_total_mb ? `${g.name} (${g.vram_total_mb} MB)` : String(g.name || 'GPU')
+                          )
+                          .join(', ')
+                      : 'None detected'}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-muted-foreground">Storage: </span>
+                  <span className="text-foreground">
+                    {Array.isArray(systemProfile.disks) && systemProfile.disks.length > 0
+                      ? systemProfile.disks
+                          .slice(0, 3)
+                          .map((d: any) => `${d.mount} ${Number(d.free_gb || 0).toFixed(0)}/${Number(d.total_gb || 0).toFixed(0)} GB`)
+                          .join(', ')
+                      : 'Unknown'}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-muted-foreground">Displays: </span>
+                  <span className="text-foreground">
+                    {Array.isArray(systemProfile.displays) && systemProfile.displays.length > 0
+                      ? systemProfile.displays.map((d: any) => `${d.width}x${d.height}`).join(', ')
+                      : 'Unknown'}
+                  </span>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-3 pt-1 border-t border-border/60 text-[11px] font-mono text-muted-foreground">
+                <span>
+                  Runtimes:{' '}
+                  {systemProfile.installed_runtimes
+                    ? Object.keys(systemProfile.installed_runtimes).sort().join(', ') || 'none'
+                    : 'none'}
+                </span>
+                <span>
+                  Coding CLIs:{' '}
+                  {Array.isArray(systemProfile.installed_coding_clis) && systemProfile.installed_coding_clis.length > 0
+                    ? systemProfile.installed_coding_clis.join(', ')
+                    : 'none'}
+                </span>
+              </div>
+            </div>
+          )}
 
           {/* Capabilities */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 max-h-[260px] overflow-y-auto pr-1">
