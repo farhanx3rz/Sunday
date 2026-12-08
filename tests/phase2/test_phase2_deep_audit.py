@@ -181,7 +181,7 @@ async def test_audit_cancellation_and_timeout_recovery():
 
     async def slow_or_fast(args: _AuditIn, ctx: Any) -> _AuditOut:
         if args.x == 99:
-            await asyncio.sleep(1.0)
+            await asyncio.sleep(2.0)
         return _AuditOut(ok=True, calls=args.x)
 
     reg.register(
@@ -212,6 +212,7 @@ async def test_audit_cancellation_and_timeout_recovery():
         ActionProposal(tool_id="audit.timed", arguments={"x": 99}),
         task_id=task_id,
         step_id="s_can",
+        timeout_seconds=5.0,
         cancellation_event=ev,
         extra_context={},
     )
