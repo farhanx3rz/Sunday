@@ -378,8 +378,9 @@ class TestDualEnforcementStateReporting:
 
     def test_untrusted_enforced_when_appcontainer_supported(self):
         """When AppContainer is available and lock is requested, untrusted state must be ENFORCED."""
-        with patch("sunday.core.process_isolation.AppContainerIsolator.is_supported", return_value=True):
-            status = WindowsFirewallManager.get_enforcement_status(requested_lock="locked")
+        with patch.object(WindowsFirewallManager, "is_windows", return_value=True):
+            with patch("sunday.core.process_isolation.AppContainerIsolator.is_supported", return_value=True):
+                status = WindowsFirewallManager.get_enforcement_status(requested_lock="locked")
         assert status["untrusted_enforcement_state"] == EnforcementState.ENFORCED.value
         assert status["untrusted_enforcement_mechanism"] == "APPCONTAINER_ZERO_NETWORK"
 

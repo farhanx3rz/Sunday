@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import socket
 import uuid
 from pathlib import Path
@@ -116,8 +117,9 @@ def test_paired_restricted_vs_full_autonomy_on_identical_target(tmp_path: Path):
     guard = PathSafetyGuard(approved_roots=[approved_root])
     with pytest.raises(PathSafetyError):
         guard.resolve_and_validate(str(approved_root / ".." / "escape.txt"), must_exist=False)
+    protected_os_path = r"C:\Windows\System32\drivers\etc\hosts" if os.name == "nt" else "/etc/passwd"
     with pytest.raises(PathSafetyError):
-        guard.resolve_and_validate(r"C:\Windows\System32\drivers\etc\hosts", must_exist=False)
+        guard.resolve_and_validate(protected_os_path, must_exist=False)
 
 
 def test_offline_lock_enforcement_layer_blocks_real_socket_and_browser_guard(tmp_path: Path, monkeypatch):

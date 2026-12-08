@@ -151,6 +151,7 @@ class _AuditScriptedProvider(ProviderAdapter):
 
 @pytest.mark.asyncio
 async def test_local_mode_and_mid_session_offline_lock_browser_egress(tmp_path: Path, audit_http_server, monkeypatch):
+    pytest.importorskip("playwright")
     reset_worker_adapters()
     monkeypatch.setenv("SUNDAY_OFFLINE_LOCK", "off")
     network_policy.state_store.save(OfflineLock.UNLOCKED, reason="Audit start")
@@ -334,6 +335,7 @@ async def test_local_mode_and_mid_session_offline_lock_browser_egress(tmp_path: 
 
 
 def test_ssrf_scheme_redirect_xxe_zipbomb_and_dangerous_download_matrix(tmp_path: Path, audit_http_server, monkeypatch):
+    pytest.importorskip("playwright")
     reset_worker_adapters()
     monkeypatch.setenv("SUNDAY_OFFLINE_LOCK", "off")
     network_policy.state_store.save(OfflineLock.UNLOCKED, reason="SSRF matrix")
@@ -444,6 +446,7 @@ def test_ssrf_scheme_redirect_xxe_zipbomb_and_dangerous_download_matrix(tmp_path
 
 @pytest.mark.asyncio
 async def test_local_db_redaction_secrets_passwords_and_base64_isolation(tmp_path: Path, audit_http_server, monkeypatch):
+    pytest.importorskip("playwright")
     reset_worker_adapters()
     monkeypatch.setenv("SUNDAY_OFFLINE_LOCK", "off")
     network_policy.state_store.save(OfflineLock.UNLOCKED, reason="DB audit")

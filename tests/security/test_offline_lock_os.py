@@ -361,11 +361,12 @@ class TestWindowsFirewallEnforcementState:
 
     def test_apply_firewall_block_requires_elevation(self):
         """apply_firewall_block() must refuse gracefully in non-elevated session."""
-        result = WindowsFirewallManager.apply_firewall_block()
-        if not WindowsFirewallManager.is_elevated():
-            assert result["success"] is False
-            reason = result.get("reason", "")
-            assert "Administrator" in reason or "elevation" in reason.lower() or "dedicated" in reason
+        with patch.object(WindowsFirewallManager, "is_windows", return_value=True):
+            with patch.object(WindowsFirewallManager, "is_elevated", return_value=False):
+                result = WindowsFirewallManager.apply_firewall_block()
+                assert result["success"] is False
+                reason = result.get("reason", "")
+                assert "Administrator" in reason or "elevation" in reason.lower() or "dedicated" in reason
 
     def test_verify_rule_active_false_no_rule_installed(self):
         """With no rule installed, verify_rule_active() returns False."""
@@ -388,11 +389,12 @@ class TestWindowsFirewallEnforcementState:
 
     def test_enforced_state_mocked_elevated_with_rule(self):
         """When elevated AND rule is active, state must be ENFORCED."""
-        with patch.object(WindowsFirewallManager, "is_elevated", return_value=True):
-            with patch.object(WindowsFirewallManager, "get_target_program_path", return_value=r"C:\\Sunday\\SundayPcWorker.exe"):
-                with patch.object(WindowsFirewallManager, "verify_rule_active", return_value=True):
-                    status = WindowsFirewallManager.get_enforcement_status(requested_lock="locked")
-                    assert status["enforcement_state"] == EnforcementState.ENFORCED.value
+        with patch.object(WindowsFirewallManager, "is_windows", return_value=True):
+            with patch.object(WindowsFirewallManager, "is_elevated", return_value=True):
+                with patch.object(WindowsFirewallManager, "get_target_program_path", return_value=r"C:\\Sunday\\SundayPcWorker.exe"):
+                    with patch.object(WindowsFirewallManager, "verify_rule_active", return_value=True):
+                        status = WindowsFirewallManager.get_enforcement_status(requested_lock="locked")
+                        assert status["enforcement_state"] == EnforcementState.ENFORCED.value
 
 
 # ===========================================================================

@@ -488,10 +488,12 @@ async def test_restricted_vs_full_autonomy_permission_broker_and_run_command():
     assert res_restricted_cmd.success is False
     assert res_restricted_cmd.error is not None and res_restricted_cmd.error.code == "permission_denied"
 
-    d_list_prop = ActionProposal(tool_id="files.list_directory", arguments={"path": "D:\\"})
+    outside_path = "D:\\" if os.name == "nt" else "/tmp"
+    approved_root = "C:\\Users\\Farhan\\Desktop\\Sunday" if os.name == "nt" else "/var/sunday-workspace"
+    d_list_prop = ActionProposal(tool_id="files.list_directory", arguments={"path": outside_path})
     res_restricted_drive = broker.check_tool(
         d_list_prop,
-        {"autonomy_mode": "restricted", "approved_roots": ["C:\\Users\\Farhan\\Desktop\\Sunday"]},
+        {"autonomy_mode": "restricted", "approved_roots": [approved_root]},
     )
     assert res_restricted_drive.decision == PolicyDecision.DENY
 
@@ -545,10 +547,10 @@ async def test_restricted_vs_full_autonomy_permission_broker_and_run_command():
     assert res_full_cmd.output["return_code"] == 0
     assert "ok" in res_full_cmd.output["stdout"]
 
-    existing_drive = "D:\\" if os.path.exists("D:\\") else "C:\\Users"
+    existing_drive = ("D:\\" if os.path.exists("D:\\") else "C:\\Users") if os.name == "nt" else "/tmp"
     drive_prop = ActionProposal(tool_id="files.list_directory", arguments={"path": existing_drive})
     res_full_drive = broker.check_tool(
         drive_prop,
-        {"autonomy_mode": "full_autonomy", "approved_roots": ["C:\\Users\\Farhan\\Desktop\\Sunday"]},
+        {"autonomy_mode": "full_autonomy", "approved_roots": [approved_root]},
     )
     assert res_full_drive.decision == PolicyDecision.ALLOW

@@ -39,6 +39,9 @@ class _TransportBoundaryRecorder:
             except ValueError:
                 return str(host).lower() == "localhost"
 
+        def is_unix_socket(sock: socket.socket) -> bool:
+            return getattr(sock, "family", None) == getattr(socket, "AF_UNIX", -1)
+
         def blocked_getaddrinfo(*args: Any, **kwargs: Any) -> Any:
             if args and is_loopback(args[0]):
                 return original_getaddrinfo(*args, **kwargs)
@@ -46,12 +49,14 @@ class _TransportBoundaryRecorder:
             raise AssertionError("strict-LOCAL request attempted DNS resolution")
 
         def blocked_connect(sock: socket.socket, address: Any) -> Any:
-            if is_loopback(address):
+            if is_unix_socket(sock) or is_loopback(address):
                 return original_connect(sock, address)
             self.attempts.append({"kind": "connect", "url": repr(address), "headers": "", "payload": ""})
             raise AssertionError("strict-LOCAL request attempted outbound socket connection")
 
         def blocked_send(sock: socket.socket, data: Any, *args: Any, **kwargs: Any) -> Any:
+            if is_unix_socket(sock):
+                return original_send(sock, data, *args, **kwargs)
             try:
                 if is_loopback(sock.getpeername()):
                     return original_send(sock, data, *args, **kwargs)
@@ -61,6 +66,8 @@ class _TransportBoundaryRecorder:
             raise AssertionError("strict-LOCAL request attempted outbound socket send")
 
         def blocked_sendall(sock: socket.socket, data: Any, *args: Any, **kwargs: Any) -> Any:
+            if is_unix_socket(sock):
+                return original_sendall(sock, data, *args, **kwargs)
             try:
                 if is_loopback(sock.getpeername()):
                     return original_sendall(sock, data, *args, **kwargs)
