@@ -1,14 +1,11 @@
 import {
-  Activity,
-  AlertCircle,
   ArrowUpRight,
   AudioLines,
   Bell,
   Check,
-  CheckCircle2,
   ChevronDown,
-  ChevronRight,
   Code2,
+  Copy,
   FileText,
   Layers,
   LayoutGrid,
@@ -26,11 +23,56 @@ import {
   Volume2,
   VolumeX,
   X,
-  XCircle,
 } from 'lucide-react'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { isPastLogTask, isPriorSessionTask, parseUtcDate, type AutonomyMode, type Mode, type NavSection, type Task, type WsEventEntry } from '../types'
+import { encodeWav } from '../lib/audio'
+import { cn } from '../lib/utils'
+import {
+  isPastLogTask,
+  isPriorSessionTask,
+  parseUtcDate,
+  type AutonomyMode,
+  type Mode,
+  type NavSection,
+  type Task,
+  type WsEventEntry,
+} from '../types'
 import { MarkdownContent } from './MarkdownContent'
+import { Alert } from './ui/alert'
+import { Badge } from './ui/badge'
+import { Button } from './ui/button'
+import {
+  Attachment,
+  AttachmentAction,
+  AttachmentActions,
+  AttachmentContent,
+  AttachmentDescription,
+  AttachmentGroup,
+  AttachmentMedia,
+  AttachmentTitle,
+  Bubble,
+  BubbleContent,
+  Message,
+  MessageContent,
+  MessageFooter,
+  MessageHeader,
+  MessageScroller,
+  MessageScrollerButton,
+  MessageScrollerContent,
+  MessageScrollerItem,
+  MessageScrollerProvider,
+  MessageScrollerViewport,
+} from './ui/chat'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuGroupLabel,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from './ui/dropdown-menu'
+import { Popover, PopoverContent, PopoverTrigger } from './ui/popover'
 
 export interface ConversationAttachment {
   id: string
@@ -204,35 +246,6 @@ const VAD_SILENCE_THRESHOLD = 0.012
 const VAD_SILENCE_HANGOVER_MS = 1000
 const VAD_MIN_SPEECH_MS = 260
 
-function encodeWav(buffers: Float32Array[], sampleRate: number): Blob {
-  const frames = buffers.reduce((total, item) => total + item.length, 0)
-  const bytes = new ArrayBuffer(44 + frames * 2)
-  const view = new DataView(bytes)
-  const write = (offset: number, value: string) =>
-    [...value].forEach((char, index) => view.setUint8(offset + index, char.charCodeAt(0)))
-  write(0, 'RIFF')
-  view.setUint32(4, 36 + frames * 2, true)
-  write(8, 'WAVE')
-  write(12, 'fmt ')
-  view.setUint32(16, 16, true)
-  view.setUint16(20, 1, true)
-  view.setUint16(22, 1, true)
-  view.setUint32(24, sampleRate, true)
-  view.setUint32(28, sampleRate * 2, true)
-  view.setUint16(32, 2, true)
-  view.setUint16(34, 16, true)
-  write(36, 'data')
-  view.setUint32(40, frames * 2, true)
-  let cursor = 44
-  for (const buffer of buffers) {
-    for (const sample of buffer) {
-      view.setInt16(cursor, Math.max(-1, Math.min(1, sample)) * 0x7fff, true)
-      cursor += 2
-    }
-  }
-  return new Blob([bytes], { type: 'audio/wav' })
-}
-
 const readFileAsDataUrl = (file: File): Promise<string> =>
   new Promise((resolve, reject) => {
     const reader = new FileReader()
@@ -273,166 +286,6 @@ function formatCapabilityBadges(name: string, capabilities: string[] = [], isOnl
   return tags.length > 0 ? `${scope} · ${tags.join(', ')}` : scope
 }
 
-function stageBadgeClass(stage: string): string {
-  const s = stage.toUpperCase()
-  if (s === 'COMPLETED' || s === 'APPROVED') {
-    return 'bg-emerald-500/15 text-emerald-300 border-emerald-400/30'
-  }
-  if (s === 'FAILED' || s === 'ERROR' || s === 'REJECTED') {
-    return 'bg-rose-500/15 text-rose-300 border-rose-400/30'
-  }
-  if (s === 'WAITING_APPROVAL' || s === 'REPLAN') {
-    return 'bg-amber-500/15 text-amber-200 border-amber-400/30'
-  }
-  if (s === 'STARTED' || s === 'ACT' || s === 'CHECK_POLICY') {
-    return 'bg-sky-500/15 text-sky-300 border-sky-400/30'
-  }
-  if (s === 'UNDERSTAND' || s === 'RECALL' || s === 'PLAN' || s === 'OBSERVE' || s === 'EVALUATE' || s === 'SYNTHESIZE') {
-    return 'bg-white/[0.04] text-white/75 border-white/[0.12]'
-  }
-  return 'bg-white/[0.05] text-white/70 border-white/[0.1]'
-}
-
-function isExecutionActive(status: string): boolean {
-  return ['created', 'planning', 'queued', 'running', 'verifying', 'waiting_approval'].includes(status.toLowerCase())
-}
-
-function LiveExecutionCard({
-  execution,
-  onSelectTask,
-}: {
-  execution: LiveTaskExecution
-  onSelectTask?: (taskId: string) => void
-}) {
-  const active = isExecutionActive(execution.status)
-  const [userExpanded, setUserExpanded] = useState<boolean | null>(null)
-  const expanded = userExpanded !== null ? userExpanded : active
-  const latestStep = execution.steps[execution.steps.length - 1]
-  const statusLow = execution.status.toLowerCase()
-
-  const headline = active
-    ? latestStep?.summary || 'Executing command via Orchestrator…'
-    : statusLow === 'completed'
-      ? `Completed in ${execution.elapsedSeconds != null ? `${execution.elapsedSeconds.toFixed(1)}s` : 'done'}`
-      : statusLow === 'waiting_approval'
-        ? 'Waiting for explicit approval in Approvals tray'
-        : `Execution ${execution.status}`
-
-  return (
-    <div
-      data-testid="conversation-live-activity"
-      hidden
-      className="hidden"
-      aria-hidden="true"
-    >
-      <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 bg-[#13131b]">
-        <button
-          type="button"
-          onClick={() => setUserExpanded((prev) => (prev === null ? !active : !prev))}
-          className="flex items-center gap-2 min-w-0 text-left flex-1"
-          aria-expanded={expanded}
-        >
-          {expanded ? (
-            <ChevronDown size={13} className="text-white/50 shrink-0" />
-          ) : (
-            <ChevronRight size={13} className="text-white/50 shrink-0" />
-          )}
-          {active ? (
-            <span className="inline-flex rounded-full size-2.5 bg-[#f5a623] shrink-0" />
-          ) : statusLow === 'completed' ? (
-            <CheckCircle2 size={15} strokeWidth={1.5} className="text-[#4cc38a] shrink-0" />
-          ) : statusLow === 'waiting_approval' ? (
-            <AlertCircle size={15} strokeWidth={1.5} className="text-[#f5a623] shrink-0" />
-          ) : (
-            <XCircle size={15} strokeWidth={1.5} className="text-[#e5484d] shrink-0" />
-          )}
-          <span className="text-[13px] font-medium text-foreground truncate">{headline}</span>
-        </button>
-
-        <div className="flex items-center gap-2 shrink-0 text-[11.5px] font-mono text-muted-foreground tabular-nums">
-          {execution.operatingMode && (
-            <span className="px-2 py-0.5 rounded-md border border-border bg-secondary text-foreground capitalize">
-              {execution.operatingMode}
-            </span>
-          )}
-          {execution.elapsedSeconds != null && <span>{execution.elapsedSeconds.toFixed(1)}s</span>}
-          {execution.steps.length > 0 && <span>{execution.steps.length} steps</span>}
-          {onSelectTask && execution.taskId && (
-            <button
-              type="button"
-              onClick={() => onSelectTask(execution.taskId)}
-              title="Inspect in Current Task & Command panel"
-              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md border border-border bg-secondary hover:bg-[#2a2a2d] text-foreground transition-colors font-sans font-medium"
-            >
-              <span>Inspect</span>
-              <ArrowUpRight size={12} strokeWidth={1.5} />
-            </button>
-          )}
-        </div>
-      </div>
-
-      {expanded && (
-        <div className="px-3.5 py-1 border-t border-border divide-y divide-border max-h-60 overflow-y-auto">
-          {execution.steps.length === 0 ? (
-            <div className="flex items-center gap-2 text-[12px] text-muted-foreground py-2">
-              <Activity size={14} strokeWidth={1.5} className="text-[#f5a623] shrink-0" />
-              <span>Dispatching command to Sunday Orchestrator…</span>
-            </div>
-          ) : (
-            execution.steps.map((step) => (
-              <div
-                key={step.id}
-                className="text-[12px] leading-snug py-2"
-              >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex flex-wrap items-center gap-2 min-w-0">
-                    <span
-                      className={`text-[11px] font-mono font-medium px-2 py-0.5 rounded-md border shrink-0 ${stageBadgeClass(step.stage)}`}
-                    >
-                      {step.stage}
-                    </span>
-                    {step.toolId && (
-                      <span className="text-[10.5px] font-mono px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-200/90 border border-amber-400/20 shrink-0">
-                        {step.toolId}
-                      </span>
-                    )}
-                    <span className="text-white/85 break-words">{step.summary}</span>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0 tabular-nums">
-                    {step.verificationOutcome && (
-                      <span
-                        className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${
-                          step.verificationOutcome === 'SUCCESS'
-                            ? 'bg-emerald-500/15 text-emerald-300'
-                            : 'bg-rose-500/15 text-rose-300'
-                        }`}
-                      >
-                        {step.verificationOutcome}
-                      </span>
-                    )}
-                    <span className="text-[11px] font-mono text-white/40">
-                      {parseUtcDate(step.timestamp).toLocaleTimeString([], {
-                        hour: '2-digit',
-                        minute: '2-digit',
-                        second: '2-digit',
-                      })}
-                    </span>
-                  </div>
-                </div>
-                {step.resultSummary && (
-                  <div className="mt-1 pl-1 text-[11px] font-mono text-white/55 break-all">
-                    {step.resultSummary}
-                  </div>
-                )}
-              </div>
-            ))
-          )}
-        </div>
-      )}
-    </div>
-  )
-}
-
 export const ConversationPanel = memo(function ConversationPanel({
   enabled,
   voiceAvailable,
@@ -468,11 +321,9 @@ export const ConversationPanel = memo(function ConversationPanel({
   const [taskHint, setTaskHint] = useState<'auto' | 'vision' | 'reasoning' | 'coding'>('auto')
   const [toolScope, setToolScope] = useState<ToolScope>('all')
   const [activeCapability, setActiveCapability] = useState<CapabilityWorkflow['id'] | null>(null)
-  const [sundayMenuOpen, setSundayMenuOpen] = useState(false)
-  const [settingsOpen, setSettingsOpen] = useState(false)
   const [notificationsOpen, setNotificationsOpen] = useState(false)
-  const [plusMenuOpen, setPlusMenuOpen] = useState(false)
-  const [toolsMenuOpen, setToolsMenuOpen] = useState(false)
+  const [toolsOpen, setToolsOpen] = useState(false)
+  const [copiedTurnIdx, setCopiedTurnIdx] = useState<number | null>(null)
   const [dragActive, setDragActive] = useState(false)
   const [attachmentError, setAttachmentError] = useState<string | null>(null)
   const panelRef = useRef<HTMLElement>(null)
@@ -490,7 +341,6 @@ export const ConversationPanel = memo(function ConversationPanel({
   const [voiceError, setVoiceError] = useState<string | null>(null)
 
   const fileInputRef = useRef<HTMLInputElement>(null)
-  const threadRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
   // Shared audio capture refs
@@ -544,44 +394,6 @@ export const ConversationPanel = memo(function ConversationPanel({
   }, [])
 
   useEffect(() => releaseAudio, [releaseAudio])
-
-  // Close anchored dropdown menus and notification popover on Escape or outside click
-  useEffect(() => {
-    if (!sundayMenuOpen && !settingsOpen && !notificationsOpen && !plusMenuOpen && !toolsMenuOpen) {
-      return
-    }
-    const handlePointerDown = (e: PointerEvent) => {
-      if (panelRef.current && !panelRef.current.contains(e.target as Node)) {
-        setSundayMenuOpen(false)
-        setSettingsOpen(false)
-        setNotificationsOpen(false)
-        setPlusMenuOpen(false)
-        setToolsMenuOpen(false)
-      }
-    }
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setSundayMenuOpen(false)
-        setSettingsOpen(false)
-        setNotificationsOpen(false)
-        setPlusMenuOpen(false)
-        setToolsMenuOpen(false)
-      }
-    }
-    document.addEventListener('pointerdown', handlePointerDown)
-    document.addEventListener('keydown', handleKeyDown)
-    return () => {
-      document.removeEventListener('pointerdown', handlePointerDown)
-      document.removeEventListener('keydown', handleKeyDown)
-    }
-  }, [sundayMenuOpen, settingsOpen, notificationsOpen, plusMenuOpen, toolsMenuOpen])
-
-  // Auto-scroll to bottom on new turns or streaming tokens
-  useEffect(() => {
-    const el = threadRef.current
-    if (!el) return
-    el.scrollTop = el.scrollHeight
-  }, [turns, streaming])
 
   // Auto-resize composer textarea
   useEffect(() => {
@@ -858,8 +670,6 @@ export const ConversationPanel = memo(function ConversationPanel({
   useEffect(() => {
     if (dictationState !== 'listening') return
     const runId = dictationRunRef.current
-    let stablePrefix = ''
-    let lastCommittedSampleIndex = 0
 
     const timer = window.setInterval(() => {
       if (
@@ -1025,9 +835,10 @@ export const ConversationPanel = memo(function ConversationPanel({
   return (
     <section
       ref={panelRef}
-      className={`obsidian-card rounded-2xl overflow-visible mb-5 xl:mb-0 transition flex flex-col ${
-        dragActive ? 'ring-1 ring-white/30 bg-white/[0.03]' : ''
-      }`}
+      className={cn(
+        'rounded-xl border border-border bg-card flex flex-col transition-colors duration-150 ease-sunday',
+        dragActive && 'border-white/[0.28] bg-secondary/40',
+      )}
       onDragOver={(e) => {
         e.preventDefault()
         if (!dragActive) setDragActive(true)
@@ -1042,81 +853,64 @@ export const ConversationPanel = memo(function ConversationPanel({
       }}
     >
       {/* Top Header Bar */}
-      <div className="relative flex flex-wrap items-center justify-between gap-2.5 px-4 py-3 bg-black/35 border-b border-white/[0.08] rounded-t-2xl">
-        {/* Left Cluster: Sunday menu + Local/Worker + Autonomy Pill */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-3 bg-sidebar border-b border-border rounded-t-xl">
+        {/* Left Cluster: Sunday menu + Worker badge + Autonomy Pill */}
         <div className="flex items-center gap-2 flex-wrap">
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => {
-                setSundayMenuOpen((v) => !v)
-                setSettingsOpen(false)
-                setNotificationsOpen(false)
-              }}
-              aria-expanded={sundayMenuOpen}
-              className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-[15px] font-semibold tracking-[-0.015em] text-white hover:bg-white/[0.05] active:scale-[0.98] transition cursor-pointer"
-            >
-              <span>Sunday</span>
-              <ChevronDown size={14} className="text-white/55" />
-            </button>
-
-            {sundayMenuOpen && (
-              <div className="absolute left-0 mt-1.5 w-52 rounded-xl border border-white/[0.1] bg-[#13131a] p-1.5 shadow-2xl z-30">
-                {onClearConversation && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onClearConversation()
-                      setActiveCapability(null)
-                      setSundayMenuOpen(false)
-                    }}
-                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[12px] text-white/85 hover:bg-white/[0.06] text-left"
-                  >
-                    <RotateCcw size={13} className="text-white/55" />
-                    New Conversation
-                  </button>
-                )}
-                <button
-                  type="button"
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <Button variant="ghost" size="sm" className="px-2.5 text-[14px] font-medium text-foreground">
+                  <span>Sunday</span>
+                  <ChevronDown size={14} strokeWidth={1.5} className="text-muted-foreground" />
+                </Button>
+              }
+            />
+            <DropdownMenuContent align="start" className="w-52">
+              {onClearConversation && (
+                <DropdownMenuItem
                   onClick={() => {
-                    setExpanded((v) => !v)
-                    setSundayMenuOpen(false)
+                    onClearConversation()
+                    setActiveCapability(null)
                   }}
-                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[12px] text-white/85 hover:bg-white/[0.06] text-left"
                 >
-                  {expanded ? <Minimize2 size={13} className="text-white/55" /> : <Maximize2 size={13} className="text-white/55" />}
-                  {expanded ? 'Compact View' : 'Expand View'}
-                </button>
-                {onModeChange && (
-                  <div className="mt-1 pt-1 border-t border-border">
-                    <div className="px-2.5 py-1 text-[11px] font-medium text-muted-foreground">
-                      Operating mode
-                    </div>
+                  <RotateCcw size={14} strokeWidth={1.5} className="text-muted-foreground" />
+                  <span>New Conversation</span>
+                </DropdownMenuItem>
+              )}
+              <DropdownMenuItem onClick={() => setExpanded((v) => !v)}>
+                {expanded ? (
+                  <Minimize2 size={14} strokeWidth={1.5} className="text-muted-foreground" />
+                ) : (
+                  <Maximize2 size={14} strokeWidth={1.5} className="text-muted-foreground" />
+                )}
+                <span>{expanded ? 'Compact View' : 'Expand View'}</span>
+              </DropdownMenuItem>
+              {onModeChange && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuGroup>
+                    <DropdownMenuGroupLabel>Operating mode</DropdownMenuGroupLabel>
                     {(['local', 'online', 'auto'] as Mode[]).map((m) => (
-                      <button
+                      <DropdownMenuItem
                         key={m}
-                        type="button"
-                        onClick={() => {
-                          onModeChange(m)
-                          setSundayMenuOpen(false)
-                        }}
-                        className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[12px] text-left ${
-                          operatingMode === m ? 'bg-white/[0.08] text-white font-medium' : 'text-white/70 hover:bg-white/[0.05]'
-                        }`}
+                        onClick={() => onModeChange(m)}
+                        className="justify-between"
                       >
                         <span className="capitalize">{m}</span>
-                        {operatingMode === m && <Check size={12} className="text-emerald-400" />}
-                      </button>
+                        {operatingMode === m && (
+                          <Check size={14} strokeWidth={1.5} className="text-positive" />
+                        )}
+                      </DropdownMenuItem>
                     ))}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
+                  </DropdownMenuGroup>
+                </>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
 
-          <span className="inline-flex items-center px-3 py-1 rounded-full bg-[#15151d] border border-white/[0.08] text-[12px] font-medium text-white/75">
+          <Badge variant="outline" className="h-7 px-2.5 font-normal text-secondary-foreground">
             {intelligenceMode === 'online' ? 'Online / Worker' : 'Local / Worker'}
-          </span>
+          </Badge>
 
           <button
             type="button"
@@ -1132,16 +926,18 @@ export const ConversationPanel = memo(function ConversationPanel({
                 ? 'Click to toggle Full Autonomy vs Restricted mode'
                 : 'Autonomy governance status'
             }
-            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-[12px] font-medium transition disabled:cursor-default ${
+            className={cn(
+              'inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md border text-[12px] font-medium transition-colors duration-150 cursor-pointer disabled:cursor-default',
               autonomyMode === 'full_autonomy'
-                ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/15'
-                : 'bg-[#15151d] text-white/60 border-white/[0.09] hover:border-white/[0.16]'
-            }`}
+                ? 'bg-positive/12 text-positive border-positive/30 hover:bg-positive/20'
+                : 'bg-secondary text-muted-foreground border-border hover:text-foreground',
+            )}
           >
             <span
-              className={`h-2 w-2 rounded-full shrink-0 ${
-                autonomyMode === 'full_autonomy' ? 'bg-emerald-400' : 'bg-white/35'
-              }`}
+              className={cn(
+                'size-1.5 rounded-full shrink-0',
+                autonomyMode === 'full_autonomy' ? 'bg-positive' : 'bg-muted-foreground/50',
+              )}
             />
             {autonomyMode === 'full_autonomy' ? (
               <>
@@ -1157,34 +953,32 @@ export const ConversationPanel = memo(function ConversationPanel({
           </button>
         </div>
 
-        {/* Right Cluster: Models Pill + Active Task Pill + Bell + Settings */}
+        {/* Right Cluster: Model + Active Task + Bell + Settings */}
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <select
             value={model}
             onChange={(e) => onModelChange(e.target.value)}
             disabled={streaming}
             aria-label="Conversation model"
-            className="h-8 pl-3.5 pr-7 rounded-full text-[12px] font-medium text-white/85 bg-[#15151d] border border-white/[0.08] hover:border-white/[0.16] focus:outline-none focus:border-white/25 transition-colors cursor-pointer max-w-[190px]"
+            className="sunday-input h-8 px-3 rounded-lg text-[12px] font-medium cursor-pointer max-w-[190px]"
           >
-            <option value="auto" className="bg-[#141419] text-[#ededef]">
-              Auto (Gateway Route)
-            </option>
+            <option value="auto">Auto (Gateway Route)</option>
             {showLocalOptions &&
               effectiveLocalModels.map((lm) => (
-                <option key={`local-${lm.name}`} value={lm.name} className="bg-[#141419] text-[#ededef]">
+                <option key={`local-${lm.name}`} value={lm.name}>
                   {lm.name} ({formatCapabilityBadges(lm.name, lm.capabilities, false)})
                 </option>
               ))}
             {showOnlineOptions &&
               onlineModels.map((om) => (
-                <option key={`online-${om}`} value={om} className="bg-[#11161f] text-sky-200">
+                <option key={`online-${om}`} value={om}>
                   {om} ({formatCapabilityBadges(om, [], true)})
                 </option>
               ))}
           </select>
 
-          <div className="relative flex items-center h-8 rounded-full bg-[#15151d] border border-white/[0.08] hover:border-white/[0.16] pl-3 pr-2 transition-colors">
-            <Layers size={13} className="text-white/50 shrink-0 mr-1.5 pointer-events-none" />
+          <div className="flex items-center h-8 rounded-lg bg-sidebar border border-border hover:border-white/[0.16] pl-2.5 pr-1.5 transition-colors">
+            <Layers size={14} strokeWidth={1.5} className="text-muted-foreground shrink-0 mr-1.5 pointer-events-none" />
             <select
               value={activeTaskSelectValue}
               onChange={(e) => {
@@ -1193,24 +987,26 @@ export const ConversationPanel = memo(function ConversationPanel({
                 }
               }}
               aria-label="Active task selector"
-              className="bg-transparent text-[12px] font-medium text-white/80 focus:outline-none cursor-pointer max-w-[140px] pr-1"
+              className="bg-transparent text-[12px] font-medium text-foreground focus:outline-none cursor-pointer max-w-[140px] pr-1"
             >
-              <option value="" className="bg-[#141419] text-white/80">
-                {activeTaskList.length > 0 ? `${activeTaskList.length} Active Task${activeTaskList.length > 1 ? 's' : ''}` : 'No Active Tasks'}
+              <option value="">
+                {activeTaskList.length > 0
+                  ? `${activeTaskList.length} Active Task${activeTaskList.length > 1 ? 's' : ''}`
+                  : 'No Active Tasks'}
               </option>
               {activeTaskList.length > 0 && (
-                <optgroup label="Active Tasks" className="bg-[#141419] text-white/60">
+                <optgroup label="Active Tasks">
                   {activeTaskList.slice(0, 12).map((t) => (
-                    <option key={t.id} value={t.id} className="bg-[#141419] text-[#ededef]">
+                    <option key={t.id} value={t.id}>
                       [{t.status}] {t.user_request.slice(0, 36)}
                     </option>
                   ))}
                 </optgroup>
               )}
               {pastLogTasks.length > 0 && (
-                <optgroup label="Past Logs" className="bg-[#141419] text-white/50">
+                <optgroup label="Past Logs">
                   {pastLogTasks.slice(0, 12).map((t) => (
-                    <option key={t.id} value={t.id} className="bg-[#141419] text-[#ededef]">
+                    <option key={t.id} value={t.id}>
                       [{t.status}] {t.user_request.slice(0, 36)}
                     </option>
                   ))}
@@ -1219,68 +1015,56 @@ export const ConversationPanel = memo(function ConversationPanel({
             </select>
           </div>
 
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => {
-                if (wsEvents !== undefined) {
-                  setNotificationsOpen((v) => !v)
-                  setSettingsOpen(false)
-                  setSundayMenuOpen(false)
-                  setPlusMenuOpen(false)
-                  setToolsMenuOpen(false)
-                } else if (onToggleEvents) {
-                  onToggleEvents()
-                } else {
-                  setVoiceMode((v) => !v)
+          {wsEvents !== undefined ? (
+            <Popover open={notificationsOpen} onOpenChange={setNotificationsOpen}>
+              <PopoverTrigger
+                render={
+                  <Button
+                    variant="secondary"
+                    size="icon"
+                    className="relative"
+                    title="Toggle notifications"
+                    aria-label="Toggle chat event notifications"
+                  >
+                    <Bell size={16} strokeWidth={1.5} />
+                    {(activeTaskList.length > 0 || sessionEvents.length > 0) && (
+                      <span className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-accent" />
+                    )}
+                  </Button>
                 }
-              }}
-              title="Toggle notifications"
-              aria-label="Toggle chat event notifications"
-              aria-expanded={wsEvents !== undefined ? notificationsOpen : undefined}
-              className={`relative w-8 h-8 rounded-full border flex items-center justify-center transition active:scale-[0.95] cursor-pointer ${
-                notificationsOpen
-                  ? 'bg-[#1c1c28] border-white/[0.18] text-white'
-                  : 'bg-[#15151d] border-white/[0.08] text-white/60 hover:text-white hover:border-white/[0.16]'
-              }`}
-            >
-              <Bell size={14} />
-              {(activeTaskList.length > 0 || sessionEvents.length > 0) && (
-                <span className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-amber-400" />
-              )}
-            </button>
-
-            {notificationsOpen && wsEvents !== undefined && (
-              <div
+              />
+              <PopoverContent
+                align="end"
                 role="dialog"
                 aria-label="Notifications"
-                className="absolute right-0 mt-1.5 w-80 max-w-[calc(100vw-2rem)] rounded-xl border border-white/[0.1] bg-[#13131a] p-3 shadow-2xl z-40 animate-slide-up"
+                className="w-80 p-3"
               >
-                <div className="flex items-center justify-between gap-2 pb-2 mb-2 border-b border-white/[0.07]">
-                  <span className="text-[12.5px] font-semibold text-white/90">
+                <div className="flex items-center justify-between gap-2 pb-2 mb-2 border-b border-border">
+                  <span className="text-[12.5px] font-medium text-foreground tabular-nums">
                     Notifications ({activeTaskList.length + sessionEvents.length})
                   </span>
                   <div className="flex items-center gap-1.5">
                     {onClearEvents && sessionEvents.length > 0 && (
-                      <button
-                        type="button"
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-6 px-2 text-[11.5px]"
                         onClick={() => onClearEvents()}
-                        className="px-2 py-0.5 rounded-md border border-white/[0.08] text-[11px] text-white/60 hover:text-white hover:bg-white/[0.06] active:scale-[0.97] transition cursor-pointer"
                       >
                         Clear
-                      </button>
+                      </Button>
                     )}
-                    <button
-                      type="button"
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
                       onClick={() => setNotificationsOpen(false)}
-                      className="sunday-icon-btn !w-6 !h-6"
                       aria-label="Close notifications"
                     >
-                      <X size={13} />
-                    </button>
+                      <X size={14} strokeWidth={1.5} />
+                    </Button>
                   </div>
                 </div>
-                <div className="max-h-64 overflow-y-auto space-y-1.5">
+                <div className="max-h-64 overflow-y-auto flex flex-col gap-1.5">
                   {activeTaskList.slice(0, 6).map((t) => (
                     <button
                       key={`notif-task-${t.id}`}
@@ -1289,271 +1073,317 @@ export const ConversationPanel = memo(function ConversationPanel({
                         onSelectTask?.(t.id)
                         setNotificationsOpen(false)
                       }}
-                      className="w-full text-left p-2 rounded-lg border border-amber-400/20 bg-amber-400/[0.05] hover:bg-amber-400/[0.1] transition cursor-pointer"
+                      className="w-full text-left p-2 rounded-lg border border-accent/25 bg-accent/[0.06] hover:bg-accent/[0.12] transition-colors cursor-pointer"
                     >
-                      <div className="flex items-center justify-between gap-2 text-[11px] font-mono">
-                        <span className="text-amber-300 uppercase">{t.status}</span>
-                        <span className="text-white/40 tabular-nums">
-                          {parseUtcDate(t.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                      <div className="flex items-center justify-between gap-2 text-[11.5px] font-mono">
+                        <span className="text-accent">{t.status}</span>
+                        <span className="text-muted-foreground tabular-nums">
+                          {parseUtcDate(t.created_at).toLocaleTimeString([], {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
                         </span>
                       </div>
-                      <div className="text-[12px] text-white/85 truncate mt-0.5">{t.user_request}</div>
+                      <div className="text-[12px] text-foreground truncate mt-0.5">
+                        {t.user_request}
+                      </div>
                     </button>
                   ))}
                   {sessionEvents.slice(0, 12).map((ev) => (
                     <div
                       key={ev.id}
-                      className="p-2 rounded-lg border border-white/[0.05] bg-white/[0.02] text-[11.5px] font-mono"
+                      className="p-2 rounded-lg border border-border bg-sidebar text-[11.5px] font-mono"
                     >
-                      <div className="flex justify-between text-gold-200/90">
+                      <div className="flex justify-between text-accent">
                         <span>{ev.type}</span>
-                        <span className="text-white/35 tabular-nums">
+                        <span className="text-muted-foreground tabular-nums">
                           {parseUtcDate(ev.timestamp).toLocaleTimeString()}
                         </span>
                       </div>
-                      {ev.task_id && <div className="text-white/45 truncate mt-0.5">task: {ev.task_id}</div>}
+                      {ev.task_id && (
+                        <div className="text-muted-foreground truncate mt-0.5">
+                          task: {ev.task_id}
+                        </div>
+                      )}
                     </div>
                   ))}
                   {activeTaskList.length === 0 && sessionEvents.length === 0 && (
-                    <p className="text-[12px] text-white/45 py-3 text-center">No notifications in this session yet.</p>
+                    <p className="text-[12px] text-muted-foreground py-3 text-center">
+                      No notifications in this session yet.
+                    </p>
                   )}
                 </div>
-              </div>
-            )}
-          </div>
-
-          <div className="relative">
-            <button
-              type="button"
+              </PopoverContent>
+            </Popover>
+          ) : (
+            <Button
+              variant="secondary"
+              size="icon"
               onClick={() => {
-                setSettingsOpen((v) => !v)
-                setSundayMenuOpen(false)
-                setNotificationsOpen(false)
-                setPlusMenuOpen(false)
-                setToolsMenuOpen(false)
+                if (onToggleEvents) onToggleEvents()
+                else setVoiceMode((v) => !v)
               }}
-              title="Chat and voice preferences"
-              aria-label="Chat and voice preferences"
-              aria-expanded={settingsOpen}
-              className={`w-8 h-8 rounded-full border flex items-center justify-center transition ${
-                settingsOpen || voiceMode
-                  ? 'bg-[#1c1c28] border-white/[0.18] text-white'
-                  : 'bg-[#15151d] border-white/[0.08] text-white/60 hover:text-white hover:border-white/[0.16]'
-              }`}
+              title="Toggle notifications"
+              aria-label="Toggle chat event notifications"
             >
-              <Settings size={14} />
-            </button>
+              <Bell size={16} strokeWidth={1.5} />
+            </Button>
+          )}
 
-            {settingsOpen && (
-              <div className="absolute right-0 mt-1.5 w-60 rounded-xl border border-white/[0.1] bg-[#13131a] p-2 shadow-2xl z-30 space-y-1">
-                <button
-                  type="button"
-                  onClick={() => setVoiceMode((value) => !value)}
-                  aria-pressed={voiceMode}
-                  className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[12px] text-white/85 hover:bg-white/[0.06]"
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <Button
+                  variant={voiceMode ? 'accent' : 'secondary'}
+                  size="icon"
+                  title="Chat and voice preferences"
+                  aria-label="Chat and voice preferences"
                 >
-                  <span className="inline-flex items-center gap-2">
-                    {voiceMode ? <Volume2 size={13} className="text-sky-300" /> : <VolumeX size={13} className="text-white/50" />}
-                    Voice {voiceMode ? 'on' : 'off'}
-                  </span>
-                  <span className={`text-[11px] font-mono ${voiceMode ? 'text-sky-300' : 'text-white/40'}`}>
-                    {voiceMode ? 'Spoken' : 'Muted'}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setExpanded((v) => !v)
-                    setSettingsOpen(false)
-                  }}
-                  aria-label={expanded ? 'Compact conversation height' : 'Expand conversation height'}
-                  className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[12px] text-white/85 hover:bg-white/[0.06]"
-                >
-                  <span className="inline-flex items-center gap-2">
-                    {expanded ? <Minimize2 size={13} className="text-white/55" /> : <Maximize2 size={13} className="text-white/55" />}
-                    {expanded ? 'Compact height' : 'Expand height'}
-                  </span>
-                </button>
-
-                {onNavigate && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onNavigate('models')
-                      setSettingsOpen(false)
-                    }}
-                    className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[12px] text-white/80 hover:bg-white/[0.06]"
+                  <Settings size={16} strokeWidth={1.5} />
+                </Button>
+              }
+            />
+            <DropdownMenuContent align="end" className="w-60">
+              <DropdownMenuItem
+                onClick={() => setVoiceMode((value) => !value)}
+                className="justify-between"
+              >
+                <span className="inline-flex items-center gap-2">
+                  {voiceMode ? (
+                    <Volume2 size={14} strokeWidth={1.5} className="text-online" />
+                  ) : (
+                    <VolumeX size={14} strokeWidth={1.5} className="text-muted-foreground" />
+                  )}
+                  <span>Voice {voiceMode ? 'on' : 'off'}</span>
+                </span>
+                <span className={cn('text-[11.5px] font-mono', voiceMode ? 'text-online' : 'text-muted-foreground')}>
+                  {voiceMode ? 'Spoken' : 'Muted'}
+                </span>
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => setExpanded((v) => !v)}>
+                {expanded ? (
+                  <Minimize2 size={14} strokeWidth={1.5} className="text-muted-foreground" />
+                ) : (
+                  <Maximize2 size={14} strokeWidth={1.5} className="text-muted-foreground" />
+                )}
+                <span>{expanded ? 'Compact height' : 'Expand height'}</span>
+              </DropdownMenuItem>
+              {onNavigate && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    onClick={() => onNavigate('models')}
+                    className="justify-between"
                   >
                     <span>Models &amp; Routing Settings</span>
-                    <ArrowUpRight size={12} className="text-white/45" />
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
+                    <ArrowUpRight size={14} strokeWidth={1.5} className="text-muted-foreground" />
+                  </DropdownMenuItem>
+                </>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       </div>
 
       {/* Chat Thread */}
-      <div
-        ref={threadRef}
-        className={`overflow-y-auto space-y-4 px-5 pt-4 pb-2 scroll-smooth transition-[max-height] duration-200 ease-out ${
-          expanded ? 'min-h-[400px] max-h-[640px]' : 'min-h-[240px] max-h-[420px]'
-        }`}
-        aria-live="polite"
-      >
-        {turns.length === 0 && !liveMode && (
-          <div className="py-8 sm:py-10 px-4 flex flex-col items-center justify-center text-center">
-            <h2 className="text-[23px] sm:text-[26px] text-white font-semibold tracking-[-0.025em]">
-              How can I help you today?
-            </h2>
-            <p className="text-[13px] text-white/55 mt-2 max-w-lg leading-relaxed">
-              Tell me what you need, and I&apos;ll plan, use the right tools, and carry it out for you.
-            </p>
-            <div className="flex flex-wrap items-center justify-center gap-2 mt-6">
-              {CAPABILITY_WORKFLOWS.map((cap) => {
-                const isSelected = activeCapability === cap.id
-                const IconComp =
-                  cap.id === 'coding'
-                    ? Code2
-                    : cap.id === 'research'
-                      ? Search
-                      : cap.id === 'document'
-                        ? FileText
-                        : cap.id === 'automation'
-                          ? LayoutGrid
-                          : Monitor
-                return (
-                  <button
-                    key={cap.id}
-                    type="button"
-                    disabled={!enabled || streaming}
-                    onClick={() => activateCapability(cap)}
-                    aria-pressed={isSelected}
-                    className={`sunday-press inline-flex items-center gap-2.5 pl-2.5 pr-4 py-2 rounded-xl border text-[12.5px] font-medium transition-all disabled:opacity-40 cursor-pointer ${
-                      isSelected
-                        ? 'border-[#f5a623]/45 bg-[#f5a623]/12 text-foreground shadow-[0_0_24px_-6px_rgba(245,166,35,0.28)]'
-                        : 'border-white/[0.09] bg-white/[0.03] hover:bg-white/[0.06] hover:border-white/[0.16] text-secondary-foreground'
-                    }`}
-                  >
-                    <span
-                      className={`size-6 rounded-lg flex items-center justify-center border ${
-                        isSelected
-                          ? 'border-[#f5a623]/40 bg-[#f5a623]/15 text-[#f5a623]'
-                          : 'border-white/[0.08] bg-black/40 text-muted-foreground'
-                      }`}
-                    >
-                      <IconComp size={13} strokeWidth={1.5} />
-                    </span>
-                    <span>{cap.label}</span>
-                  </button>
-                )
-              })}
-            </div>
+      <MessageScrollerProvider>
+        <div
+          className={cn(
+            'relative flex flex-col transition-[max-height] duration-200 ease-out',
+            expanded ? 'min-h-[400px] max-h-[640px]' : 'min-h-[240px] max-h-[420px]',
+          )}
+          aria-live="polite"
+        >
+          <MessageScroller className="flex-1 min-h-0">
+            <MessageScrollerViewport className="px-5 pt-4 pb-2">
+              <MessageScrollerContent watchKey={turns} className="flex flex-col gap-4">
+                {turns.length === 0 && !liveMode && (
+                  <div className="py-8 sm:py-10 px-4 flex flex-col items-center justify-center text-center">
+                    <h2 className="text-[22px] sm:text-[24px] text-foreground font-medium tracking-[-0.02em]">
+                      How can I help you today?
+                    </h2>
+                    <p className="text-[13px] text-muted-foreground mt-2 max-w-lg leading-relaxed">
+                      Tell me what you need, and I&apos;ll plan, use the right tools, and carry it out for you.
+                    </p>
+                    <div className="flex flex-wrap items-center justify-center gap-2 mt-6">
+                      {CAPABILITY_WORKFLOWS.map((cap) => {
+                        const isSelected = activeCapability === cap.id
+                        const IconComp =
+                          cap.id === 'coding'
+                            ? Code2
+                            : cap.id === 'research'
+                              ? Search
+                              : cap.id === 'document'
+                                ? FileText
+                                : cap.id === 'automation'
+                                  ? LayoutGrid
+                                  : Monitor
+                        return (
+                          <button
+                            key={cap.id}
+                            type="button"
+                            disabled={!enabled || streaming}
+                            onClick={() => activateCapability(cap)}
+                            aria-pressed={isSelected}
+                            className={cn(
+                              'sunday-press inline-flex items-center gap-2.5 pl-2.5 pr-3.5 py-2 rounded-xl border text-[12.5px] font-medium transition-colors disabled:opacity-40 cursor-pointer',
+                              isSelected
+                                ? 'border-accent/45 bg-accent/12 text-foreground'
+                                : 'border-border bg-secondary hover:bg-[#2a2a2d] text-secondary-foreground',
+                            )}
+                          >
+                            <span
+                              className={cn(
+                                'size-6 rounded-lg flex items-center justify-center border',
+                                isSelected
+                                  ? 'border-accent/40 bg-accent/15 text-accent'
+                                  : 'border-border bg-background text-muted-foreground',
+                              )}
+                            >
+                              <IconComp size={13} strokeWidth={1.5} />
+                            </span>
+                            <span>{cap.label}</span>
+                          </button>
+                        )
+                      })}
+                    </div>
 
-            {selectedCapabilityObj && (
-              <div className="flex flex-wrap items-center justify-center gap-1.5 mt-4 animate-fade-in">
-                {selectedCapabilityObj.prompts.map((promptText) => (
-                  <button
-                    key={promptText}
-                    type="button"
-                    disabled={!enabled || streaming}
-                    onClick={() => {
-                      setText(promptText)
-                      textareaRef.current?.focus()
-                    }}
-                    className="px-3 py-1 rounded-full border border-white/[0.07] bg-white/[0.03] hover:bg-white/[0.07] text-[11.5px] text-white/65 hover:text-white transition"
-                  >
-                    {promptText}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
-        {turns.map((turn, index) =>
-          turn.role === 'user' ? (
-            <div key={`user-${index}`} className="flex justify-end">
-              <div className="max-w-[82%] rounded-2xl rounded-br-sm bg-white/[0.09] border border-white/[0.13] px-4 py-2.5 text-[13px] leading-relaxed text-[#f4f4f6] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]">
-                {turn.attachments && turn.attachments.length > 0 && (
-                  <div className="flex flex-wrap gap-2 mb-2">
-                    {turn.attachments.map((att) =>
-                      att.kind === 'image' && att.dataUrl ? (
-                        <img
-                          key={att.id}
-                          src={att.dataUrl}
-                          alt={att.name}
-                          className="max-h-28 rounded-lg border border-white/15 object-cover"
-                        />
-                      ) : (
-                        <span
-                          key={att.id}
-                          className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-white/[0.08] text-[11px] text-white/80"
-                        >
-                          <FileText size={12} /> {att.name}
-                        </span>
-                      ),
+                    {selectedCapabilityObj && (
+                      <div className="flex flex-wrap items-center justify-center gap-1.5 mt-4 animate-fade-in">
+                        {selectedCapabilityObj.prompts.map((promptText) => (
+                          <button
+                            key={promptText}
+                            type="button"
+                            disabled={!enabled || streaming}
+                            onClick={() => {
+                              setText(promptText)
+                              textareaRef.current?.focus()
+                            }}
+                            className="px-3 py-1 rounded-full border border-border bg-secondary hover:bg-[#2a2a2d] text-[12px] text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                          >
+                            {promptText}
+                          </button>
+                        ))}
+                      </div>
                     )}
                   </div>
                 )}
-                <div className="whitespace-pre-wrap">{turn.content}</div>
-              </div>
-            </div>
-          ) : (
-            <div key={`assistant-${index}`} className="flex flex-col items-start max-w-[94%] w-full">
-              <div className="flex items-center gap-2 mb-1.5">
-                <span className="text-[12px] font-semibold text-white/85">Sunday</span>
-                {turn.routedModel && (
-                  <>
-                    <span className="text-white/20 text-[11px]" aria-hidden="true">|</span>
-                    <span
-                      data-testid="conversation-routed-badge"
-                      title={turn.routeReason || ''}
-                      className="text-[11px] font-mono px-2 py-0.5 rounded-md bg-[#14141c] border border-white/[0.08] text-white/60"
-                    >
-                      {turn.routedProvider ? `${turn.routedProvider} / ` : ''}
-                      {turn.routedModel}
-                    </span>
-                  </>
-                )}
-              </div>
-              {turn.execution && (
-                <LiveExecutionCard execution={turn.execution} onSelectTask={onSelectTask} />
-              )}
-              {turn.content ? (
-                <div className="pl-0.5 w-full">
-                  <MarkdownContent content={turn.content} />
-                </div>
-              ) : (
-                !turn.execution &&
-                streaming &&
-                index === turns.length - 1 && (
-                  <div className="text-[13px] leading-relaxed text-white/55 pl-0.5">Thinking…</div>
-                )
-              )}
-            </div>
-          ),
-        )}
-      </div>
+
+                {turns.map((turn, index) => (
+                  <MessageScrollerItem key={`${turn.role}-${index}`}>
+                    {turn.role === 'user' ? (
+                      <Message variant="user">
+                        <Bubble variant="user">
+                          <BubbleContent>
+                            {turn.attachments && turn.attachments.length > 0 && (
+                              <AttachmentGroup className="mb-2">
+                                {turn.attachments.map((att) => (
+                                  <Attachment key={att.id}>
+                                    {att.kind === 'image' && att.dataUrl ? (
+                                      <AttachmentMedia>
+                                        <img src={att.dataUrl} alt={att.name} className="size-full object-cover" />
+                                      </AttachmentMedia>
+                                    ) : (
+                                      <FileText size={12} strokeWidth={1.5} className="text-muted-foreground shrink-0" />
+                                    )}
+                                    <AttachmentContent>
+                                      <AttachmentTitle>{att.name}</AttachmentTitle>
+                                    </AttachmentContent>
+                                  </Attachment>
+                                ))}
+                              </AttachmentGroup>
+                            )}
+                            <div className="whitespace-pre-wrap">{turn.content}</div>
+                          </BubbleContent>
+                        </Bubble>
+                      </Message>
+                    ) : (
+                      <Message variant="assistant">
+                        <MessageHeader>
+                          <span className="text-[12px] font-medium text-foreground">Sunday</span>
+                          {turn.routedModel && (
+                            <Badge
+                              variant="outline"
+                              data-testid="conversation-routed-badge"
+                              title={turn.routeReason || ''}
+                              className="font-mono text-[11px]"
+                            >
+                              {turn.routedProvider ? `${turn.routedProvider} / ` : ''}
+                              {turn.routedModel}
+                            </Badge>
+                          )}
+                        </MessageHeader>
+                        {turn.execution && (
+                          <div data-testid="conversation-live-activity" hidden className="hidden" aria-hidden="true" />
+                        )}
+                        <MessageContent>
+                          {turn.content ? (
+                            <MarkdownContent content={turn.content} />
+                          ) : (
+                            !turn.execution &&
+                            streaming &&
+                            index === turns.length - 1 && (
+                              <div className="text-[13px] leading-relaxed text-muted-foreground">Thinking…</div>
+                            )
+                          )}
+                        </MessageContent>
+                        {turn.content && !(streaming && index === turns.length - 1) && (
+                          <MessageFooter>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="h-6 px-2 text-[11.5px] text-muted-foreground"
+                              onClick={() => {
+                                void navigator.clipboard?.writeText(turn.content)
+                                setCopiedTurnIdx(index)
+                                window.setTimeout(() => {
+                                  setCopiedTurnIdx((curr) => (curr === index ? null : curr))
+                                }, 1500)
+                              }}
+                              aria-label="Copy response"
+                            >
+                              {copiedTurnIdx === index ? (
+                                <>
+                                  <Check size={12} strokeWidth={1.5} className="text-positive" />
+                                  <span>Copied</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy size={12} strokeWidth={1.5} />
+                                  <span>Copy</span>
+                                </>
+                              )}
+                            </Button>
+                          </MessageFooter>
+                        )}
+                      </Message>
+                    )}
+                  </MessageScrollerItem>
+                ))}
+              </MessageScrollerContent>
+            </MessageScrollerViewport>
+            <MessageScrollerButton />
+          </MessageScroller>
+        </div>
+      </MessageScrollerProvider>
 
       {/* Live Voice Conversation Ambient Bar */}
       {liveMode && (
         <div
           data-testid="live-voice-panel"
-          className="mx-4 mb-3 rounded-xl border border-[#f5a623]/25 bg-card px-4 py-3 flex items-center justify-between gap-4"
+          className="mx-4 mb-3 rounded-xl border border-accent/25 bg-card px-4 py-3 flex items-center justify-between gap-4"
         >
           <div className="flex items-center gap-3.5">
             <div className="relative flex items-center justify-center size-10">
               <span
-                className={`size-8 rounded-full border transition-transform duration-150 ease-sunday ${
+                className={cn(
+                  'size-8 rounded-full border transition-transform duration-150 ease-sunday',
                   livePhase === 'speaking'
-                    ? 'bg-sky-400/20 border-sky-400/45'
+                    ? 'bg-online/20 border-online/45'
                     : livePhase === 'thinking' || livePhase === 'transcribing'
-                      ? 'bg-[#f5a623]/20 border-[#f5a623]/45'
-                      : 'bg-[#4cc38a]/20 border-[#4cc38a]/45'
-                }`}
+                      ? 'bg-accent/20 border-accent/45'
+                      : 'bg-positive/20 border-positive/45',
+                )}
                 style={{
                   transform: `scale(${0.92 + micLevel * 0.2})`,
                 }}
@@ -1567,60 +1397,57 @@ export const ConversationPanel = memo(function ConversationPanel({
             </div>
           </div>
 
-          <button
-            type="button"
+          <Button
+            variant="destructive"
+            size="sm"
             onClick={() => void toggleLiveConversation()}
-            className="px-3 py-1.5 rounded-lg bg-[#e5484d]/15 hover:bg-[#e5484d]/25 text-[#f28b8f] border border-[#e5484d]/25 text-[12px] font-medium flex items-center gap-1.5 transition-colors shrink-0"
             title="Exit Live Voice conversation"
+            className="shrink-0"
           >
             <X size={14} strokeWidth={1.5} /> End Voice
-          </button>
+          </Button>
         </div>
       )}
 
       {/* Attachments Tray */}
       {attachments.length > 0 && (
-        <div data-testid="conversation-attachments-tray" className="flex flex-wrap gap-2 px-4 mb-2.5">
+        <AttachmentGroup data-testid="conversation-attachments-tray" className="px-4 mb-2.5">
           {attachments.map((att) => (
-            <div
-              key={att.id}
-              className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[#15151d] border border-white/[0.09] text-[11.5px] text-white/85"
-            >
+            <Attachment key={att.id}>
               {att.kind === 'image' && att.dataUrl ? (
-                <img
-                  src={att.dataUrl}
-                  alt={att.name}
-                  className="w-8 h-8 rounded object-cover border border-white/15 shrink-0"
-                />
+                <AttachmentMedia>
+                  <img src={att.dataUrl} alt={att.name} className="size-full object-cover" />
+                </AttachmentMedia>
               ) : (
-                <FileText size={14} className="text-white/60 shrink-0" />
+                <FileText size={14} strokeWidth={1.5} className="text-muted-foreground shrink-0" />
               )}
-              <div className="min-w-0 max-w-[160px]">
-                <div className="truncate font-medium">{att.name}</div>
-                <div className="text-[10px] text-white/45">
+              <AttachmentContent>
+                <AttachmentTitle>{att.name}</AttachmentTitle>
+                <AttachmentDescription>
                   {att.kind === 'image' ? 'Image' : formatFileSize(att.size)}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => removeAttachment(att.id)}
-                aria-label={`Remove ${att.name}`}
-                className="p-0.5 rounded hover:bg-white/10 text-white/55 hover:text-white"
-              >
-                <X size={12} />
-              </button>
-            </div>
+                </AttachmentDescription>
+              </AttachmentContent>
+              <AttachmentActions>
+                <AttachmentAction
+                  onClick={() => removeAttachment(att.id)}
+                  aria-label={`Remove ${att.name}`}
+                >
+                  <X size={12} strokeWidth={1.5} />
+                </AttachmentAction>
+              </AttachmentActions>
+            </Attachment>
           ))}
-        </div>
+        </AttachmentGroup>
       )}
 
       {(attachmentError || voiceError) && (
-        <p className="text-[11.5px] text-rose-300 px-5 mb-2">{attachmentError || voiceError}</p>
+        <Alert variant="destructive" className="mx-4 mb-2.5 text-[12px]">
+          {attachmentError || voiceError}
+        </Alert>
       )}
 
-      {/* Watermelon Double-Bezel Unified Bottom Composer */}
-      <div className="mx-4 mb-4 rounded-[22px] p-[1px] bg-gradient-to-b from-white/[0.16] via-white/[0.08] to-white/[0.03] focus-within:from-[#f5a623]/45 focus-within:via-white/[0.18] transition-colors shadow-[0_14px_36px_-12px_rgba(0,0,0,0.85)]">
-      <div className="relative rounded-[21px] bg-[#0b0c10]/95 backdrop-blur-xl px-4 pt-3.5 pb-2.5">
+      {/* Machined Graphite Composer */}
+      <div className="mx-4 mb-4 rounded-xl border border-border bg-sidebar px-4 pt-3 pb-2.5 transition-colors focus-within:border-white/[0.24]">
         <input
           ref={fileInputRef}
           type="file"
@@ -1637,7 +1464,6 @@ export const ConversationPanel = memo(function ConversationPanel({
         />
 
         {dictationState !== 'idle' ? (
-          /* Inline Dictation State with Live Transcription */
           <div className="flex flex-col gap-3">
             <div className="text-[13.5px] min-h-[28px] px-0.5 leading-relaxed">
               {dictationPreview ? (
@@ -1669,29 +1495,28 @@ export const ConversationPanel = memo(function ConversationPanel({
                   )
                 })}
               </div>
-              <button
-                type="button"
+              <Button
+                variant="secondary"
+                size="icon-sm"
                 onClick={cancelDictation}
                 title="Cancel dictation"
                 aria-label="Cancel dictation"
-                className="size-8 rounded-lg bg-secondary hover:bg-[#2a2a2d] border border-border text-foreground flex items-center justify-center transition-colors"
               >
                 <X size={15} strokeWidth={1.5} />
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
+                variant="default"
+                size="icon-sm"
                 onClick={() => void stopDictationAndInsert()}
                 disabled={dictationState === 'transcribing'}
                 title="Finish dictation and insert text"
                 aria-label="Finish dictation"
-                className="size-8 rounded-lg bg-primary text-primary-foreground hover:bg-white flex items-center justify-center transition-colors disabled:opacity-40"
               >
                 <Check size={15} strokeWidth={1.5} />
-              </button>
+              </Button>
             </div>
           </div>
         ) : (
-          /* Standard Composer matching reference layout */
           <>
             <textarea
               ref={textareaRef}
@@ -1708,255 +1533,230 @@ export const ConversationPanel = memo(function ConversationPanel({
               disabled={!enabled || streaming}
               placeholder="Ask Sunday anything..."
               aria-label="Ask Sunday anything"
-              className="w-full resize-none bg-transparent text-[13.5px] text-[#ededef] placeholder:text-white/40 focus:outline-none leading-relaxed max-h-[140px]"
+              className="w-full resize-none bg-transparent text-[13.5px] text-foreground placeholder:text-muted-foreground focus:outline-none leading-relaxed max-h-[140px]"
             />
 
             <div className="flex items-center justify-between gap-2 mt-3">
-              <div className="flex items-center gap-2 relative">
+              <div className="flex items-center gap-1.5 relative">
                 {/* + Action Menu */}
-                <div className="relative">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPlusMenuOpen((v) => !v)
-                      setToolsMenuOpen(false)
-                      setNotificationsOpen(false)
-                    }}
-                    disabled={!enabled || streaming}
-                    title="Quick actions"
-                    aria-label="More actions"
-                    aria-expanded={plusMenuOpen}
-                    className="w-8 h-8 rounded-full bg-white/[0.06] hover:bg-white/[0.12] text-white/75 hover:text-white flex items-center justify-center transition disabled:opacity-40"
-                  >
-                    <Plus size={15} />
-                  </button>
+                <DropdownMenu>
+                  <DropdownMenuTrigger
+                    render={
+                      <Button
+                        variant="secondary"
+                        size="icon-sm"
+                        disabled={!enabled || streaming}
+                        title="Quick actions"
+                        aria-label="More actions"
+                      >
+                        <Plus size={15} strokeWidth={1.5} />
+                      </Button>
+                    }
+                  />
+                  <DropdownMenuContent align="start" side="top" className="w-48">
+                    <DropdownMenuItem onClick={() => fileInputRef.current?.click()}>
+                      <Paperclip size={13} strokeWidth={1.5} className="text-muted-foreground" />
+                      <span>Attach image or file</span>
+                    </DropdownMenuItem>
+                    {onClearConversation && (
+                      <DropdownMenuItem
+                        onClick={() => {
+                          onClearConversation()
+                          setActiveCapability(null)
+                        }}
+                      >
+                        <RotateCcw size={13} strokeWidth={1.5} className="text-muted-foreground" />
+                        <span>New conversation</span>
+                      </DropdownMenuItem>
+                    )}
+                  </DropdownMenuContent>
+                </DropdownMenu>
 
-                  {plusMenuOpen && (
-                    <div className="absolute left-0 bottom-10 w-48 rounded-xl border border-white/[0.1] bg-[#15151e] p-1.5 shadow-2xl z-30 space-y-0.5">
+                {/* Tools Popover */}
+                <Popover open={toolsOpen} onOpenChange={setToolsOpen}>
+                  <PopoverTrigger
+                    render={
+                      <Button
+                        variant={toolsOpen || toolScope !== 'all' || taskHint !== 'auto' ? 'default' : 'secondary'}
+                        size="sm"
+                        disabled={!enabled || streaming}
+                        className="h-8 px-2.5"
+                      >
+                        <Layers size={13} strokeWidth={1.5} />
+                        <span>
+                          {toolScope === 'all'
+                            ? 'Tools'
+                            : toolScope === 'coding'
+                              ? 'Tools · Coding'
+                              : toolScope === 'research'
+                                ? 'Tools · Research'
+                                : toolScope === 'document'
+                                  ? 'Tools · Docs'
+                                  : toolScope === 'automation'
+                                    ? 'Tools · Auto'
+                                    : 'Tools · PC'}
+                        </span>
+                        <ChevronDown size={12} strokeWidth={1.5} />
+                      </Button>
+                    }
+                  />
+                  <PopoverContent align="start" side="top" className="w-64 p-3 flex flex-col gap-2.5">
+                    <div>
+                      <div className="text-[11.5px] font-medium text-muted-foreground mb-1.5">
+                        Capability focus
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {([
+                          { id: 'all' as ToolScope, label: 'All Tools', hint: 'auto' as const },
+                          { id: 'coding' as ToolScope, label: 'Coding', hint: 'coding' as const },
+                          { id: 'research' as ToolScope, label: 'Research', hint: 'reasoning' as const },
+                          { id: 'document' as ToolScope, label: 'Documents', hint: 'auto' as const },
+                          { id: 'automation' as ToolScope, label: 'Automation', hint: 'auto' as const },
+                          { id: 'computer' as ToolScope, label: 'Computer', hint: 'auto' as const },
+                        ]).map((item) => (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => {
+                              setToolScope(item.id)
+                              setTaskHint(item.hint)
+                              if (item.id === 'all') {
+                                setActiveCapability(null)
+                                setText('')
+                              } else {
+                                const matchedCap = CAPABILITY_WORKFLOWS.find((c) => c.id === item.id)
+                                setActiveCapability(item.id)
+                                if (matchedCap) {
+                                  setText(matchedCap.draftPrefix)
+                                }
+                                if ((item.id === 'computer' || item.id === 'automation') && autonomyMode !== 'full_autonomy') {
+                                  onAutonomyModeChange?.('full_autonomy')
+                                }
+                              }
+                            }}
+                            className={cn(
+                              'px-2.5 py-1.5 rounded-lg text-[12px] text-left transition-colors cursor-pointer',
+                              toolScope === item.id
+                                ? 'bg-primary text-primary-foreground font-medium'
+                                : 'bg-secondary text-secondary-foreground hover:bg-[#2a2a2d]',
+                            )}
+                          >
+                            {item.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="pt-2 border-t border-border">
+                      <label
+                        htmlFor="conversation-routing-intent"
+                        className="block text-[11.5px] font-medium text-muted-foreground mb-1"
+                      >
+                        Routing intent
+                      </label>
+                      <select
+                        id="conversation-routing-intent"
+                        value={taskHint}
+                        onChange={(e) => setTaskHint(e.target.value as 'auto' | 'vision' | 'reasoning' | 'coding')}
+                        disabled={streaming}
+                        aria-label="Conversation routing intent"
+                        className="w-full h-8 px-2.5 rounded-lg text-[12px] text-foreground bg-background border border-border focus:outline-none"
+                      >
+                        <option value="auto">Auto intent</option>
+                        <option value="vision">Vision / Image</option>
+                        <option value="reasoning">Reasoning</option>
+                        <option value="coding">Coding</option>
+                      </select>
+                    </div>
+
+                    <div className="pt-2 border-t border-border flex items-center justify-between">
+                      <span className="text-[12px] text-secondary-foreground">Spoken replies</span>
                       <button
                         type="button"
-                        onClick={() => {
-                          setPlusMenuOpen(false)
-                          fileInputRef.current?.click()
-                        }}
-                        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[12px] text-white/85 hover:bg-white/[0.07] text-left"
+                        onClick={() => setVoiceMode((v) => !v)}
+                        aria-pressed={voiceMode}
+                        className={cn(
+                          'px-2.5 py-1 rounded-md text-[11.5px] font-medium border transition-colors cursor-pointer',
+                          voiceMode
+                            ? 'bg-accent/15 text-accent border-accent/30'
+                            : 'bg-secondary text-muted-foreground border-border',
+                        )}
                       >
-                        <Paperclip size={13} className="text-white/55" />
-                        Attach image or file
+                        Voice {voiceMode ? 'on' : 'off'}
                       </button>
-                      {onClearConversation && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onClearConversation()
-                            setActiveCapability(null)
-                            setPlusMenuOpen(false)
-                          }}
-                          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[12px] text-white/85 hover:bg-white/[0.07] text-left"
-                        >
-                          <RotateCcw size={13} className="text-white/55" />
-                          New conversation
-                        </button>
-                      )}
                     </div>
-                  )}
-                </div>
-
-                {/* Tools Dropdown Pill */}
-                <div className="relative">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setToolsMenuOpen((v) => !v)
-                      setPlusMenuOpen(false)
-                      setNotificationsOpen(false)
-                    }}
-                    disabled={!enabled || streaming}
-                    aria-expanded={toolsMenuOpen}
-                    className={`h-8 px-3 rounded-full border text-[12px] font-medium inline-flex items-center gap-1.5 transition disabled:opacity-40 ${
-                      toolsMenuOpen || toolScope !== 'all' || taskHint !== 'auto'
-                        ? 'bg-[#20202d] border-white/[0.16] text-white'
-                        : 'bg-white/[0.06] hover:bg-white/[0.11] border-white/[0.06] text-white/80'
-                    }`}
-                  >
-                    <Layers size={13} className="text-white/60" />
-                    <span>
-                      {toolScope === 'all'
-                        ? 'Tools'
-                        : toolScope === 'coding'
-                          ? 'Tools · Coding'
-                          : toolScope === 'research'
-                            ? 'Tools · Research'
-                            : toolScope === 'document'
-                              ? 'Tools · Docs'
-                              : toolScope === 'automation'
-                                ? 'Tools · Auto'
-                                : 'Tools · PC'}
-                    </span>
-                    <ChevronDown size={12} className="text-white/50" />
-                  </button>
-
-                  {toolsMenuOpen && (
-                    <div className="absolute left-0 bottom-10 w-64 rounded-xl border border-border bg-card p-3 shadow-xl z-30 flex flex-col gap-2.5">
-                      <div>
-                        <div className="text-[11.5px] font-medium text-muted-foreground mb-1.5">
-                          Capability focus
-                        </div>
-                        <div className="grid grid-cols-2 gap-1.5">
-                          {([
-                            { id: 'all' as ToolScope, label: 'All Tools', hint: 'auto' as const },
-                            { id: 'coding' as ToolScope, label: 'Coding', hint: 'coding' as const },
-                            { id: 'research' as ToolScope, label: 'Research', hint: 'reasoning' as const },
-                            { id: 'document' as ToolScope, label: 'Documents', hint: 'auto' as const },
-                            { id: 'automation' as ToolScope, label: 'Automation', hint: 'auto' as const },
-                            { id: 'computer' as ToolScope, label: 'Computer', hint: 'auto' as const },
-                          ]).map((item) => (
-                            <button
-                              key={item.id}
-                              type="button"
-                              onClick={() => {
-                                setToolScope(item.id)
-                                setTaskHint(item.hint)
-                                if (item.id === 'all') {
-                                  setActiveCapability(null)
-                                  setText('')
-                                } else {
-                                  const matchedCap = CAPABILITY_WORKFLOWS.find((c) => c.id === item.id)
-                                  setActiveCapability(item.id)
-                                  if (matchedCap) {
-                                    setText(matchedCap.draftPrefix)
-                                  }
-                                  if ((item.id === 'computer' || item.id === 'automation') && autonomyMode !== 'full_autonomy') {
-                                    onAutonomyModeChange?.('full_autonomy')
-                                  }
-                                }
-                              }}
-                              className={`px-2.5 py-1.5 rounded-lg text-[12px] text-left transition-colors ${
-                                toolScope === item.id
-                                  ? 'bg-primary text-primary-foreground font-medium'
-                                  : 'bg-secondary text-secondary-foreground hover:bg-[#2a2a2d]'
-                              }`}
-                            >
-                              {item.label}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div className="pt-2 border-t border-border">
-                        <label
-                          htmlFor="conversation-routing-intent"
-                          className="block text-[11.5px] font-medium text-muted-foreground mb-1"
-                        >
-                          Routing intent
-                        </label>
-                        <select
-                          id="conversation-routing-intent"
-                          value={taskHint}
-                          onChange={(e) => setTaskHint(e.target.value as 'auto' | 'vision' | 'reasoning' | 'coding')}
-                          disabled={streaming}
-                          aria-label="Conversation routing intent"
-                          className="w-full h-8 px-2.5 rounded-lg text-[12px] text-foreground bg-background border border-border focus:outline-none"
-                        >
-                          <option value="auto">Auto intent</option>
-                          <option value="vision">Vision / Image</option>
-                          <option value="reasoning">Reasoning</option>
-                          <option value="coding">Coding</option>
-                        </select>
-                      </div>
-
-                      <div className="pt-2 border-t border-border flex items-center justify-between">
-                        <span className="text-[12px] text-secondary-foreground">Spoken replies</span>
-                        <button
-                          type="button"
-                          onClick={() => setVoiceMode((v) => !v)}
-                          aria-pressed={voiceMode}
-                          className={`px-2.5 py-1 rounded-md text-[11.5px] font-medium border transition-colors ${
-                            voiceMode
-                              ? 'bg-[#f5a623]/15 text-[#f5a623] border-[#f5a623]/30'
-                              : 'bg-secondary text-muted-foreground border-border'
-                          }`}
-                        >
-                          Voice {voiceMode ? 'on' : 'off'}
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
+                  </PopoverContent>
+                </Popover>
 
                 {/* Paperclip File/Image Attach Button */}
-                <button
-                  type="button"
+                <Button
+                  variant="secondary"
+                  size="icon-sm"
                   onClick={() => fileInputRef.current?.click()}
                   disabled={!enabled || streaming}
                   title="Attach image or file (or paste Ctrl+V)"
                   aria-label="Attach image or file"
-                  className="size-8 rounded-lg bg-secondary hover:bg-[#2a2a2d] border border-border text-muted-foreground hover:text-foreground flex items-center justify-center transition-colors disabled:opacity-40"
                 >
                   <Paperclip size={15} strokeWidth={1.5} />
-                </button>
+                </Button>
 
                 {/* Voice Dictation & Live Voice Controls */}
                 {voiceAvailable && (
                   <>
-                    <button
-                      type="button"
+                    <Button
+                      variant="secondary"
+                      size="icon-sm"
                       disabled={!enabled || streaming || liveMode}
                       onClick={() => void startCapture('dictation')}
                       aria-label="Start microphone recording"
                       title="Dictate into prompt (Whistle)"
-                      className="size-8 rounded-lg bg-secondary hover:bg-[#2a2a2d] border border-border text-muted-foreground hover:text-foreground flex items-center justify-center transition-colors disabled:opacity-35"
                     >
                       <Mic size={15} strokeWidth={1.5} />
-                    </button>
-                    <button
-                      type="button"
+                    </Button>
+                    <Button
+                      variant={liveMode ? 'accent' : 'secondary'}
+                      size="sm"
                       disabled={!enabled}
                       onClick={() => void toggleLiveConversation()}
                       aria-pressed={liveMode}
                       aria-label={liveMode ? 'End live voice conversation' : 'Start live voice conversation'}
                       title={liveMode ? 'End live voice conversation' : 'Live Voice Conversation (Hands-Free)'}
-                      className={`h-8 px-2.5 rounded-lg text-[12px] font-medium border flex items-center gap-1.5 transition-colors disabled:opacity-35 ${
-                        liveMode
-                          ? 'bg-[#f5a623]/15 text-[#f5a623] border-[#f5a623]/35'
-                          : 'bg-secondary border-border hover:bg-[#2a2a2d] text-secondary-foreground'
-                      }`}
+                      className="h-8 px-2.5"
                     >
                       <AudioLines size={14} strokeWidth={1.5} />
                       <span className="hidden sm:inline">{liveMode ? 'Live' : 'Voice'}</span>
-                    </button>
+                    </Button>
                   </>
                 )}
               </div>
 
               <div className="flex items-center gap-1.5">
                 {streaming ? (
-                  <button
-                    type="button"
+                  <Button
+                    variant="default"
+                    size="icon-sm"
                     onClick={onStop}
-                    className="size-8 rounded-lg bg-primary hover:bg-white text-primary-foreground flex items-center justify-center transition-colors"
                     title="Stop response and speech"
                     aria-label="Stop response and speech"
                   >
                     <Square size={12} fill="currentColor" />
-                  </button>
+                  </Button>
                 ) : (
-                  <button
-                    type="button"
+                  <Button
+                    variant="default"
+                    size="icon-sm"
                     onClick={() => void send(text)}
                     disabled={!enabled || (!text.trim() && attachments.length === 0)}
                     aria-label="Send"
                     title="Send message"
-                    className="size-8 rounded-lg bg-primary hover:bg-white text-primary-foreground flex items-center justify-center transition-colors disabled:bg-secondary disabled:text-muted-foreground"
                   >
                     <Send size={14} strokeWidth={1.5} />
-                  </button>
+                  </Button>
                 )}
               </div>
             </div>
           </>
         )}
-      </div>
       </div>
     </section>
   )

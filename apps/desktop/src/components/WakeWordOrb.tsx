@@ -5,7 +5,6 @@ import { Eye, X } from 'lucide-react'
 import { ApiError, apiClient } from '../services/apiClient'
 import { isTauriEnvironment } from '../credentialService'
 import { useSpringEntrance, useStaggerReveal } from '../lib/animeMotion'
-import { BorderTrail, Magnetic, TextShimmer } from './motion-primitives'
 
 export type OrbTheme = 'sunday_orb' | 'jarvis_hud' | 'talking_dot' | 'notch_bar' | 'typing_cursor'
 
@@ -1392,14 +1391,14 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
 
   const cardShellClass =
     orbTheme === 'notch_bar'
-      ? 'relative overflow-hidden min-w-[280px] max-w-[360px] rounded-b-2xl border border-t-0 border-sky-400/35 bg-[#060910]/95 backdrop-blur-xl px-4 py-2.5 shadow-2xl text-center'
+      ? 'relative overflow-hidden min-w-[280px] max-w-[360px] rounded-b-2xl border border-t-0 border-border bg-card px-4 py-2.5 shadow-xl text-center'
       : orbTheme === 'typing_cursor'
-        ? 'relative overflow-hidden max-w-[300px] rounded-lg border border-emerald-400/35 bg-[#05080b]/95 font-mono px-3.5 py-2.5 shadow-2xl text-left'
+        ? 'relative overflow-hidden max-w-[300px] rounded-lg border border-positive/40 bg-card font-mono px-3.5 py-2.5 shadow-xl text-left'
         : orbTheme === 'jarvis_hud'
-          ? 'relative overflow-hidden max-w-[270px] rounded-2xl border border-cyan-300/40 bg-[#04101c]/92 backdrop-blur-xl px-3.5 py-2.5 shadow-[0_0_28px_rgba(34,211,238,0.22)] text-right'
+          ? 'relative overflow-hidden max-w-[270px] rounded-2xl border border-online/40 bg-card px-3.5 py-2.5 shadow-xl text-right'
           : orbTheme === 'talking_dot'
-            ? 'relative overflow-hidden max-w-[230px] rounded-full border border-sky-300/30 bg-[#0b101b]/90 backdrop-blur-xl px-3.5 py-1.5 shadow-xl text-right'
-            : 'relative overflow-hidden max-w-[260px] rounded-2xl border border-sky-400/30 bg-[#0b101b]/95 backdrop-blur-xl px-3.5 py-2.5 shadow-2xl text-right'
+            ? 'relative overflow-hidden max-w-[230px] rounded-full border border-border bg-card px-3.5 py-1.5 shadow-lg text-right'
+            : 'relative overflow-hidden max-w-[260px] rounded-2xl border border-border bg-card px-3.5 py-2.5 shadow-xl text-right'
 
   return (
     <div
@@ -1422,13 +1421,9 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
         >
           <div className={cardShellClass}>
             {(busy || pttActive) && (
-              <BorderTrail
-                size={56}
-                className="bg-gradient-to-l from-sky-300 via-sky-500 to-transparent"
-                transition={{ repeat: Infinity, duration: 2.8, ease: 'linear' }}
-              />
+              <div className="absolute inset-x-0 top-0 h-[2px] bg-online" aria-hidden="true" />
             )}
-            <div className="flex items-center justify-end gap-1.5 text-[10px] font-mono uppercase tracking-wider text-sky-300">
+            <div className="flex items-center justify-end gap-1.5 text-[10.5px] font-mono uppercase tracking-wider text-online">
               <Eye size={11} />
               <span>
                 {pendingApproval ? (
@@ -1438,13 +1433,9 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
                 ) : speaking ? (
                   'Sunday · Speaking'
                 ) : busy ? (
-                  <TextShimmer as="span" duration={1.6} className="[--base-color:#7dd3fc] [--base-gradient-color:#ffffff]">
-                    Sunday · Thinking
-                  </TextShimmer>
+                  'Sunday · Thinking'
                 ) : pttActive ? (
-                  <TextShimmer as="span" duration={1.6} className="[--base-color:#7dd3fc] [--base-gradient-color:#ffffff]">
-                    Sunday · Hold to Talk
-                  </TextShimmer>
+                  'Sunday · Hold to Talk'
                 ) : (
                   'Sunday · Listening'
                 )}
@@ -1595,12 +1586,12 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
               }}
               aria-label="Sunday voice orb"
               title="Sunday HUD active (click to return to background)"
-              className="relative w-24 h-24 rounded-full flex items-center justify-center bg-[#04101c]/90 border border-cyan-300/45 shadow-[0_0_36px_rgba(34,211,238,0.45)] transition-transform duration-150"
+              className="relative w-24 h-24 rounded-full flex items-center justify-center bg-card border border-online/45 shadow-lg transition-transform duration-150"
               style={{ transform: `scale(${1 + Math.min(0.16, audioLevel * 0.16)})` }}
             >
-              <span className="absolute inset-1 rounded-full border border-dashed border-cyan-300/60 animate-spin" style={{ animationDuration: '9s' }} />
-              <span className="absolute inset-3 rounded-full border-2 border-t-sky-300 border-r-transparent border-b-cyan-400 border-l-transparent animate-spin" style={{ animationDuration: '4s' }} />
-              <canvas ref={canvasRef} width={160} height={160} className="w-16 h-16 rounded-full block opacity-85" />
+              <span className="absolute inset-1.5 rounded-full border border-dashed border-online/45" />
+              <span className="absolute inset-3 rounded-full border border-border" />
+              <canvas ref={canvasRef} width={160} height={160} className="w-16 h-16 rounded-full block opacity-90" />
             </button>
           ) : orbTheme === 'talking_dot' ? (
             <button
@@ -1611,10 +1602,10 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
               }}
               aria-label="Sunday voice orb"
               title="Sunday Dot active"
-              className="relative w-12 h-12 rounded-full flex items-center justify-center bg-gradient-to-br from-sky-400 to-cyan-300 shadow-[0_0_28px_rgba(56,189,248,0.75)] ring-2 ring-white/40 transition-transform duration-100"
+              className="relative w-12 h-12 rounded-full flex items-center justify-center bg-card border-2 border-online shadow-md transition-transform duration-100"
               style={{ transform: `scale(${1 + Math.min(0.35, audioLevel * 0.4)})` }}
             >
-              <canvas ref={canvasRef} width={96} height={96} className="w-8 h-8 rounded-full opacity-50" />
+              <canvas ref={canvasRef} width={96} height={96} className="w-8 h-8 rounded-full opacity-75" />
             </button>
           ) : (
             <button
@@ -1628,7 +1619,7 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
               className={
                 orbTheme === 'notch_bar'
                   ? 'hidden'
-                  : 'relative w-24 h-24 rounded-full overflow-hidden shadow-[0_0_32px_rgba(37,99,235,0.55)] ring-2 ring-sky-300/40 transition-transform duration-150'
+                  : 'relative w-24 h-24 rounded-full overflow-hidden bg-card border border-online/40 shadow-lg transition-transform duration-150'
               }
               style={{ transform: `scale(${1 + Math.min(0.16, audioLevel * 0.16)})` }}
             >
@@ -1637,18 +1628,16 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
           )}
         </div>
       ) : (
-        <Magnetic intensity={0.18} range={90}>
-          <button
-            type="button"
-            onClick={toggleAwakeFromHotkey}
-            aria-label="Wake Sunday orb"
-            title='Say "Sunday" or press Alt+S'
-            className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-sky-400/25 bg-[#0b101b]/80 hover:bg-[#11192b]/95 backdrop-blur-md px-3 py-1.5 text-[11px] font-mono text-sky-200/80 hover:text-white shadow-lg transition"
-          >
-            <span className="h-2 w-2 rounded-full bg-sky-400 animate-pulse" />
-            <span>{holdToTalk ? 'Sunday · Hold Alt+S' : 'Sunday · Alt+S'}</span>
-          </button>
-        </Magnetic>
+        <button
+          type="button"
+          onClick={toggleAwakeFromHotkey}
+          aria-label="Wake Sunday orb"
+          title='Say "Sunday" or press Alt+S'
+          className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-border bg-card hover:bg-secondary px-3 py-1.5 text-[11px] font-mono text-foreground shadow-lg transition-colors"
+        >
+          <span className="h-2 w-2 rounded-full bg-online" />
+          <span>{holdToTalk ? 'Sunday · Hold Alt+S' : 'Sunday · Alt+S'}</span>
+        </button>
       )}
     </div>
   )

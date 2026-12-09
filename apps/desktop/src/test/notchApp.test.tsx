@@ -136,7 +136,7 @@ describe('NotchApp fluid Clicky morphing, hover micro-expand, live bars, and rea
 
   it('never sends a Cloud stored token to 127.0.0.1:8000 and uses sunday:local-token instead', async () => {
     mockInvoke.mockImplementation(async (cmd: string) => {
-      if (cmd === 'get_backend_url') return 'https://cloud.example.invalid'
+      if (cmd === 'get_backend_url') return 'https://cloud.example.com'
       if (cmd === 'get_stored_token') return 'cloud-secret-token-should-never-hit-local'
       return undefined
     })

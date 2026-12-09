@@ -575,9 +575,8 @@ export const InlineVoiceComposer: React.FC<InlineVoiceComposerProps> = ({
   return (
     <div
       data-testid="voice-sheet"
-      className="rounded-[24px] bg-[#1E1E1C] border border-white/[0.08] px-4 pt-3.5 pb-3 shadow-xl space-y-3 sunday-fade-swap"
+      className="rounded-2xl bg-card border border-border px-4 pt-3.5 pb-3 shadow-lg space-y-3 sunday-fade-swap"
     >
-      {/* Live Claude-Style Speech-to-Text Preview */}
       <div>
         <textarea
           value={transcript}
@@ -585,12 +584,11 @@ export const InlineVoiceComposer: React.FC<InlineVoiceComposerProps> = ({
           placeholder={status === 'transcribing' ? 'Transcribing…' : 'Speak now...'}
           aria-label="Live voice transcript"
           rows={2}
-          className="w-full resize-none bg-transparent text-[17px] leading-[1.42] text-[#D8D7D2] placeholder:text-[#8E8D88] focus:outline-none min-h-[48px]"
+          className="w-full resize-none bg-transparent text-[16px] leading-[1.42] text-foreground placeholder:text-muted-foreground focus:outline-none min-h-[48px]"
         />
-        {error && <div className="mt-1 text-[11px] text-[#ffb4ab]">{error}</div>}
+        {error && <div className="mt-1 text-[11.5px] text-destructive">{error}</div>}
       </div>
 
-      {/* Bottom Controls: Cancel (X) | Crisp White Waveform | Stop (Square) | Gray Send (ArrowUp) */}
       <div className="flex items-center justify-between gap-3">
         <button
           type="button"
@@ -603,12 +601,11 @@ export const InlineVoiceComposer: React.FC<InlineVoiceComposerProps> = ({
             onCancel()
           }}
           aria-label="Cancel voice recording"
-          className="w-10 h-10 shrink-0 rounded-full bg-[#333330] hover:bg-[#3E3E3A] text-[#E5E5E0] flex items-center justify-center transition-colors"
+          className="size-11 shrink-0 rounded-xl bg-secondary hover:bg-[#2a2a2d] border border-border text-foreground flex items-center justify-center transition-colors"
         >
-          <X size={18} />
+          <X size={18} strokeWidth={1.5} />
         </button>
 
-        {/* Live White Vertical Pill Bars */}
         <div
           aria-hidden="true"
           className="flex-1 flex items-center justify-center gap-[3.5px] h-8 px-1 overflow-hidden"
@@ -625,13 +622,13 @@ export const InlineVoiceComposer: React.FC<InlineVoiceComposerProps> = ({
           ))}
         </div>
 
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
           {status === 'recording' && (
             <button
               type="button"
               onClick={() => void handleStopAndTranscribe(false)}
               aria-label="Stop recording"
-              className="w-10 h-10 rounded-full bg-[#333330] hover:bg-[#3E3E3A] text-white flex items-center justify-center transition-colors"
+              className="size-11 rounded-xl bg-secondary hover:bg-[#2a2a2d] border border-border text-foreground flex items-center justify-center transition-colors"
             >
               <Square size={14} fill="currentColor" />
             </button>
@@ -648,12 +645,12 @@ export const InlineVoiceComposer: React.FC<InlineVoiceComposerProps> = ({
               }
             }}
             aria-label="Send voice command"
-            className="w-10 h-10 rounded-full bg-[#3A3D45] hover:bg-[#484C56] border border-white/[0.12] text-white flex items-center justify-center disabled:opacity-40 transition-colors"
+            className="size-11 rounded-xl bg-primary hover:bg-white text-primary-foreground flex items-center justify-center disabled:opacity-40 transition-colors"
           >
             {status === 'transcribing' ? (
               <Loader2 size={16} className="animate-spin" />
             ) : (
-              <ArrowUp size={18} strokeWidth={2.4} />
+              <ArrowUp size={18} strokeWidth={2} />
             )}
           </button>
         </div>

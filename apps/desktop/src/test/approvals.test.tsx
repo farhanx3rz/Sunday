@@ -60,8 +60,8 @@ describe('Unified apiClient, Hash-Bound ApprovalsTray & Device Environment UI', 
       owner_id: 'acc-1',
       tool_id: 'files.delete',
       tool_version: '1.0.0',
-      arguments: { path: 'C:\\Users\\Farhan\\Desktop\\old.txt' },
-      target_binding: 'file:C:\\Users\\Farhan\\Desktop\\old.txt',
+      arguments: { path: 'C:\\Users\\Developer\\Desktop\\old.txt' },
+      target_binding: 'file:C:\\Users\\Developer\\Desktop\\old.txt',
       execution_location: 'paired_device',
       proposal_hash: 'a'.repeat(64),
       bound_hash: 'f'.repeat(64),
@@ -103,7 +103,7 @@ describe('Unified apiClient, Hash-Bound ApprovalsTray & Device Environment UI', 
         capabilities: [{ capability_id: 'system.run_command', healthy: true }],
         environment: {
           os_name: 'windows',
-          user_home: 'C:\\Users\\Farhan',
+          user_home: 'C:\\Users\\Developer',
           drives: ['C:\\', 'D:\\'],
         },
       },
@@ -127,7 +127,7 @@ describe('Unified apiClient, Hash-Bound ApprovalsTray & Device Environment UI', 
     )
 
     expect(screen.getByText('Sunday-Local-Worker')).toBeInTheDocument()
-    expect(screen.getByText(/home: C:\\Users\\Farhan/)).toBeInTheDocument()
+    expect(screen.getByText(/home: C:\\Users\\Developer/)).toBeInTheDocument()
     expect(screen.getByText(/drives: C:\\, D:\\/)).toBeInTheDocument()
   })
 })

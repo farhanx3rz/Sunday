@@ -169,11 +169,11 @@ export const DevicesScreen: React.FC = () => {
   return (
     <div className="space-y-4 pb-6">
       {/* Status Strip / Bridge Summary */}
-      <div className="obsidian-card flex items-center justify-between gap-2 px-3.5 py-3 rounded-2xl">
+      <div className="rounded-2xl border border-border bg-card flex items-center justify-between gap-2 px-3.5 py-3">
         <div className="flex items-center gap-2 min-w-0">
           <div
             className={`size-2 rounded-full shrink-0 ${
-              onlinePc ? 'bg-[#4cc38a]' : 'bg-muted-foreground'
+              onlinePc ? 'bg-positive' : 'bg-muted-foreground'
             }`}
           />
           <div className="flex flex-col min-w-0">
@@ -187,29 +187,29 @@ export const DevicesScreen: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#292a2c] font-mono text-[10px] text-[#c1c7d2]">
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-secondary border border-border font-mono text-[10.5px] text-secondary-foreground tabular-nums">
             {activeBridgeCount} Active Bridge
           </span>
           <button
             type="button"
             onClick={() => void reconcile()}
             aria-label="Refresh devices"
-            className="w-8 h-8 rounded-lg bg-[#292a2c] hover:bg-[#343537] flex items-center justify-center text-[#c1c7d2] transition-colors"
+            className="size-11 rounded-lg bg-secondary hover:bg-[#2a2a2d] border border-border flex items-center justify-center text-secondary-foreground transition-colors"
           >
-            <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
+            <RefreshCw size={15} strokeWidth={1.5} className={loading ? 'animate-spin' : ''} />
           </button>
         </div>
       </div>
 
       {error && (
-        <div className="rounded-xl border border-[#ffb4ab]/35 bg-[#93000a]/30 p-3 text-xs text-[#ffdad6]">
+        <div role="alert" className="rounded-xl border border-destructive/35 bg-destructive/10 p-3 text-xs text-destructive">
           {error}
         </div>
       )}
 
       {/* Primary Device Cards */}
       {devices.length === 0 ? (
-        <div className="rounded-xl border border-[#292d33] bg-[#1f2022] p-6 text-center text-xs text-[#94a3b8]">
+        <div className="rounded-xl border border-border bg-card p-6 text-center text-xs text-muted-foreground">
           No paired PCs registered for this account.
         </div>
       ) : (
@@ -225,25 +225,26 @@ export const DevicesScreen: React.FC = () => {
             return (
               <section
                 key={dev.id}
-                className="rounded-xl bg-[#1f2022] border border-[#292d33] p-4 shadow-md space-y-3.5"
+                className="rounded-xl bg-card border border-border p-4 space-y-3.5"
               >
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-10 h-10 rounded-lg bg-[#292a2c] flex items-center justify-center shrink-0">
+                    <div className="w-10 h-10 rounded-lg bg-secondary border border-border flex items-center justify-center shrink-0">
                       <Monitor
-                        size={21}
+                        size={20}
+                        strokeWidth={1.5}
                         className={
                           dev.revoked
-                            ? 'text-[#ffb4ab]'
+                            ? 'text-destructive'
                             : dev.online
-                              ? 'text-[#ffb77f]'
-                              : 'text-[#94a3b8]'
+                              ? 'text-accent'
+                              : 'text-muted-foreground'
                         }
                       />
                     </div>
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
-                        <h2 className="font-display text-[17px] text-[#e3e2e5] font-semibold truncate">
+                        <h2 className="text-[16px] text-foreground font-medium truncate">
                           {dev.name}
                         </h2>
                         <span

@@ -648,20 +648,20 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         <button
           type="button"
           onClick={() => openModal('voice')}
-          className="obsidian-card sunday-press w-full text-left flex items-center justify-between p-3.5 rounded-2xl hover:bg-white/[0.06] transition-colors"
+          className="rounded-2xl border border-border bg-card sunday-press w-full text-left flex items-center justify-between p-3.5 hover:bg-secondary transition-colors"
         >
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-9 h-9 rounded-lg bg-[#282C35] border border-white/[0.1] text-[#87ceff] flex items-center justify-center shrink-0">
+            <div className="w-9 h-9 rounded-lg bg-secondary border border-border text-online flex items-center justify-center shrink-0">
               <Radio size={17} />
             </div>
             <div className="min-w-0">
-              <div className="text-[14px] font-semibold text-[#e3e2e5]">Acoustic &amp; Voice Unit</div>
-              <div className="font-mono text-[10px] text-[#94a3b8] truncate">
+              <div className="text-[14px] font-medium text-foreground">Acoustic &amp; Voice Unit</div>
+              <div className="font-mono text-[10.5px] text-muted-foreground truncate">
                 Whistle STT · Kokoro TTS · Auto-speak {voicePrefs.autoSpeak ? 'ON' : 'OFF'} · Mic &amp; Speech Test
               </div>
             </div>
           </div>
-          <span className="px-2.5 py-1 rounded-lg bg-[#282C35] border border-white/[0.12] font-mono text-[10px] text-[#F3F4F6] shrink-0">
+          <span className="px-2.5 py-1 rounded-lg bg-secondary border border-border font-mono text-[10.5px] text-foreground shrink-0">
             Open
           </span>
         </button>
@@ -669,32 +669,32 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         <button
           type="button"
           onClick={() => openModal('features')}
-          className="obsidian-card sunday-press w-full text-left flex items-center justify-between p-3.5 rounded-2xl hover:bg-white/[0.06] transition-colors"
+          className="rounded-2xl border border-border bg-card sunday-press w-full text-left flex items-center justify-between p-3.5 hover:bg-secondary transition-colors"
         >
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-9 h-9 rounded-lg bg-[#282C35] border border-white/[0.1] text-[#4edea3] flex items-center justify-center shrink-0">
+            <div className="w-9 h-9 rounded-lg bg-secondary border border-border text-positive flex items-center justify-center shrink-0">
               <Activity size={17} />
             </div>
             <div className="min-w-0">
-              <div className="text-[14px] font-semibold text-[#e3e2e5]">
+              <div className="text-[14px] font-medium text-foreground">
                 System Features &amp; Health
               </div>
-              <div className="font-mono text-[10px] text-[#94a3b8] truncate">
+              <div className="font-mono text-[10.5px] text-muted-foreground truncate">
                 View all available &amp; degraded capabilities, tools &amp; providers
               </div>
             </div>
           </div>
-          <span className="px-2.5 py-1 rounded-lg bg-[#282C35] border border-white/[0.12] font-mono text-[10px] text-[#F3F4F6] shrink-0">
+          <span className="px-2.5 py-1 rounded-lg bg-secondary border border-border font-mono text-[10.5px] text-foreground shrink-0">
             Inspect
           </span>
         </button>
       </section>
 
       {/* Autonomy, Air-Gap Lock, & Quick Links */}
-      <section className="obsidian-card flex flex-col rounded-2xl p-4 space-y-3">
+      <section className="rounded-2xl border border-border bg-card flex flex-col p-4 space-y-3">
         <div className="flex items-center justify-between">
-          <span className="font-display text-[15px] font-semibold text-[#e3e2e5] flex items-center gap-2">
-            <Shield size={16} className="text-[#87ceff]" /> Policy &amp; Shortcuts
+          <span className="text-[15px] font-medium text-foreground flex items-center gap-2">
+            <Shield size={16} className="text-online" /> Policy &amp; Shortcuts
           </span>
           <div className="flex gap-1.5">
             {(['restricted', 'full_autonomy'] as const).map((tier) => (
@@ -702,9 +702,9 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 key={tier}
                 type="button"
                 onClick={() => void updateSystem({ autonomy_mode: tier })}
-                className={`px-2.5 py-1 rounded-lg font-mono text-[10px] border transition-colors ${autonomy === tier
-                  ? 'bg-[#282C35] border-white/[0.16] text-[#F3F4F6] font-semibold'
-                  : 'bg-[#080a0f] border-[#1e293b] text-[#94a3b8]'
+                className={`min-h-[36px] px-2.5 py-1 rounded-lg font-mono text-[10.5px] border transition-colors ${autonomy === tier
+                  ? 'bg-secondary border-white/[0.16] text-foreground font-medium'
+                  : 'bg-background border-border text-muted-foreground'
                   }`}
               >
                 {tier === 'full_autonomy' ? 'Full Auto' : 'Restricted'}
@@ -892,15 +892,15 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           role="dialog"
           aria-modal="true"
           aria-label="Mode & Model Routing"
-          className="fixed inset-0 z-[70] bg-[#080a0f] flex flex-col sunday-modal-enter"
+          className="fixed inset-0 z-[70] bg-background flex flex-col sunday-modal-enter"
         >
-          <div className="w-full h-full max-w-md mx-auto flex flex-col bg-[#0b0e14] pt-safe pb-safe">
-            <div className="px-4 py-3.5 border-b border-[#1e293b] flex items-center justify-between bg-[#0b0e14]/95 backdrop-blur-md shrink-0">
+          <div className="w-full h-full max-w-md mx-auto flex flex-col bg-background pt-safe pb-safe">
+            <div className="px-4 py-3.5 border-b border-border flex items-center justify-between bg-sidebar shrink-0">
               <div>
-                <h2 className="font-display text-[17px] font-semibold text-[#e3e2e5]">
+                <h2 className="text-[17px] font-medium text-foreground">
                   Mode &amp; Model Routing
                 </h2>
-                <p className="font-mono text-[10px] text-[#94a3b8]">
+                <p className="font-mono text-[10.5px] text-muted-foreground">
                   Independent model selection per operating mode
                 </p>
               </div>
@@ -908,7 +908,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 type="button"
                 onClick={() => setOpenPopup(null)}
                 aria-label="Close routing modal"
-                className="w-9 h-9 rounded-full bg-[#282C35] hover:bg-[#323742] text-[#e3e2e5] flex items-center justify-center transition-colors"
+                className="size-11 rounded-xl bg-secondary hover:bg-[#2a2a2d] border border-border text-foreground flex items-center justify-center transition-colors"
               >
                 <X size={17} />
               </button>
@@ -1239,15 +1239,15 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           role="dialog"
           aria-modal="true"
           aria-label="Acoustic & Voice Unit"
-          className="fixed inset-0 z-[70] bg-[#080a0f] flex flex-col sunday-modal-enter"
+          className="fixed inset-0 z-[70] bg-background flex flex-col sunday-modal-enter"
         >
-          <div className="w-full h-full max-w-md mx-auto flex flex-col bg-[#0b0e14] pt-safe pb-safe">
-            <div className="px-4 py-3.5 border-b border-[#1e293b] flex items-center justify-between bg-[#0b0e14]/95 backdrop-blur-md shrink-0">
+          <div className="w-full h-full max-w-md mx-auto flex flex-col bg-background pt-safe pb-safe">
+            <div className="px-4 py-3.5 border-b border-border flex items-center justify-between bg-sidebar shrink-0">
               <div>
-                <h2 className="font-display text-[17px] font-semibold text-[#e3e2e5]">
+                <h2 className="text-[17px] font-medium text-foreground">
                   Acoustic &amp; Voice Unit
                 </h2>
-                <p className="font-mono text-[10px] text-[#94a3b8]">
+                <p className="font-mono text-[10.5px] text-muted-foreground">
                   Local Whistle STT &amp; Kokoro TTS runtime
                 </p>
               </div>
@@ -1255,7 +1255,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 type="button"
                 onClick={() => setOpenPopup(null)}
                 aria-label="Close voice modal"
-                className="w-9 h-9 rounded-full bg-[#282C35] hover:bg-[#323742] text-[#e3e2e5] flex items-center justify-center transition-colors"
+                className="size-11 rounded-xl bg-secondary hover:bg-[#2a2a2d] border border-border text-foreground flex items-center justify-center transition-colors"
               >
                 <X size={17} />
               </button>
@@ -1264,9 +1264,9 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             <div className="flex-1 overflow-y-auto px-4 py-4 space-y-4">
               {/* Engine Status Cards */}
               <div className="grid grid-cols-2 gap-2">
-                <div className="p-3 rounded-xl bg-[#12161f] border border-[#1e293b] space-y-1">
-                  <span className="font-mono text-[10px] uppercase text-[#94a3b8]">STT Engine</span>
-                  <div className="text-xs font-semibold text-[#e3e2e5] truncate">
+                <div className="p-3 rounded-xl bg-card border border-border space-y-1">
+                  <span className="font-mono text-[10px] uppercase text-muted-foreground">STT Engine</span>
+                  <div className="text-xs font-medium text-foreground truncate">
                     {voiceStatus?.stt?.engine || 'Faster-Whisper'}
                   </div>
                   <span
@@ -1398,15 +1398,15 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           role="dialog"
           aria-modal="true"
           aria-label="System Features & Health"
-          className="fixed inset-0 z-[70] bg-[#080a0f] flex flex-col sunday-modal-enter"
+          className="fixed inset-0 z-[70] bg-background flex flex-col sunday-modal-enter"
         >
-          <div className="w-full h-full max-w-md mx-auto flex flex-col bg-[#0b0e14] pt-safe pb-safe">
-            <div className="px-4 py-3.5 border-b border-[#1e293b] flex items-center justify-between bg-[#0b0e14]/95 backdrop-blur-md shrink-0">
+          <div className="w-full h-full max-w-md mx-auto flex flex-col bg-background pt-safe pb-safe">
+            <div className="px-4 py-3.5 border-b border-border flex items-center justify-between bg-sidebar shrink-0">
               <div>
-                <h2 className="font-display text-[17px] font-semibold text-[#e3e2e5]">
+                <h2 className="text-[17px] font-medium text-foreground">
                   System Features &amp; Health
                 </h2>
-                <p className="font-mono text-[10px] text-[#94a3b8]">
+                <p className="font-mono text-[10.5px] text-muted-foreground tabular-nums">
                   {operationalCaps.length} operational · {degradedCaps.length} degraded
                 </p>
               </div>
@@ -1415,15 +1415,15 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                   type="button"
                   onClick={() => void loadFeaturesModalData()}
                   aria-label="Refresh capabilities"
-                  className="w-9 h-9 rounded-full bg-[#282C35] hover:bg-[#323742] text-[#e3e2e5] flex items-center justify-center transition-colors"
+                  className="size-11 rounded-xl bg-secondary hover:bg-[#2a2a2d] border border-border text-foreground flex items-center justify-center transition-colors"
                 >
-                  <RefreshCw size={14} className={loadingFeatures ? 'animate-spin' : ''} />
+                  <RefreshCw size={15} className={loadingFeatures ? 'animate-spin' : ''} />
                 </button>
                 <button
                   type="button"
                   onClick={() => setOpenPopup(null)}
                   aria-label="Close features modal"
-                  className="w-9 h-9 rounded-full bg-[#282C35] hover:bg-[#323742] text-[#e3e2e5] flex items-center justify-center transition-colors"
+                  className="size-11 rounded-xl bg-secondary hover:bg-[#2a2a2d] border border-border text-foreground flex items-center justify-center transition-colors"
                 >
                   <X size={17} />
                 </button>

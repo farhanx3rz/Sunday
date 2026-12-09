@@ -99,17 +99,13 @@ export const AuthScreen: React.FC = () => {
 
   return (
     <div className="min-h-full bg-background text-foreground flex flex-col items-center justify-center px-5 py-8 pt-safe pb-safe">
-      <div className="w-full max-w-sm rounded-[22px] p-[1px] bg-gradient-to-b from-white/[0.16] via-white/[0.08] to-white/[0.03] shadow-[0_24px_60px_-14px_rgba(0,0,0,0.85)]">
-        <div className="relative obsidian-card rounded-[21px] p-6 flex flex-col gap-5 overflow-hidden">
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-[#f5a623]/45 to-transparent"
-          />
+      <div className="w-full max-w-sm">
+        <div className="relative rounded-2xl border border-border bg-card p-6 flex flex-col gap-5">
           <div className="flex flex-col items-center text-center gap-2.5">
-            <div className="size-14 rounded-2xl border border-white/[0.12] bg-black/45 flex items-center justify-center shadow-[0_0_24px_rgba(245,166,35,0.14)]">
+            <div className="size-14 rounded-2xl border border-border bg-background flex items-center justify-center">
               <SundayLogo size={38} />
             </div>
-            <h1 className="font-display text-xl font-medium tracking-[-0.015em] text-foreground">
+            <h1 className="text-xl font-medium tracking-[-0.015em] text-foreground">
               Connect to Sunday Core
             </h1>
           <p className="text-[13px] text-muted-foreground leading-relaxed">
@@ -146,13 +142,13 @@ export const AuthScreen: React.FC = () => {
                 clearError()
                 setUrlInput(e.target.value)
               }}
-              placeholder="https://your-sunday-server.example.com"
+              placeholder="http://127.0.0.1:8000"
               className="w-full h-11 rounded-lg border border-border bg-background px-3.5 text-[14px] text-foreground placeholder:text-muted-foreground focus:border-[rgba(237,237,237,0.3)] focus:outline-none"
               autoCapitalize="none"
               autoCorrect="off"
             />
             <span className="block font-mono text-[10.5px] text-muted-foreground">
-              Emulator: <code className="font-mono text-[#f5a623]">http://10.0.2.2:8000</code> · Phone LAN: PC Wi-Fi IP
+              Local Core: <code className="font-mono text-[#f5a623]">http://127.0.0.1:8000</code> · Phone LAN: PC Wi-Fi IP
             </span>
           </label>
 
@@ -160,8 +156,8 @@ export const AuthScreen: React.FC = () => {
             const normalizedInput = urlInput.trim().replace(/\/+$/, '')
             const quickUrls = Array.from(
               new Set([
-                'http://10.0.2.2:8000',
                 'http://127.0.0.1:8000',
+                'http://10.0.2.2:8000',
                 ...(passwordStatus?.lan_urls ?? []),
               ]),
             ).slice(0, 4)
@@ -215,7 +211,7 @@ export const AuthScreen: React.FC = () => {
                 setPasswordInput(e.target.value)
               }}
               placeholder="Enter your Sunday password"
-              className="w-full h-11 rounded-xl border border-white/[0.11] bg-black/45 px-3.5 text-[14px] text-foreground placeholder:text-muted-foreground focus:border-white/[0.3] focus:outline-none transition-colors"
+              className="w-full h-11 rounded-xl border border-border bg-background px-3.5 text-[14px] text-foreground placeholder:text-muted-foreground focus:border-white/[0.3] focus:outline-none transition-colors"
               autoCapitalize="none"
               autoCorrect="off"
             />
@@ -237,9 +233,7 @@ export const AuthScreen: React.FC = () => {
             className="sunday-btn-primary w-full h-11 rounded-xl text-[14px] flex items-center justify-center gap-2 disabled:opacity-45"
           >
             <Lock size={15} strokeWidth={1.5} />
-            <span className="kokonut-slide-text" data-label={busy ? 'Validating…' : 'Connect'}>
-              <span>{busy ? 'Validating…' : 'Connect'}</span>
-            </span>
+            <span>{busy ? 'Validating…' : 'Connect'}</span>
           </button>
         </form>
 

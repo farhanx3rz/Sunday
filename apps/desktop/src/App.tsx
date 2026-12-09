@@ -8,6 +8,7 @@ import {
   LayoutDashboard,
   ListChecks,
   LogOut,
+  Radio,
   Search,
   Share2,
   ShieldCheck,
@@ -28,8 +29,18 @@ import { ModelsRoutingPanel } from './components/ModelsRoutingPanel'
 import { OnlineProviderModal } from './components/OnlineProviderModal'
 import { OrbSettingsPanel } from './components/OrbSettingsPanel'
 import { SystemSecurityPanel } from './components/SystemSecurityPanel'
-import { ScrollProgress, TextMorph } from './components/motion-primitives'
-import { useSpringEntrance, useStaggerReveal } from './lib/animeMotion'
+import { cn } from './lib/utils'
+import {
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from './components/ui/alert-dialog'
+import { Button } from './components/ui/button'
+import { Kbd } from './components/ui/kbd'
+import { Popover, PopoverContent, PopoverTrigger } from './components/ui/popover'
 import {
   clearToken,
   getBackendUrl,
@@ -230,14 +241,6 @@ export function App() {
   const commandInputRef = useRef<HTMLInputElement>(null)
   const activitySectionRef = useRef<HTMLElement>(null)
   const mainSectionRef = useRef<HTMLDivElement>(null)
-  const unlockModalRef = useRef<HTMLDivElement>(null)
-
-  useStaggerReveal(mainSectionRef, '.neural-panel', [activeSection], {
-    fromY: 12,
-    staggerMs: 48,
-    duration: 420,
-  })
-  useSpringEntrance(unlockModalRef, showUnlockModal, { fromScale: 0.94, fromY: 10, duration: 340, bounce: 0.22 })
   const authenticatedRef = useRef(authenticated)
   authenticatedRef.current = authenticated
   const connectWsRef = useRef<((token: string, backendUrl: string) => void) | null>(null)
@@ -781,11 +784,21 @@ export function App() {
               settleTimerRef.current = window.setTimeout(() => {
                 setWsVisualizerOverride((cur) => (cur === 'COMPLETED' ? null : cur))
               }, 1350)
+              if (data.task_id && isTauriEnvironment()) {
+                void import('@tauri-apps/api/event')
+                  .then(({ emit }) => emit('sunday:task-update', { task_id: data.task_id, status: 'completed' }))
+                  .catch(() => {})
+              }
             } else if (data.type === 'task.cancelled' || data.type === 'task.paused') {
               setWsVisualizerOverride(null)
             } else if (data.type === 'task.failed') {
               if (settleTimerRef.current) window.clearTimeout(settleTimerRef.current)
               setWsVisualizerOverride('ERROR')
+              if (data.task_id && isTauriEnvironment()) {
+                void import('@tauri-apps/api/event')
+                  .then(({ emit }) => emit('sunday:task-update', { task_id: data.task_id, status: 'failed' }))
+                  .catch(() => {})
+              }
             }
           } else if (data.type === 'system.mode_changed') {
             emitCoreEvent({ type: 'subsystem.pulse', sector: 'mode' })
@@ -2346,9 +2359,9 @@ export function App() {
   if (bootingBackend && !authenticated && !showAuthPage) {
     return (
       <>
-        <div className="min-h-screen bg-[#070709] text-white flex flex-col items-center justify-center gap-4">
+        <div className="min-h-screen bg-background text-foreground flex flex-col items-center justify-center gap-4">
           <SundayBrandMark size={40} />
-          <div className="text-sm tracking-wide text-white/70">Starting Sunday Core & PC Worker...</div>
+          <div className="text-[13.5px] text-muted-foreground">Starting Sunday Core &amp; PC Worker…</div>
         </div>
         {wakeOrb}
       </>
@@ -2382,15 +2395,26 @@ export function App() {
     ? 'Offline Lock active — local-only mode enforced'
     : `Core ready in ${(modes?.mode || 'local').toUpperCase()} mode`
 
+  const sectionTitle =
+    activeSection === 'dashboard'
+      ? 'Dashboard'
+      : activeSection === 'tasks'
+        ? 'Tasks'
+        : activeSection === 'memory'
+          ? 'Memory'
+          : activeSection === 'models'
+            ? 'Models & Routing'
+            : activeSection === 'orb'
+              ? 'Voice & Orb'
+              : 'System & Security'
+
   return (
     <div
-      className="neural-shell min-h-screen flex flex-col md:flex-row text-white/95"
+      className="bg-background min-h-screen flex flex-col md:flex-row text-foreground"
       data-intelligence-mode={visualizerIntelligenceMode}
     >
-      <ScrollProgress className="fixed top-0 left-0 right-0 h-[2px] z-50 bg-gradient-to-r from-[#f5a623] via-sky-400 to-emerald-400" />
-      <div className="neural-ambient-grid" aria-hidden="true" />
 
-      {/* Desktop Compact Sidebar */}
+      {/* Desktop Rail Sidebar */}
       <div className="hidden md:flex">
         <Sidebar
           activeSection={activeSection}
@@ -2413,23 +2437,23 @@ export function App() {
 
       {/* Main OS Viewport */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Persistent OFFLINE LOCK Banner */}
+        {/* Persistent Offline Lock Banner */}
         {modes?.offline_lock === 'locked' && (
-          <div className="bg-[#1b1711] border-b border-[#f5a623]/25 px-4 sm:px-7 py-2.5 text-[13px] text-foreground flex items-center justify-between gap-3 z-30">
+          <div className="bg-accent/[0.08] border-b border-accent/25 px-4 sm:px-7 py-2.5 text-[13px] text-foreground flex items-center justify-between gap-3 z-30">
             <div className="flex items-center gap-2.5 min-w-0">
-              <span className="size-2 rounded-full bg-[#f5a623] shrink-0" />
+              <span className="size-1.5 rounded-full bg-accent shrink-0" />
               <span className="truncate">
-                <strong className="font-medium text-[#f5a623]">OFFLINE LOCK ACTIVE</strong> — External cloud requests are blocked (
-                {securityStatus?.enforcement_level === 'os_level' ? 'OS Firewall + App' : 'Application-level'}).
+                <strong className="font-medium text-accent">OFFLINE LOCK ACTIVE</strong> — External
+                cloud requests are blocked (
+                {securityStatus?.enforcement_level === 'os_level'
+                  ? 'OS Firewall + App'
+                  : 'Application-level'}
+                ).
               </span>
             </div>
-            <button
-              type="button"
-              onClick={() => setShowUnlockModal(true)}
-              className="sunday-btn-secondary px-3 py-1 rounded-lg text-[12px] font-medium shrink-0"
-            >
+            <Button variant="secondary" size="sm" onClick={() => setShowUnlockModal(true)}>
               Unlock...
-            </button>
+            </Button>
           </div>
         )}
 
@@ -2450,73 +2474,70 @@ export function App() {
           onRemoveKey={handleRemoveOnlineProvider}
         />
 
-        {/* Unlock Confirmation Modal */}
-        {showUnlockModal && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
-            <div ref={unlockModalRef} className="neural-panel w-full max-w-md p-6 rounded-xl border border-border">
-              <h3 className="text-[16px] font-medium text-[#f5a623] mb-2">Disable OFFLINE LOCK?</h3>
-              <p className="text-[13px] text-[#a1a1a6] mb-5 leading-relaxed">
-                Disabling OFFLINE LOCK will re-enable external network connectivity according to your active mode (
-                {modes?.mode.toUpperCase()}).
-                <br />
-                <br />
-                <span className="text-muted-foreground text-[12px]">
-                  Note: Application-level enforcement only unless elevated Windows Firewall rules are active.
-                </span>
-              </p>
-              <div className="flex justify-end gap-2.5 text-[13px]">
-                <button
-                  type="button"
-                  onClick={() => setShowUnlockModal(false)}
-                  className="sunday-btn-secondary px-3.5 py-1.5 rounded-lg font-medium"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    setShowUnlockModal(false)
-                    await updateOfflineLock('unlocked')
-                  }}
-                  className="sunday-btn-primary px-3.5 py-1.5 rounded-lg font-medium"
-                >
-                  Confirm Disable
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
+        {/* Unlock Confirmation Dialog */}
+        <AlertDialog open={showUnlockModal} onOpenChange={setShowUnlockModal}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle className="text-accent">Disable OFFLINE LOCK?</AlertDialogTitle>
+              <AlertDialogDescription>
+                Disabling Offline Lock will re-enable external network connectivity according to
+                your active mode ({modes?.mode.toUpperCase()}). Application-level enforcement only
+                unless elevated Windows Firewall rules are active.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <Button variant="secondary" onClick={() => setShowUnlockModal(false)}>
+                Cancel
+              </Button>
+              <Button
+                variant="default"
+                onClick={async () => {
+                  setShowUnlockModal(false)
+                  await updateOfflineLock('unlocked')
+                }}
+              >
+                Confirm Disable
+              </Button>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
 
-        {/* Top Floating Obsidian Glass Command Header */}
-        <header className="obsidian-header mx-4 sm:mx-6 mt-3 mb-4 rounded-2xl px-4 sm:px-5 py-3 relative z-20">
+        {/* Flush Top Command Header */}
+        <header className="border-b border-border bg-background px-4 sm:px-7 py-3 relative z-20">
           <div className="max-w-[1440px] w-full mx-auto flex flex-col gap-2.5">
             <div className="flex items-center justify-between gap-4">
               <div className="flex items-center gap-3 min-w-0">
                 <div className="md:hidden">
-                  <SundayBrandMark size={26} />
+                  <SundayBrandMark size={24} tone={visualizerIntelligenceMode} />
                 </div>
                 <div className="min-w-0">
                   <div className="flex items-center gap-2.5">
-                    <h1 className="text-[15.5px] font-semibold tracking-[-0.015em] text-foreground">
-                      Welcome back, {userDisplayName}.
+                    <h1 className="text-[16px] font-medium text-foreground truncate">
+                      {sectionTitle}
                     </h1>
-                    <span
-                      className="hidden md:inline-flex items-center gap-1.5 rounded-[5px] border border-white/[0.08] bg-white/[0.03] px-2 py-0.5 text-[11px] font-mono text-muted-foreground"
-                    >
+                    <span className="hidden md:inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-2 py-0.5 text-[11.5px] font-mono text-muted-foreground">
                       <span
-                        className={`size-1.5 rounded-full ${
-                          visualizerIntelligenceMode === 'online' ? 'bg-sky-400' : 'bg-[#f5a623]'
-                        }`}
+                        className={cn(
+                          'size-1.5 rounded-full',
+                          visualizerIntelligenceMode === 'online' ? 'bg-online' : 'bg-accent',
+                        )}
                       />
-                      <TextMorph as="span">{`${(modes?.mode || 'local').charAt(0).toUpperCase()}${(modes?.mode || 'local').slice(1)}`}</TextMorph>
+                      <span>
+                        {`${(modes?.mode || 'local').charAt(0).toUpperCase()}${(modes?.mode || 'local').slice(1)}`}
+                      </span>
+                    </span>
+                    <span className="hidden lg:inline text-[12px] text-muted-foreground truncate">
+                      {userDisplayName}
                     </span>
                   </div>
-                  <p className="text-[12px] text-muted-foreground mt-0.5 truncate">{statusSubtitle}</p>
+                  <p className="text-[12px] text-muted-foreground mt-0.5 truncate">
+                    {statusSubtitle}
+                  </p>
                 </div>
               </div>
 
               {/* Right Header Utility Controls */}
-              <div className="flex items-center gap-2 shrink-0 relative">
+              <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
                   role="switch"
@@ -2526,29 +2547,31 @@ export function App() {
                   onClick={() => void handleToggleAlwaysOn(!alwaysOn)}
                   title={
                     alwaysOn
-                      ? 'Always-On is ON (click to terminate wake word, orb, and background listening)'
-                      : 'Always-On is OFF (click to re-enable wake word and background listening)'
+                      ? 'Always-On is ON (click to disable wake word, orb, and background listening)'
+                      : 'Always-On is OFF (click to enable wake word and background listening)'
                   }
-                  className={`inline-flex items-center gap-2 h-8 px-2.5 rounded-md border text-[12px] font-medium leading-none transition-[background-color,border-color,color] duration-150 ease-sunday disabled:opacity-40 cursor-pointer ${
+                  className={cn(
+                    'inline-flex items-center gap-2 h-8 px-2.5 rounded-lg border text-[12.5px] font-medium leading-none transition-[background-color,border-color,color] duration-150 ease-sunday disabled:opacity-40 cursor-pointer',
                     alwaysOn
-                      ? 'border-white/[0.1] bg-secondary text-foreground hover:bg-[#2a2a2d]'
-                      : 'border-border bg-secondary text-muted-foreground hover:text-foreground'
-                  }`}
+                      ? 'border-white/[0.12] bg-secondary text-foreground hover:bg-[#2a2a2d]'
+                      : 'border-border bg-card text-muted-foreground hover:text-foreground',
+                  )}
                 >
                   <span
-                    className={`size-1.5 rounded-full shrink-0 ${
-                      alwaysOn ? 'bg-[#4cc38a]' : 'bg-muted-foreground/45'
-                    }`}
+                    className={cn(
+                      'size-1.5 rounded-full shrink-0',
+                      alwaysOn ? 'bg-positive' : 'bg-muted-foreground/50',
+                    )}
                   />
                   <span className="hidden sm:inline leading-none">Always-On</span>
-                  <span className="text-[11px] font-mono text-muted-foreground leading-none">
+                  <span className="text-[11.5px] font-mono text-muted-foreground leading-none">
                     {alwaysOn ? 'On' : 'Off'}
                   </span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setCommandPaletteOpen(true)}
-                  className="hidden sm:inline-flex items-center justify-between gap-3 h-8 min-w-[172px] px-2.5 rounded-md border border-border bg-secondary hover:bg-[#2a2a2d] hover:border-[rgba(237,237,237,0.16)] text-[12px] text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                  className="hidden sm:inline-flex items-center justify-between gap-3 h-8 min-w-[168px] px-2.5 rounded-lg border border-border bg-secondary hover:bg-[#2a2a2d] hover:border-white/[0.16] text-[12.5px] text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
                   aria-label="Open command palette"
                   title="Global Command Palette (Ctrl+K)"
                 >
@@ -2556,16 +2579,17 @@ export function App() {
                     <Command size={14} strokeWidth={1.5} className="text-muted-foreground" />
                     <span>Commands</span>
                   </span>
-                  <kbd className="sunday-kbd">⌘K</kbd>
+                  <Kbd>⌘K</Kbd>
                 </button>
                 {searchOpen ? (
-                  <div className="flex items-center gap-1.5 px-3 h-8 rounded-lg border border-[rgba(237,237,237,0.18)] bg-background animate-fade-in">
+                  <div className="flex items-center gap-1.5 px-3 h-8 rounded-lg border border-white/[0.18] bg-sidebar animate-fade-in">
                     <Search size={14} strokeWidth={1.5} className="text-muted-foreground" />
                     <input
                       type="text"
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
                       placeholder="Filter tasks..."
+                      aria-label="Filter tasks"
                       className="w-28 sm:w-44 bg-transparent text-[13px] text-foreground placeholder:text-muted-foreground outline-none"
                       autoFocus
                     />
@@ -2575,112 +2599,119 @@ export function App() {
                         setSearchOpen(false)
                         setSearchQuery('')
                       }}
-                      className="text-muted-foreground hover:text-foreground transition-colors"
+                      className="text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
                       aria-label="Clear search filter"
                     >
                       <X size={14} strokeWidth={1.5} />
                     </button>
                   </div>
                 ) : (
-                  <button
-                    type="button"
+                  <Button
+                    variant="secondary"
+                    size="icon"
                     onClick={() => setSearchOpen(true)}
-                    className="size-8 rounded-lg border border-border bg-secondary hover:bg-[#2a2a2d] hover:border-[rgba(237,237,237,0.16)] text-muted-foreground hover:text-foreground transition-colors flex items-center justify-center"
                     aria-label="Filter tasks"
                     title="Filter tasks"
                   >
-                    <Search size={15} strokeWidth={1.5} />
-                  </button>
+                    <Search size={16} strokeWidth={1.5} />
+                  </Button>
                 )}
 
-                {/* Live Event Notifications Button */}
-                <div ref={eventsDrawerRef} className="relative">
-                  <button
-                    type="button"
-                    onClick={() => setEventsOpen((o) => !o)}
-                    className={`size-8 rounded-lg border transition-colors duration-150 flex items-center justify-center relative cursor-pointer ${
-                      eventsOpen
-                        ? 'border-[rgba(237,237,237,0.2)] bg-[#2a2a2d] text-foreground'
-                        : 'border-border bg-secondary hover:bg-[#2a2a2d] hover:border-[rgba(237,237,237,0.16)] text-muted-foreground hover:text-foreground'
-                    }`}
-                    aria-label="Toggle live events drawer"
-                    aria-expanded={eventsOpen}
-                    title="WebSocket events"
-                  >
-                    <Bell size={15} strokeWidth={1.5} />
-                    {wsEvents.length > 0 && (
-                      <span className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-[#f5a623]" />
-                    )}
-                  </button>
-
-                  {eventsOpen && (
-                    <div className="neural-panel origin-top-right sunday-popover-enter absolute right-0 top-full mt-2 w-72 sm:w-80 rounded-xl p-4 z-50 border border-border shadow-xl">
-                      <div className="flex items-center justify-between gap-2 mb-3">
-                        <span className="text-[13px] font-medium text-foreground tabular-nums">
-                          Live WebSocket Events ({wsEvents.length})
-                        </span>
-                        <div className="flex items-center gap-1.5">
-                          {wsEvents.length > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => setWsEvents([])}
-                              className="px-2 py-0.5 rounded-md border border-border text-[11.5px] text-muted-foreground hover:text-foreground hover:bg-secondary active:scale-[0.98] transition-colors cursor-pointer"
-                            >
-                              Clear
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => setEventsOpen(false)}
-                            className="sunday-icon-btn !size-6"
-                            aria-label="Close events"
-                          >
-                            <X size={13} strokeWidth={1.5} />
-                          </button>
-                        </div>
-                      </div>
-                      <div className="max-h-56 overflow-y-auto flex flex-col gap-1.5">
-                        {wsEvents.slice(0, 10).map((ev) => (
-                          <div
-                            key={ev.id}
-                            className="p-2.5 rounded-lg border border-border bg-background text-[11.5px] font-mono"
-                          >
-                            <div className="flex justify-between text-[#f5a623]">
-                              <span>{ev.type}</span>
-                              <span className="text-muted-foreground tabular-nums">
-                                {parseUtcDate(ev.timestamp).toLocaleTimeString()}
-                              </span>
-                            </div>
-                            {ev.task_id && <div className="text-muted-foreground truncate mt-0.5">task: {ev.task_id}</div>}
-                          </div>
-                        ))}
-                        {wsEvents.length === 0 && (
-                          <p className="text-[12.5px] text-muted-foreground">No events emitted in this session yet.</p>
+                {/* Live Event Notifications Popover */}
+                <Popover open={eventsOpen} onOpenChange={setEventsOpen}>
+                  <PopoverTrigger
+                    render={
+                      <Button
+                        variant="secondary"
+                        size="icon"
+                        className="relative"
+                        aria-label="Toggle live events drawer"
+                        title="WebSocket events"
+                      >
+                        <Bell size={16} strokeWidth={1.5} />
+                        {wsEvents.length > 0 && (
+                          <span className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-accent" />
                         )}
+                      </Button>
+                    }
+                  />
+                  <PopoverContent align="end" className="w-80 p-4">
+                    <div className="flex items-center justify-between gap-2 mb-3">
+                      <span className="text-[13px] font-medium text-foreground tabular-nums">
+                        Live WebSocket Events ({wsEvents.length})
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        {wsEvents.length > 0 && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="h-6 px-2 text-[11.5px]"
+                            onClick={() => setWsEvents([])}
+                          >
+                            Clear
+                          </Button>
+                        )}
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          onClick={() => setEventsOpen(false)}
+                          aria-label="Close events"
+                        >
+                          <X size={14} strokeWidth={1.5} />
+                        </Button>
                       </div>
                     </div>
-                  )}
-                </div>
+                    <div className="max-h-56 overflow-y-auto flex flex-col gap-1.5">
+                      {wsEvents.slice(0, 10).map((ev) => (
+                        <div
+                          key={ev.id}
+                          className="p-2.5 rounded-lg border border-border bg-sidebar text-[12px] font-mono"
+                        >
+                          <div className="flex justify-between text-accent">
+                            <span>{ev.type}</span>
+                            <span className="text-muted-foreground tabular-nums">
+                              {parseUtcDate(ev.timestamp).toLocaleTimeString()}
+                            </span>
+                          </div>
+                          {ev.task_id && (
+                            <div className="text-muted-foreground truncate mt-0.5">
+                              task: {ev.task_id}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                      {wsEvents.length === 0 && (
+                        <p className="text-[12.5px] text-muted-foreground">
+                          No events emitted in this session yet.
+                        </p>
+                      )}
+                    </div>
+                  </PopoverContent>
+                </Popover>
 
-                <button
-                  type="button"
+                <Button
+                  variant="secondary"
+                  size="sm"
                   onClick={handleLogout}
-                  className="px-3 h-8 rounded-lg border border-border bg-secondary hover:bg-[#2a2a2d] hover:border-[rgba(237,237,237,0.16)] text-[12.5px] font-medium text-foreground transition-colors flex items-center gap-1.5"
                   title="Logout and clear session token"
                 >
-                  <LogOut size={14} strokeWidth={1.5} />
+                  <LogOut size={15} strokeWidth={1.5} />
                   <span className="hidden sm:inline">Logout</span>
-                </button>
+                </Button>
               </div>
             </div>
 
-            {/* Mobile Section Navigation Pills (< md) */}
-            <nav className="flex md:hidden items-center gap-1.5 overflow-x-auto pb-1" aria-label="Mobile Navigation">
+            {/* Mobile Section Navigation (< md) */}
+            <nav
+              className="flex md:hidden items-center gap-1.5 overflow-x-auto pb-1"
+              aria-label="Mobile Navigation"
+            >
               {[
                 { id: 'dashboard' as const, label: 'Dashboard', icon: LayoutDashboard },
                 { id: 'tasks' as const, label: 'Tasks', icon: ListChecks },
-                { id: 'memory' as const, label: 'Memory Graph', icon: Share2 },
+                { id: 'memory' as const, label: 'Memory', icon: Share2 },
                 { id: 'models' as const, label: 'Models', icon: Cpu },
+                { id: 'orb' as const, label: 'Orb', icon: Radio },
                 { id: 'security' as const, label: 'Security', icon: ShieldCheck },
               ].map((item) => {
                 const Icon = item.icon
@@ -2690,13 +2721,14 @@ export function App() {
                     key={item.id}
                     type="button"
                     onClick={() => handleSelectSection(item.id)}
-                    className={`px-3 py-1.5 rounded-lg text-[12.5px] font-medium flex items-center gap-1.5 border shrink-0 transition-colors active:scale-[0.98] cursor-pointer ${
+                    className={cn(
+                      'px-3 h-8 rounded-lg text-[12.5px] font-medium flex items-center gap-1.5 border shrink-0 transition-colors cursor-pointer',
                       active
-                        ? 'border-[rgba(237,237,237,0.18)] bg-secondary text-foreground'
-                        : 'border-border bg-transparent text-muted-foreground hover:text-foreground'
-                    }`}
+                        ? 'border-white/[0.16] bg-secondary text-foreground'
+                        : 'border-border bg-transparent text-muted-foreground hover:text-foreground',
+                    )}
                   >
-                    <Icon size={14} strokeWidth={1.5} />
+                    <Icon size={15} strokeWidth={1.5} />
                     <span>{item.label}</span>
                   </button>
                 )
@@ -2706,8 +2738,8 @@ export function App() {
         </header>
 
         {/* Active Section Body */}
-        <main className="flex-1 px-4 sm:px-7 pb-8 max-w-[1440px] w-full mx-auto">
-          <div ref={mainSectionRef} className="space-y-6">
+        <main className="flex-1 px-4 sm:px-7 py-6 max-w-[1440px] w-full mx-auto">
+          <div ref={mainSectionRef} className="flex flex-col gap-6">
             <div
               className={activeSection === 'dashboard' ? 'block' : 'hidden'}
               aria-hidden={activeSection !== 'dashboard'}

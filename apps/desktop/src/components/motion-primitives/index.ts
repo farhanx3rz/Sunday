@@ -1,7 +1,0 @@
-export { AnimatedBackground } from './animated-background'
-export { BorderTrail } from './border-trail'
-export { Magnetic } from './magnetic'
-export { ScrollProgress } from './scroll-progress'
-export { Spotlight } from './spotlight'
-export { TextMorph } from './text-morph'
-export { TextShimmer } from './text-shimmer'

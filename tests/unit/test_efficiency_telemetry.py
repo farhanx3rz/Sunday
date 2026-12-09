@@ -109,3 +109,23 @@ def test_efficiency_telemetry_rest_endpoints() -> None:
             app_mod.app.dependency_overrides.pop(require_auth, None)
         else:
             app_mod.app.dependency_overrides[require_auth] = old
+
+
+def test_empty_telemetry_snapshot_has_no_fake_defaults() -> None:
+    prof = InferenceTelemetryProfiler()
+    snap = prof.get_performance_snapshot()
+
+    assert snap["orb"]["wake_latency_ms"] == 0.0
+    assert snap["orb"]["stt_latency_ms"] == 0.0
+    assert snap["orb"]["tts_latency_ms"] == 0.0
+    assert snap["orb"]["barge_in_ms"] == 0.0
+    assert all(b["latency_ms"] == 0.0 for b in snap["orb"]["stage_bars"])
+
+    assert snap["mobile"]["paired_devices"] == 0
+    assert snap["mobile"]["active_devices"] == 0
+    assert snap["mobile"]["api_rtt_ms"] == 0.0
+    assert snap["mobile"]["sync_latency_ms"] == 0.0
+    assert snap["mobile"]["push_delivery_pct"] == 0.0
+    assert snap["mobile"]["sync_health_pct"] == 0.0
+    assert all(r["value"] == 0.0 for r in snap["mobile"]["rings"])
+    assert all(b["ms"] == 0.0 for b in snap["mobile"]["latency_bars"])

@@ -173,6 +173,7 @@ export const ChatScreen: React.FC = () => {
   const [conversationId, setConversationId] = useState<string | undefined>(() => loadPersistedChatState().conversationId)
   const [messages, setMessages] = useState<ChatMessage[]>(() => loadPersistedChatState().messages)
   const [input, setInput] = useState('')
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
 
   React.useEffect(() => {
     if (!conversationId && messages.length === 0) {
@@ -200,6 +201,12 @@ export const ChatScreen: React.FC = () => {
   useEffect(() => {
     bottomRef.current?.scrollIntoView?.({ behavior: 'smooth' })
   }, [messages])
+
+  useEffect(() => {
+    const onOpenVoice = () => setVoiceOpen(true)
+    window.addEventListener('sunday:open-voice', onOpenVoice)
+    return () => window.removeEventListener('sunday:open-voice', onOpenVoice)
+  }, [])
 
   useEffect(() => {
     if (!recentEvents.length) return
@@ -643,10 +650,10 @@ export const ChatScreen: React.FC = () => {
   return (
     <div className="flex flex-col flex-1 min-h-0 h-full relative">
       {/* Context & Engine Telemetry Sub-rail */}
-      <div className="obsidian-card shrink-0 w-full rounded-2xl p-2.5 flex flex-col gap-1.5">
+      <div className="rounded-2xl border border-border bg-card shrink-0 w-full p-2.5 flex flex-col gap-1.5">
         <div className="flex items-center justify-between gap-2 font-mono text-[11px] text-muted-foreground">
           <div className="flex items-center gap-1.5 min-w-0">
-            <span className="size-2 rounded-full bg-[#f5a623] shrink-0" />
+            <span className="size-2 rounded-full bg-accent shrink-0" />
             <span className="text-foreground font-medium truncate">
               {systemStatus?.active_provider || (isOnline ? 'Cloud API' : 'Ollama')} ·{' '}
               {systemStatus?.active_model || 'Auto'}
@@ -657,10 +664,10 @@ export const ChatScreen: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            <span className="bg-[#1f2022] px-2 py-0.5 rounded-full flex items-center gap-1 text-[#e3e2e5] text-[10px]">
+            <span className="bg-secondary border border-border px-2 py-0.5 rounded-full flex items-center gap-1 text-foreground text-[10px]">
               <span
                 className={`w-1.5 h-1.5 rounded-full ${
-                  pcOnline ? 'bg-[#4edea3]' : 'bg-slate-500'
+                  pcOnline ? 'bg-positive' : 'bg-muted-foreground'
                 }`}
               />
               PC Link
@@ -748,23 +755,23 @@ export const ChatScreen: React.FC = () => {
       >
         {messages.length === 0 ? (
           <div className="flex flex-col items-center justify-center text-center space-y-2.5 px-4">
-            <div className="size-14 rounded-2xl obsidian-card flex items-center justify-center shadow-[0_0_28px_rgba(245,166,35,0.14)]">
+            <div className="size-14 rounded-2xl border border-border bg-card flex items-center justify-center">
               <SundayLogo size={36} />
             </div>
-            <h2 className="font-display text-[22px] font-semibold tracking-tight text-[#e3e2e5]">
+            <h2 className="text-[22px] font-medium tracking-tight text-foreground">
               {greetingForHour()}
             </h2>
-            <p className="text-[13px] text-[#94a3b8]">I&apos;m Sunday. How can I help you today?</p>
+            <p className="text-[13px] text-muted-foreground">Ready when you are.</p>
           </div>
         ) : (
           messages.map((msg) =>
             msg.role === 'user' ? (
               <div key={msg.id} className="flex flex-col items-end w-full pl-6">
                 <div
-                  className={`max-w-[90%] rounded-xl border px-3.5 py-2.5 text-[14px] leading-relaxed shadow-md ${
+                  className={`max-w-[90%] rounded-xl border px-3.5 py-2.5 text-[14px] leading-relaxed ${
                     msg.draft
-                      ? 'border-[#ff8a00]/45 bg-[#ff8a00]/10 text-[#f1f5f9]'
-                      : 'border-[#1e2636] bg-[#161c26] text-[#f1f5f9]'
+                      ? 'border-accent/45 bg-accent/10 text-foreground'
+                      : 'border-border bg-secondary text-foreground'
                   }`}
                 >
                   <div className="whitespace-pre-wrap break-words">{msg.content}</div>
@@ -961,14 +968,13 @@ export const ChatScreen: React.FC = () => {
             }
           />
         ) : (
-          <div className="w-full rounded-[25px] p-[1px] bg-gradient-to-b from-white/[0.18] via-white/[0.08] to-white/[0.03] focus-within:from-[#f5a623]/45 shadow-[0_14px_34px_rgba(0,0,0,0.75)]">
-            <form
-              onSubmit={(e) => {
-                e.preventDefault()
-                void sendMessage(input)
-              }}
-              className="w-full rounded-[24px] bg-[#0d0f14]/95 backdrop-blur-xl px-2.5 py-1.5 flex items-center gap-2"
-            >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              void sendMessage(input)
+            }}
+            className="w-full rounded-2xl border border-border bg-card focus-within:border-white/[0.25] px-2.5 py-2 flex items-end gap-2 transition-colors"
+          >
             <input
               ref={fileInputRef}
               type="file"
@@ -980,18 +986,30 @@ export const ChatScreen: React.FC = () => {
               type="button"
               onClick={() => fileInputRef.current?.click()}
               aria-label="Attach file"
-              className="w-9 h-9 rounded-full bg-[#2A2D34] hover:bg-[#353942] border border-white/[0.08] text-[#D1D5DB] hover:text-[#F3F4F6] flex items-center justify-center transition-colors shrink-0"
+              className="size-11 rounded-xl bg-secondary hover:bg-[#2a2a2d] border border-border text-foreground flex items-center justify-center transition-colors shrink-0"
             >
-              <Plus size={18} />
+              <Plus size={18} strokeWidth={1.5} />
             </button>
 
-            <input
-              type="text"
+            <textarea
+              ref={textareaRef}
+              rows={1}
               value={input}
-              onChange={(e) => setInput(e.target.value)}
+              onChange={(e) => {
+                setInput(e.target.value)
+                const el = e.target
+                el.style.height = 'auto'
+                el.style.height = `${Math.min(el.scrollHeight, 120)}px`
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault()
+                  void sendMessage(input)
+                }
+              }}
               placeholder="Message Sunday..."
               aria-label="Message Sunday"
-              className="flex-1 min-w-0 bg-transparent text-[#F3F4F6] text-[15px] placeholder:text-[#7A8291] focus:outline-none px-1.5 py-1"
+              className="flex-1 min-w-0 max-h-[120px] resize-none bg-transparent text-foreground text-[15px] leading-relaxed placeholder:text-muted-foreground focus:outline-none px-1.5 py-2"
             />
 
             <button
@@ -999,9 +1017,9 @@ export const ChatScreen: React.FC = () => {
               onClick={() => setVoiceOpen(true)}
               title="Voice input"
               aria-label="Voice input"
-              className="w-9 h-9 rounded-full bg-[#2A2D34] hover:bg-[#353942] border border-white/[0.08] text-[#D1D5DB] hover:text-[#F3F4F6] transition-colors flex items-center justify-center shrink-0"
+              className="size-11 rounded-xl bg-secondary hover:bg-[#2a2a2d] border border-border text-foreground transition-colors flex items-center justify-center shrink-0"
             >
-              <Mic size={17} />
+              <Mic size={17} strokeWidth={1.5} />
             </button>
 
             {streaming ? (
@@ -1009,22 +1027,21 @@ export const ChatScreen: React.FC = () => {
                 type="button"
                 onClick={() => abortRef.current?.abort()}
                 aria-label="Stop streaming"
-                className="w-9 h-9 shrink-0 rounded-full bg-[#2E333D] hover:bg-[#3B414D] border border-white/[0.12] text-[#F3F4F6] flex items-center justify-center transition-transform active:scale-95"
+                className="size-11 shrink-0 rounded-xl bg-primary hover:bg-white text-primary-foreground flex items-center justify-center transition-transform active:scale-95"
               >
-                <Square size={13} fill="currentColor" />
+                <Square size={14} fill="currentColor" />
               </button>
             ) : (
               <button
                 type="submit"
                 disabled={!input.trim() && attachments.length === 0}
                 aria-label="Send message"
-                className="w-9 h-9 shrink-0 rounded-full bg-[#2E333D] hover:bg-[#3B414D] border border-white/[0.12] text-[#F3F4F6] flex items-center justify-center disabled:opacity-35 transition-transform active:scale-95"
+                className="size-11 shrink-0 rounded-xl bg-primary hover:bg-white text-primary-foreground flex items-center justify-center disabled:opacity-35 transition-transform active:scale-95"
               >
-                <ArrowUp size={18} strokeWidth={2.3} />
+                <ArrowUp size={18} strokeWidth={2} />
               </button>
             )}
-            </form>
-          </div>
+          </form>
         )}
       </div>
     </div>

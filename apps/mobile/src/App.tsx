@@ -85,41 +85,44 @@ export const MobileShell: React.FC = () => {
         isChatVisible ? 'fixed inset-0 h-[100dvh] overflow-hidden' : 'min-h-full overflow-x-hidden'
       } w-full max-w-full bg-background text-foreground flex flex-col`}
     >
-      <header className="sticky top-0 w-full z-40 pt-safe bg-[#09090b]/80 backdrop-blur-xl border-b border-white/[0.08]">
+      <header className="sticky top-0 w-full z-40 pt-safe bg-sidebar border-b border-border">
         <div className="mx-auto max-w-md h-14 px-3.5 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 shrink-0">
-            <div className="size-8 rounded-xl bg-white/[0.06] border border-white/[0.11] flex items-center justify-center shrink-0 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]">
-              <SundayLogo size={18} />
+            <div className="size-8 rounded-xl bg-card border border-border flex items-center justify-center shrink-0">
+              <SundayLogo size={20} />
             </div>
-            <span className="font-display text-[17px] text-foreground tracking-[-0.015em] font-semibold whitespace-nowrap">
+            <span className="text-[16px] text-foreground tracking-[-0.015em] font-medium whitespace-nowrap">
               Sunday
             </span>
           </div>
 
-          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.05] border border-white/[0.09] min-w-0 overflow-hidden">
+          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-card border border-border min-w-0 overflow-hidden">
             <span className={`size-1.5 rounded-full shrink-0 ${statusDotClass}`} />
             <span className="font-mono text-[10.5px] text-secondary-foreground truncate">
               {statusLabel}
             </span>
           </div>
 
-          <div className="flex items-center gap-0.5 shrink-0">
+          <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
               onClick={() => setSubView((v) => (v === 'approvals' ? null : 'approvals'))}
               aria-label="Notifications and approvals"
-              className="size-10 flex items-center justify-center relative rounded-lg hover:bg-secondary text-secondary-foreground sunday-press"
+              className="size-11 flex items-center justify-center relative rounded-lg hover:bg-secondary text-secondary-foreground sunday-press"
             >
               <Bell size={18} strokeWidth={1.5} />
               {pendingApprovals.length > 0 && (
-                <span className="absolute top-2 right-2 size-1.5 rounded-full bg-[#f5a623]" />
+                <span className="absolute top-2.5 right-2.5 size-1.5 rounded-full bg-accent" />
               )}
             </button>
             <button
               type="button"
-              onClick={() => selectTab('sunday')}
-              aria-label="Audio Routing"
-              className="size-10 flex items-center justify-center rounded-lg hover:bg-secondary text-secondary-foreground sunday-press"
+              onClick={() => {
+                selectTab('sunday')
+                window.dispatchEvent(new CustomEvent('sunday:open-voice'))
+              }}
+              aria-label="Open voice chat"
+              className="size-11 flex items-center justify-center rounded-lg hover:bg-secondary text-secondary-foreground sunday-press"
             >
               <AudioLines size={18} strokeWidth={1.5} />
             </button>
@@ -127,7 +130,7 @@ export const MobileShell: React.FC = () => {
               type="button"
               onClick={() => selectTab('settings')}
               aria-label="Open settings"
-              className="size-10 rounded-lg flex items-center justify-center bg-secondary border border-border text-foreground sunday-press"
+              className="size-11 rounded-lg flex items-center justify-center bg-secondary border border-border text-foreground sunday-press"
             >
               <User size={16} strokeWidth={1.5} />
             </button>
@@ -139,7 +142,7 @@ export const MobileShell: React.FC = () => {
         className={
           isChatVisible
             ? 'flex-1 min-h-0 overflow-hidden mx-auto w-full max-w-md px-4 pt-2 pb-[calc(5.25rem+env(safe-area-inset-bottom,0px))] flex flex-col'
-            : 'flex-1 overflow-x-hidden mx-auto w-full max-w-md px-4 pt-3 pb-24'
+            : 'flex-1 overflow-x-hidden mx-auto w-full max-w-md px-4 pt-3 pb-[calc(5.25rem+env(safe-area-inset-bottom,0px))]'
         }
       >
         <div
@@ -181,7 +184,6 @@ export const MobileShell: React.FC = () => {
       <BottomNav
         activeTab={activeTab}
         onSelect={selectTab}
-        mode={mode}
         pendingApprovalsCount={pendingApprovals.length}
       />
     </div>

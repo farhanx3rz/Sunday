@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
-import { Brain, Check, Cpu, Database, List, Pencil, Plus, Search, Sparkles, Trash2, X } from 'lucide-react'
+import { Brain, Check, Cpu, Database, List, Pencil, Plus, RefreshCw, Search, Trash2, X } from 'lucide-react'
 import { apiClient } from '../api/apiClient'
 import { useSession } from '../api/session'
 import type { MemoryGraphNode, MemoryGraphResponse, MemoryItem } from '../api/types'
@@ -245,15 +245,15 @@ export const MemoryScreen: React.FC<MemoryScreenProps> = ({ onClose }) => {
       {/* Header */}
       <div className="flex items-center justify-between pt-1 gap-2">
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="size-9 rounded-xl obsidian-card text-[#f5a623] flex items-center justify-center shrink-0">
-            <Database size={17} />
+          <div className="size-10 rounded-xl border border-border bg-card text-accent flex items-center justify-center shrink-0">
+            <Database size={17} strokeWidth={1.5} />
           </div>
           <div className="min-w-0">
-            <h1 className="font-display text-[19px] font-semibold text-foreground leading-tight truncate">
+            <h1 className="text-[18px] font-medium text-foreground leading-tight truncate">
               Memory Atlas
             </h1>
-            <span className="font-mono text-[10px] text-muted-foreground block truncate">
-              Bklit visual store · canonical sync
+            <span className="font-mono text-[10.5px] text-muted-foreground block truncate">
+              Visual store · canonical sync
             </span>
           </div>
         </div>
@@ -262,15 +262,15 @@ export const MemoryScreen: React.FC<MemoryScreenProps> = ({ onClose }) => {
             type="button"
             onClick={() => void handleCognify()}
             disabled={cognifying}
-            className="sunday-btn-secondary min-h-[36px] px-2.5 rounded-xl font-mono text-[11px] inline-flex items-center gap-1 disabled:opacity-50"
+            className="sunday-btn-secondary min-h-[44px] px-3 rounded-xl font-mono text-[11px] inline-flex items-center gap-1.5 disabled:opacity-50"
           >
-            <Sparkles size={12} className={cognifying ? 'animate-spin text-[#f5a623]' : 'text-[#f5a623]'} />
+            <RefreshCw size={12} className={cognifying ? 'animate-spin text-accent' : 'text-accent'} />
             <span>{cognifying ? 'Syncing' : 'Cognify'}</span>
           </button>
           <button
             type="button"
             onClick={onClose}
-            className="sunday-btn-secondary min-h-[36px] px-3 rounded-xl font-mono text-[11px]"
+            className="sunday-btn-secondary min-h-[44px] px-3.5 rounded-xl font-mono text-[11px]"
           >
             Back
           </button>
@@ -278,25 +278,25 @@ export const MemoryScreen: React.FC<MemoryScreenProps> = ({ onClose }) => {
       </div>
 
       {/* View Mode Segmented Control: Atlas | List | Hermes */}
-      <div className="obsidian-card rounded-xl p-1 grid grid-cols-3 gap-1" role="group" aria-label="Memory view mode">
+      <div className="rounded-xl border border-border bg-card p-1 grid grid-cols-3 gap-1" role="group" aria-label="Memory view mode">
         <button
           type="button"
           onClick={() => setViewMode('atlas')}
-          className={`min-h-[38px] rounded-lg font-mono text-[11px] flex items-center justify-center gap-1.5 transition-colors ${
+          className={`min-h-[44px] rounded-lg font-mono text-[11px] flex items-center justify-center gap-1.5 transition-colors ${
             viewMode === 'atlas'
-              ? 'bg-white/[0.1] border border-white/[0.14] text-foreground font-medium'
+              ? 'bg-secondary border border-white/[0.14] text-foreground font-medium'
               : 'text-muted-foreground'
           }`}
         >
-          <Sparkles size={12} className={viewMode === 'atlas' ? 'text-[#f5a623]' : ''} />
+          <Database size={12} className={viewMode === 'atlas' ? 'text-accent' : ''} />
           <span>Atlas</span>
         </button>
         <button
           type="button"
           onClick={() => setViewMode('list')}
-          className={`min-h-[38px] rounded-lg font-mono text-[11px] flex items-center justify-center gap-1.5 transition-colors ${
+          className={`min-h-[44px] rounded-lg font-mono text-[11px] flex items-center justify-center gap-1.5 transition-colors ${
             viewMode === 'list'
-              ? 'bg-white/[0.1] border border-white/[0.14] text-foreground font-medium'
+              ? 'bg-secondary border border-white/[0.14] text-foreground font-medium'
               : 'text-muted-foreground'
           }`}
         >
@@ -306,13 +306,13 @@ export const MemoryScreen: React.FC<MemoryScreenProps> = ({ onClose }) => {
         <button
           type="button"
           onClick={() => setViewMode('hermes')}
-          className={`min-h-[38px] rounded-lg font-mono text-[11px] flex items-center justify-center gap-1.5 transition-colors ${
+          className={`min-h-[44px] rounded-lg font-mono text-[11px] flex items-center justify-center gap-1.5 transition-colors ${
             viewMode === 'hermes'
-              ? 'bg-white/[0.1] border border-white/[0.14] text-foreground font-medium'
+              ? 'bg-secondary border border-white/[0.14] text-foreground font-medium'
               : 'text-muted-foreground'
           }`}
         >
-          <Brain size={12} className={viewMode === 'hermes' ? 'text-sky-300' : ''} />
+          <Brain size={12} className={viewMode === 'hermes' ? 'text-online' : ''} />
           <span>Hermes</span>
         </button>
       </div>
@@ -325,7 +325,7 @@ export const MemoryScreen: React.FC<MemoryScreenProps> = ({ onClose }) => {
             { key: 'persona', title: 'Persona Block', desc: 'Style & workflow preferences.' },
             { key: 'scratchpad', title: 'Working Scratchpad', desc: 'Short-term working context.' },
           ].map((blk) => (
-            <div key={blk.key} className="obsidian-card rounded-2xl p-3.5 space-y-2.5">
+            <div key={blk.key} className="rounded-2xl border border-border bg-card p-3.5 space-y-2.5">
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <h2 className="text-[13.5px] font-medium text-foreground flex items-center gap-1.5">
@@ -416,10 +416,10 @@ export const MemoryScreen: React.FC<MemoryScreenProps> = ({ onClose }) => {
                   setTypeFilter(cat)
                   void loadMemory(query, cat)
                 }}
-                className={`shrink-0 rounded-lg px-3 py-1 font-mono text-[11px] capitalize transition-colors ${
+                className={`shrink-0 rounded-lg px-3 py-1.5 min-h-[36px] font-mono text-[11px] capitalize transition-colors border ${
                   typeFilter === cat
-                    ? 'bg-white/[0.1] border border-white/[0.16] text-[#f5a623] font-medium'
-                    : 'obsidian-card text-muted-foreground'
+                    ? 'bg-secondary border-white/[0.16] text-accent font-medium'
+                    : 'bg-card border-border text-muted-foreground'
                 }`}
               >
                 {cat}
@@ -428,8 +428,8 @@ export const MemoryScreen: React.FC<MemoryScreenProps> = ({ onClose }) => {
           </div>
 
           {goals.length > 0 && (
-            <div className="obsidian-card rounded-2xl p-3.5 flex flex-col gap-1.5">
-              <div className="font-mono text-[11px] font-medium text-sky-400">
+            <div className="rounded-2xl border border-border bg-card p-3.5 flex flex-col gap-1.5">
+              <div className="font-mono text-[11px] font-medium text-online">
                 Active goals
               </div>
               <ul className="flex flex-col gap-1 text-xs text-secondary-foreground">
@@ -440,57 +440,55 @@ export const MemoryScreen: React.FC<MemoryScreenProps> = ({ onClose }) => {
             </div>
           )}
 
-          {/* Watermelon Double-Bezel Add Memory */}
-          <div className="rounded-[20px] p-[1px] bg-gradient-to-b from-white/[0.15] via-white/[0.08] to-white/[0.03]">
-            <form
-              onSubmit={handleCreate}
-              className="obsidian-card rounded-[19px] p-3.5 flex flex-col gap-2.5"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-mono text-[11.5px] font-medium text-foreground">
-                  Add canonical memory
-                </span>
-                <select
-                  value={newType}
-                  onChange={(e) => setNewType(e.target.value)}
-                  aria-label="Memory type"
-                  className="rounded-lg border border-white/[0.1] bg-black/50 px-2.5 py-1 font-mono text-[11px] text-foreground"
-                >
-                  <option value="semantic">semantic</option>
-                  <option value="preference">preference</option>
-                  <option value="goal">goal</option>
-                  <option value="procedural">procedural</option>
-                </select>
-              </div>
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={newContent}
-                  onChange={(e) => setNewContent(e.target.value)}
-                  placeholder="Remember fact, preference, or project note..."
-                  className="flex-1 h-10 rounded-xl border border-white/[0.1] bg-black/45 px-3 text-[13px] text-foreground placeholder:text-muted-foreground focus:border-white/[0.25] focus:outline-none"
-                />
-                <button
-                  type="submit"
-                  disabled={!newContent.trim()}
-                  aria-label="Save memory"
-                  className="sunday-btn-primary h-10 px-3.5 rounded-xl text-[13px] flex items-center gap-1 disabled:opacity-40"
-                >
-                  <Plus size={14} strokeWidth={1.75} />
-                  <span className="kokonut-slide-text" data-label="Add"><span>Add</span></span>
-                </button>
-              </div>
-            </form>
-          </div>
+          {/* Add Memory Form */}
+          <form
+            onSubmit={handleCreate}
+            className="rounded-2xl border border-border bg-card p-3.5 flex flex-col gap-2.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-mono text-[11.5px] font-medium text-foreground">
+                Add canonical memory
+              </span>
+              <select
+                value={newType}
+                onChange={(e) => setNewType(e.target.value)}
+                aria-label="Memory type"
+                className="rounded-lg border border-border bg-background px-2.5 py-1.5 font-mono text-[11px] text-foreground"
+              >
+                <option value="semantic">semantic</option>
+                <option value="preference">preference</option>
+                <option value="goal">goal</option>
+                <option value="procedural">procedural</option>
+              </select>
+            </div>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={newContent}
+                onChange={(e) => setNewContent(e.target.value)}
+                placeholder="Remember fact, preference, or project note..."
+                className="flex-1 h-11 rounded-xl border border-border bg-background px-3 text-[13px] text-foreground placeholder:text-muted-foreground focus:border-white/[0.25] focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={!newContent.trim()}
+                aria-label="Save memory"
+                className="sunday-btn-primary h-11 px-4 rounded-xl text-[13px] flex items-center gap-1 disabled:opacity-40"
+              >
+                <Plus size={14} strokeWidth={1.75} />
+                <span>Add</span>
+              </button>
+            </div>
+          </form>
 
-          {error && <div className="text-xs text-[#f28b8f]">{error}</div>}
+          {error && <div className="text-xs text-destructive">{error}</div>}
 
           {loading ? (
             <div className="font-mono text-xs text-muted-foreground text-center py-4">
               Loading shared memory…
             </div>
           ) : displayedItems.length === 0 ? (
-            <div className="obsidian-card rounded-2xl p-6 text-center text-xs text-muted-foreground">
+            <div className="rounded-2xl border border-border bg-card p-6 text-center text-xs text-muted-foreground">
               No memories found.
             </div>
           ) : (
@@ -500,10 +498,10 @@ export const MemoryScreen: React.FC<MemoryScreenProps> = ({ onClose }) => {
                 return (
                   <div
                     key={item.id}
-                    className="obsidian-card rounded-2xl p-3.5 flex flex-col gap-2"
+                    className="rounded-2xl border border-border bg-card p-3.5 flex flex-col gap-2"
                   >
                     <div className="flex items-center justify-between gap-2 text-[11px]">
-                      <span className="rounded-md bg-white/[0.06] px-2 py-0.5 font-mono capitalize text-sky-400 border border-white/[0.09]">
+                      <span className="rounded-md bg-secondary px-2 py-0.5 font-mono capitalize text-online border border-border">
                         {item.memory_type}
                       </span>
                       <div className="flex items-center gap-1">

@@ -25,9 +25,8 @@ describe('AuthPage User Interactions & State Machine', () => {
   it('renders password-only login screen by default with Advanced & Change Password toggles', () => {
     render(<AuthPage backendUrl={backendUrl} onAuthenticated={() => {}} />)
 
-    expect(screen.getByText('SUNDAY')).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'Welcome back, User.' })).toBeInTheDocument()
-    expect(screen.getByText('Your intelligence. Your control.')).toBeInTheDocument()
+    expect(screen.getByText('Sunday')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Sign in to Sunday' })).toBeInTheDocument()
     expect(screen.getByText('Connect to your Sunday backend')).toBeInTheDocument()
     expect(screen.getByPlaceholderText('Enter your Sunday password')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Change Password' })).toBeInTheDocument()

@@ -2,7 +2,6 @@
 
 import { m } from "motion/react";
 import { cn } from "@/lib/utils";
-import { ShimmeringText } from "./shimmering-text";
 import {
   LINE_LOADING_PULSE_EASE,
   LOADING_LABEL_EXIT_S,
@@ -45,10 +44,9 @@ export function ChartLoadingLabel({
         ease: [...LINE_LOADING_PULSE_EASE],
       }}
     >
-      <ShimmeringText
-        className="whitespace-nowrap font-medium text-sm tracking-normal [--color:var(--muted-foreground)] [--shimmering-color:var(--foreground)]"
-        text={text}
-      />
+      <span className="whitespace-nowrap font-medium text-sm tracking-normal text-muted-foreground">
+        {text}
+      </span>
     </m.div>
   );
 }

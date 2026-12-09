@@ -26,9 +26,9 @@ CapacitorUpdater.notifyAppReady().catch(() => {})
 if (Capacitor.isNativePlatform()) {
   void (async () => {
     try {
+      const current = await CapacitorUpdater.current()
       const base = (getStoredBackendUrl() || '').replace(/\/+$/, '')
       if (!base) return
-      const current = await CapacitorUpdater.current()
       const res = await fetch(`${base}/ota/version.json?t=${Date.now()}`, {
         cache: 'no-store',
       })

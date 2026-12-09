@@ -25,13 +25,13 @@ const HUB_COLORS: Record<string, string> = {
   Root: '#f5a623',
   Projects: '#4cc38a',
   Interests: '#38bdf8',
-  'Tech & Tools': '#818cf8',
-  Personal: '#f472b6',
-  Academics: '#2dd4bf',
-  Preferences: '#fbbf24',
+  'Tech & Tools': '#d4d4d8',
+  Personal: '#a1a1aa',
+  Academics: '#71717a',
+  Preferences: '#f5a623',
 }
 
-const TYPE_COLORS: string[] = ['#f5a623', '#38bdf8', '#4cc38a', '#818cf8', '#f472b6', '#2dd4bf']
+const TYPE_COLORS: string[] = ['#f5a623', '#38bdf8', '#4cc38a', '#d4d4d8', '#a1a1aa', '#71717a']
 
 function polar(cx: number, cy: number, r: number, angleDeg: number) {
   const rad = ((angleDeg - 90) * Math.PI) / 180
@@ -258,7 +258,7 @@ export const MemoryBklitAtlas: React.FC<MemoryBklitAtlasProps> = ({
   return (
     <div
       data-testid="memory-bklit-atlas"
-      className="relative flex-1 min-h-[580px] p-5 space-y-5 bg-gradient-to-b from-[#0b0c10] via-[#090a0d] to-[#08090c]"
+      className="relative flex-1 min-h-[580px] p-5 flex flex-col gap-5 bg-background"
     >
       {/* Top Studio Context & Instant Search Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -279,7 +279,7 @@ export const MemoryBklitAtlas: React.FC<MemoryBklitAtlasProps> = ({
         </div>
 
         <div className="flex items-center gap-2 w-full sm:w-auto">
-          <div className="relative flex items-center flex-1 sm:w-80 rounded-xl border border-white/[0.1] bg-black/50 px-3 h-9 focus-within:border-white/[0.25] transition-colors">
+          <div className="relative flex items-center flex-1 sm:w-80 rounded-xl border border-border bg-sidebar px-3 h-9 focus-within:border-white/[0.25] transition-colors">
             <Search size={13.5} className="text-muted-foreground shrink-0 mr-2" />
             <input
               type="text"
@@ -312,7 +312,7 @@ export const MemoryBklitAtlas: React.FC<MemoryBklitAtlasProps> = ({
         {/* Bklit Composable Sunburst */}
         <div
           data-testid="bklit-sunburst"
-          className="obsidian-card rounded-2xl p-4 xl:col-span-6 flex flex-col justify-between relative"
+          className="rounded-xl border border-border bg-card p-4 xl:col-span-6 flex flex-col justify-between relative"
         >
           <div className="flex items-center justify-between gap-2 mb-2">
             <div>
@@ -435,7 +435,7 @@ export const MemoryBklitAtlas: React.FC<MemoryBklitAtlasProps> = ({
 
             {/* Floating Bklit Tooltip */}
             {hoveredSlice && (
-              <div className="pointer-events-none absolute top-2 right-2 rounded-xl border border-white/[0.12] bg-[#0b0c10]/95 backdrop-blur-xl px-3 py-2 shadow-xl max-w-[210px]">
+              <div className="pointer-events-none absolute top-2 right-2 rounded-xl border border-border bg-card px-3 py-2 shadow-lg max-w-[210px]">
                 <div className="flex items-center gap-1.5">
                   <span className="size-2 rounded-full shrink-0" style={{ background: hoveredSlice.color }} />
                   <span className="text-[12px] font-medium text-foreground truncate">{hoveredSlice.label}</span>
@@ -474,7 +474,7 @@ export const MemoryBklitAtlas: React.FC<MemoryBklitAtlasProps> = ({
         {/* Bklit Radar Chart + Type Donut Column */}
         <div className="xl:col-span-6 flex flex-col gap-4">
           {/* Radar Chart */}
-          <div data-testid="bklit-radar" className="obsidian-card rounded-2xl p-4">
+          <div data-testid="bklit-radar" className="rounded-xl border border-border bg-card p-4">
             <div className="flex items-center justify-between gap-2 mb-1">
               <div>
                 <h3 className="text-[13.5px] font-semibold tracking-[-0.01em] text-foreground">
@@ -571,7 +571,7 @@ export const MemoryBklitAtlas: React.FC<MemoryBklitAtlasProps> = ({
           </div>
 
           {/* Composable Memory Type Ring */}
-          <div data-testid="bklit-ring" className="obsidian-card rounded-2xl p-4 flex items-center gap-4">
+          <div data-testid="bklit-ring" className="rounded-xl border border-border bg-card p-4 flex items-center gap-4">
             <svg viewBox="0 0 120 120" className="w-[104px] h-[104px] shrink-0 select-none">
               {typeRingData.map((s) => (
                 <path
@@ -618,7 +618,7 @@ export const MemoryBklitAtlas: React.FC<MemoryBklitAtlasProps> = ({
       </div>
 
       {/* Bottom Interactive Bklit Confidence Bars (Click any item to inspect & edit) */}
-      <div className="obsidian-card rounded-2xl p-4 space-y-3">
+      <div className="rounded-xl border border-border bg-card p-4 flex flex-col gap-3">
         <div className="flex items-center justify-between gap-2">
           <div>
             <h3 className="text-[13.5px] font-semibold tracking-[-0.01em] text-foreground">
@@ -631,7 +631,7 @@ export const MemoryBklitAtlas: React.FC<MemoryBklitAtlasProps> = ({
         </div>
 
         {rankedMemories.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-white/[0.1] bg-black/30 py-6 text-center text-[12px] text-muted-foreground">
+          <div className="rounded-xl border border-dashed border-border bg-background py-6 text-center text-[12px] text-muted-foreground">
             No matching memories found. Try clearing your filter or search query.
           </div>
         ) : (

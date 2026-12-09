@@ -508,7 +508,7 @@ export const MemoryBklitAtlas: React.FC<MobileMemoryBklitAtlasProps> = ({
       </div>
 
       {/* Bklit Composable Sunburst */}
-      <div data-testid="bklit-sunburst" className="obsidian-card rounded-2xl p-3.5 relative">
+      <div data-testid="bklit-sunburst" className="rounded-2xl border border-border bg-card p-3.5 relative">
         <div className="flex items-center justify-between gap-2 mb-1">
           <div>
             <h2 className="text-[13.5px] font-semibold text-foreground">Memory Sunburst</h2>
@@ -686,7 +686,7 @@ export const MemoryBklitAtlas: React.FC<MobileMemoryBklitAtlasProps> = ({
       </div>
 
       {/* Bklit Domain Balance Radar + Type Ring */}
-      <div data-testid="bklit-radar" className="obsidian-card rounded-2xl p-3.5">
+      <div data-testid="bklit-radar" className="rounded-2xl border border-border bg-card p-3.5">
         <div className="flex items-center justify-between gap-2 mb-1">
           <h2 className="text-[13.5px] font-semibold text-foreground">Domain Balance Radar</h2>
           <div className="flex items-center gap-2.5 text-[10px] font-mono">
@@ -741,7 +741,7 @@ export const MemoryBklitAtlas: React.FC<MobileMemoryBklitAtlasProps> = ({
       </div>
 
       {/* Bklit Composition Donut */}
-      <div data-testid="bklit-ring" className="obsidian-card rounded-2xl p-3.5 flex items-center gap-3.5">
+      <div data-testid="bklit-ring" className="rounded-2xl border border-border bg-card p-3.5 flex items-center gap-3.5">
         <svg
           data-testid="mobile-composition-svg"
           viewBox="0 0 120 120"

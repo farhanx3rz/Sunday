@@ -76,10 +76,17 @@ export const ArcDockApp: React.FC = () => {
     [syncVisibility],
   )
 
+  const handleOpenFile = useCallback((path: string) => {
+    if (isTauriEnvironment()) {
+      void invoke('open_path', { path }).catch(() => {})
+    }
+    window.dispatchEvent(new CustomEvent('sunday:open-file', { detail: { path } }))
+  }, [])
+
   return (
     <div data-testid="arc-dock-container" className="w-full h-full p-2 flex flex-col gap-3 overflow-y-auto bg-transparent">
       {cards.map((card) => (
-        <PaperCard key={card.id} card={card} onDismiss={handleDismiss} />
+        <PaperCard key={card.id} card={card} onDismiss={handleDismiss} onOpenFile={handleOpenFile} />
       ))}
     </div>
   )

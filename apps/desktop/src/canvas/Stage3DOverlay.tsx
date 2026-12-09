@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { Pin } from 'lucide-react'
 import * as THREE from 'three'
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js'
@@ -2846,22 +2847,24 @@ export const Stage3DOverlay: React.FC<Stage3DProps> = ({
         }
 
         const dataUri = snap.toDataURL('image/png')
-        void fetch('http://127.0.0.1:8000/companion/debug-render', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            id: `${id}_${tagSuffix}`,
-            title: title || headline || id,
-            kind: hasProgram ? 'figure3d_program' : 'figure3d_parts',
-            data_uri: dataUri,
-            code: effectiveCode || '',
-            node_count: hasProgram ? activeCompiled?.nodes.length || 0 : safeParts.length,
-            error: activeCompiled?.error || null,
-            warnings: activeCompiled?.warnings || [],
-            width: snap.width,
-            height: snap.height,
-          }),
-        }).catch(() => {})
+        if (import.meta.env.DEV) {
+          void fetch('http://127.0.0.1:8000/companion/debug-render', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              id: `${id}_${tagSuffix}`,
+              title: title || headline || id,
+              kind: hasProgram ? 'figure3d_program' : 'figure3d_parts',
+              data_uri: dataUri,
+              code: effectiveCode || '',
+              node_count: hasProgram ? activeCompiled?.nodes.length || 0 : safeParts.length,
+              error: activeCompiled?.error || null,
+              warnings: activeCompiled?.warnings || [],
+              width: snap.width,
+              height: snap.height,
+            }),
+          }).catch(() => {})
+        }
         return dataUri
       } catch {
         // debug snapshot capture must never break rendering
@@ -3450,7 +3453,7 @@ export const Stage3DOverlay: React.FC<Stage3DProps> = ({
         {webglUnavailable && (
           <div
             className={`text-sm px-4 text-center ${
-              isFramed ? 'text-[#5B6572]' : 'text-[#ECEEED] bg-[#101215]/75 rounded-full py-1.5 backdrop-blur-sm'
+              isFramed ? 'text-muted-foreground' : 'text-foreground bg-card border border-border rounded-full py-1.5'
             }`}
             style={{ fontFamily: CLICKY_HAND_FONT }}
           >
@@ -3464,13 +3467,13 @@ export const Stage3DOverlay: React.FC<Stage3DProps> = ({
         ref={readoutRef}
         data-testid={`stage3d-readout-${id}`}
         style={{ display: 'none' }}
-        className="absolute bottom-3 left-3 z-20 pointer-events-none flex-wrap gap-3 px-3 py-1.5 rounded-lg bg-[#0F172A]/75 border border-white/15 text-[#F8FAFC] backdrop-blur-md shadow-md"
+        className="absolute bottom-3 left-3 z-20 pointer-events-none flex-wrap gap-3 px-3 py-1.5 rounded-lg bg-card border border-border text-foreground shadow-md"
       />
 
       {refiningVisual && !pickedPartName && (
         <div
           data-testid={`stage3d-refining-${id}`}
-          className="absolute bottom-3 right-3 z-20 pointer-events-none px-2.5 py-1 rounded-full bg-[#0F172A]/75 border border-white/15 text-[#CBD5E1] text-[11px] font-medium backdrop-blur-md shadow"
+          className="absolute bottom-3 right-3 z-20 pointer-events-none px-2.5 py-1 rounded-full bg-card border border-border text-muted-foreground text-[11px] font-medium shadow"
         >
           Refining 3D detail…
         </div>
@@ -3485,7 +3488,7 @@ export const Stage3DOverlay: React.FC<Stage3DProps> = ({
             onAskPart?.(pickedPartName)
             setPickedPartName(null)
           }}
-          className="absolute bottom-3 right-3 z-20 pointer-events-auto px-3 py-1.5 rounded-full bg-[#101215]/85 hover:bg-[#1E293B] border border-white/20 text-[#F8FAFC] text-[12px] font-medium backdrop-blur-md shadow-lg transition-colors duration-150"
+          className="absolute bottom-3 right-3 z-20 pointer-events-auto px-3 py-1.5 rounded-full bg-card hover:bg-secondary border border-border text-foreground text-[12px] font-medium shadow-lg transition-colors duration-150"
         >
           Ask about {pickedPartName} ↗
         </button>
@@ -3578,7 +3581,7 @@ export const Stage3DOverlay: React.FC<Stage3DProps> = ({
 
   const compileError = !hasProgram && (!parts || parts.length === 0) && code && code.trim() ? compiledProgram?.error || null : null
   useEffect(() => {
-    if (!compileError) return
+    if (!compileError || !import.meta.env.DEV) return
     if (typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent)) return
     void fetch('http://127.0.0.1:8000/companion/debug-render', {
       method: 'POST',
@@ -3605,7 +3608,7 @@ export const Stage3DOverlay: React.FC<Stage3DProps> = ({
         <div
           data-testid={`stage3d-error-${id}`}
           style={{ left: x, top: y, maxWidth: Math.max(280, width), zIndex: zIndex ?? 30 }}
-          className="absolute pointer-events-auto flex items-center gap-2 px-3 py-2 rounded-xl bg-[#101215]/88 border border-rose-400/35 text-rose-100 text-xs backdrop-blur-md shadow-lg"
+          className="absolute pointer-events-auto flex items-center gap-2 px-3 py-2 rounded-xl bg-card border border-destructive/40 text-foreground text-xs shadow-lg"
         >
           <span className="truncate">3D error: {compiledProgram.error}</span>
           {onClose && (
@@ -3656,7 +3659,7 @@ export const Stage3DOverlay: React.FC<Stage3DProps> = ({
         <div
           data-testid={`stage3d-handles-${id}`}
           style={{ opacity: hovered || isFullscreen ? 1 : 0 }}
-          className="absolute top-2 right-2 z-20 flex items-center gap-1 px-1.5 py-1 rounded-full bg-[#101215]/78 border border-white/15 backdrop-blur-md shadow-md transition-opacity duration-150"
+          className="absolute top-2 right-2 z-20 flex items-center gap-1 px-1.5 py-1 rounded-full bg-card border border-border shadow-md transition-opacity duration-150"
         >
           {onPin && (
             <button
@@ -3665,9 +3668,9 @@ export const Stage3DOverlay: React.FC<Stage3DProps> = ({
               aria-label="Pin 3D figure"
               title="Pin to edge"
               onClick={() => onPin(id)}
-              className="w-6 h-6 rounded-full hover:bg-white/15 text-white/90 text-[11px] flex items-center justify-center"
+              className="w-6 h-6 rounded-full hover:bg-secondary text-foreground text-[11px] flex items-center justify-center"
             >
-              📌
+              <Pin size={12} strokeWidth={1.5} />
             </button>
           )}
           {onToggleFullscreen && (

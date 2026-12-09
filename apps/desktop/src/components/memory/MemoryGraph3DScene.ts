@@ -178,13 +178,13 @@ export class MemoryGraph3DScene {
     this.world.add(this.nodesGroup)
     this.scene.add(this.world)
 
-    // Satin-luminous lighting
+    // Satin-luminous lighting (Machined Graphite: no additive glow halos)
     this.scene.add(new THREE.AmbientLight(0xffffff, 1.95))
     const keyLight = new THREE.DirectionalLight(0xeef5fc, 3.2)
     keyLight.position.set(-3, 7, 8)
     this.scene.add(keyLight)
 
-    this.glowTexture = createGlowTexture()
+    this.glowTexture = null
 
     // Initialize 10 synaptic pulse beads along connecting lines
     for (let i = 0; i < 10; i++) {

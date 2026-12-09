@@ -76,11 +76,11 @@ function PointRingOverlay() {
       <div className="relative w-20 h-20 flex items-center justify-center" ref={reticleRef}>
         <span
           ref={outerRef}
-          className="absolute inset-0 rounded-full border-4 border-sky-400/90 shadow-[0_0_24px_rgba(56,189,248,0.85)]"
+          className="absolute inset-0 rounded-full border-[3px] border-online"
         />
         <span
           ref={innerRef}
-          className="relative w-12 h-12 rounded-full border-2 border-white/90 bg-sky-400/15 shadow-[0_0_16px_rgba(56,189,248,0.45)]"
+          className="relative w-12 h-12 rounded-full border-2 border-foreground bg-online/15"
         />
         <span data-reticle-tick className="absolute top-1 left-1/2 -translate-x-1/2 w-0.5 h-2 rounded-full bg-sky-300" />
         <span data-reticle-tick className="absolute bottom-1 left-1/2 -translate-x-1/2 w-0.5 h-2 rounded-full bg-sky-300" />

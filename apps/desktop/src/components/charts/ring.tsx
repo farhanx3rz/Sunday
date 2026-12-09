@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import {
   type MotionValue,
@@ -61,7 +61,7 @@ export const Ring = memo(function Ring({
   index,
   color: colorProp,
   animate = true,
-  showGlow = true,
+  showGlow = false,
   lineCap = "round",
 }: RingProps) {
   const {

@@ -35,8 +35,8 @@
 | **Security & Zero-Trust Boundaries** | SHA-256 Approval Hash Binding, `OfflineLock` Kill-Switch, Windows Firewall Rule Enforcement, PBKDF2/Fernet Encrypted Vault, Rate Limiting, `PathSafetyGuard` |
 | **Browser & OS Automation** | Playwright (Headless/Headed + SSRF/DNS-Rebinding `BrowserNetworkGuard`), Windows UIA (`pywinauto`), `PrintWindow`/`mss` Screen Capture, `RapidOCR` |
 | **Voice & Speech AI** | `Faster-Whisper` Local Speech-to-Text (STT), `Kokoro` ONNX Text-to-Speech (TTS), Speech-First Companion Mode, Always-On Wake Word & Hold-to-Talk (`Alt+S`) Overlay Orb |
-| **Frontend & Cross-Platform** | React 18, TypeScript, Vite, Tailwind CSS, Three.js / WebGL2 (Custom GLSL Shaders, HDR Bloom & Studio 3D `FIGURE3D`), Rust / Tauri v2 (`Sunday.exe` + Notch, Canvas & Arc Dock Overlays), Capacitor Android (`Sunday-Mobile.apk`) |
-| **DevOps & Quality Assurance** | Docker, Docker Compose, Caddy Reverse Proxy (Auto HTTPS + OTA), GitHub REST & Reddit Ingestion, Automated Testing (`pytest`, `Vitest`) |
+| **Frontend & Cross-Platform** | React 18, TypeScript, Vite, Tailwind CSS, `@base-ui/react`, Geist / Geist Mono Variable, Three.js / WebGL2 (Custom GLSL Shaders, HDR Bloom & Studio 3D `FIGURE3D`), Modular Rust / Tauri v2 (`Sunday.exe` + Notch, Canvas & Arc Dock Overlays), Capacitor Android (`Sunday-Mobile.apk`) |
+| **DevOps & Quality Assurance** | Docker, Docker Compose, Caddy Reverse Proxy (Auto HTTPS + OTA), GitHub REST & Reddit Ingestion, 10-Job CI Release Gate (`pytest`, live `pgvector`, live Docker sandbox, `cargo check`, `Vitest`, Android Gradle) |
 
 ---
 
@@ -82,12 +82,12 @@ flowchart LR
 | Layer | Location | Highlights |
 |---|---|---|
 | **Control Plane & API** | `backend/sunday/api/` | FastAPI REST, SSE & WebSocket endpoints (`/tasks`, `/conversation/stream`, `/companion/*`, `/canvas/*`, `/proactive/*`, `/memory/*`, `/models/*`, `/devices/*`, `/skills/*`, `/schedules/*`, `/system/autonomy/*`). |
-| **Cognitive Engine** | `backend/sunday/cognition/` | 9-stage adaptive execution cycle, context paging (`ContextWindowManager`), checkpointed resume (`plan_checkpoint`), bounded replanning, and independent `OutcomeVerifier`. |
-| **Intelligence & Routing** | `backend/sunday/intelligence/` | Automatic local Ollama discovery & intelligent startup routing plan, per-mode preferences (`local` / `online` / `auto`), embedding-model exclusion, cooldown tracking, and calibration feedback. |
+| **Cognitive Engine** | `backend/sunday/cognition/` | Modular 9-stage adaptive execution cycle (`cycle.py`, `cycle_helpers.py`, `cycle_planning.py`, `cycle_replanning.py`, `cycle_synthesis.py`), context paging (`ContextWindowManager`), checkpointed resume, bounded replanning, and `OutcomeVerifier`. |
+| **Intelligence & Routing** | `backend/sunday/intelligence/` | Modular `ModelGateway` (`model_gateway.py`, `embeddings.py`, `provider_sync.py`, `policy_access.py`, `escalation.py`), automatic local Ollama discovery, per-mode preferences (`local` / `online` / `auto`), cooldown tracking, and calibration feedback. |
 | **Earned Autonomy (`A1–B2`)** | `backend/sunday/autonomy/` | **A1:** `L0–L3` Trust Ledger with SHA-256 hash chain & kill-switch. **A2:** Multi-surface execution chains. **B1:** Brier competence calibration. **B2:** Shadow dry-runs with auto-disablement. |
 | **Paired PC Worker** | `apps/pc-worker/` | Out-of-process Windows agent communicating over authenticated `WSS` with secret-scrubbed subprocess execution (`_scrubbed_worker_env`), `PathSafetyGuard`, and local OS tool adapters. |
-| **Desktop Studio** | `apps/desktop/` | Tauri v2 + React 18 + Three.js WebGL2 HDR HoloCore, **Dynamic Top-Screen Notch**, **Floating 2D/3D Canvas Overlay** (`<<<DRAW>>>` / `<<<FIGURE3D>>>`), **Arc Dock**, Live Pipeline view, Memory Atlas, Wake Word Orb, and Command Palette (`Ctrl+K`). |
-| **Mobile Companion** | `apps/mobile/` | React 18 + Capacitor Android companion with live WebSocket sync, shared conversations, hash-bound task approvals, Tri-Color `CoreSphere`, live host STT/TTS controls, and OTA bundle updates. |
+| **Desktop Studio** | `apps/desktop/` | Modular Tauri v2 Rust shell (`src-tauri/src/{main,state,supervisor,auth,backend_api,overlays,win32}.rs`) + React 18 + Base UI + Geist Variable + Three.js WebGL2 HDR HoloCore, **Dynamic Top-Screen Notch**, **Floating 2D/3D Canvas Overlay**, **Arc Dock**, consolidated `components/charts/` telemetry, Wake Word Orb, and Command Palette (`Ctrl+K`). |
+| **Mobile Companion** | `apps/mobile/` | React 18 + Base UI + Geist Variable + Capacitor Android companion with live WebSocket sync, shared conversations, hash-bound task approvals, Tri-Color `CoreSphere`, live host STT/TTS controls, and OTA bundle updates. |
 
 ---
 
@@ -188,8 +188,8 @@ cd android && ./gradlew assembleDebug
 
 ## Repository Structure, CI & Licensing
 
-- **CI Pipeline:** [.github/workflows/ci.yml](./.github/workflows/ci.yml) runs `tests/security/test_prompt_injection_guards.py` + backend suites and Desktop/Mobile `vitest` + `vite build` on every push and PR.
-- **Documentation:** [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) · [docs/SECURITY.md](./docs/SECURITY.md)
+- **CI Pipeline:** [.github/workflows/ci.yml](./.github/workflows/ci.yml) enforces a 10-job release gate on every push and PR: backend security/cognition/persistence/memory/gauntlet suites, live PostgreSQL + `pgvector` Alembic verification, live Docker coding-sandbox escape/network/FS tests, PC Worker boundary checks, full Desktop `Vitest` + `Vite` build, Windows Rust/Tauri `cargo check`, and Mobile `Vitest` + `Vite` + Capacitor Android compilation.
+- **Documentation:** [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) · [docs/SECURITY.md](./docs/SECURITY.md) · [docs/architecture/sunday-core-integration-map.md](./docs/architecture/sunday-core-integration-map.md)
 - **License & Third-Party Audit:** Licensed under the [MIT License](./LICENSE). Every absorbed/evaluated project under `third_party/` uses permissive MIT, Apache-2.0, or BSD-3-Clause terms (zero GPL/AGPL) — audited in [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md).
 
 ```text

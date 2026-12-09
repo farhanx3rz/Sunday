@@ -58,7 +58,7 @@ describe.skipIf(!LIVE_TOKEN)('Live Desktop App End-to-End Autonomous Execution',
           expect(devicesSection).toBeTruthy()
           expect(within(devicesSection).getByText('Sunday-Local-Worker')).toBeInTheDocument()
           expect(within(devicesSection).getByText('ONLINE')).toBeInTheDocument()
-          expect(within(devicesSection).getByText(/home:\s*C:\\Users\\Farhan/i)).toBeInTheDocument()
+          expect(within(devicesSection).getByText(/home:\s*C:\\Users\\Developer/i)).toBeInTheDocument()
         },
         { timeout: 15_000 },
       )
@@ -76,7 +76,7 @@ describe.skipIf(!LIVE_TOKEN)('Live Desktop App End-to-End Autonomous Execution',
       fireEvent.click(within(sidebar).getByRole('button', { name: /^Tasks$/i }))
       const cmdInput = await screen.findByPlaceholderText('Issue a command to Sunday...', {}, { timeout: 10_000 })
       const taskPrompt =
-        'Create the file c:\\Users\\Farhan\\Desktop\\Sunday\\.sunday_e2e_verify\\autonomous_check.txt ' +
+        'Create the file c:\\Users\\Developer\\Desktop\\Sunday\\.sunday_e2e_verify\\autonomous_check.txt ' +
         'containing exact text SUNDAY_E2E_AUTONOMOUS_VERIFIED_20261120 and then read it back to confirm its contents.'
 
       fireEvent.change(cmdInput, { target: { value: taskPrompt } })

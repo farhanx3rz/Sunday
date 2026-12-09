@@ -44,7 +44,7 @@ describe('PaperCard stamps and ArcDockApp handoff lifecycle', () => {
           title: 'Organize Downloads',
           status: 'running',
           steps: ['Scanning directory'],
-          files: ['C:/Users/Farhan/Downloads/report.pdf'],
+          files: ['C:/Users/Developer/Downloads/report.pdf'],
         }}
         onDismiss={onDismiss}
         onOpenFile={onOpenFile}
@@ -67,7 +67,7 @@ describe('PaperCard stamps and ArcDockApp handoff lifecycle', () => {
           id: 'c1',
           title: 'Organize Downloads',
           status: 'completed',
-          files: ['C:/Users/Farhan/Downloads/report.pdf'],
+          files: ['C:/Users/Developer/Downloads/report.pdf'],
         }}
         onDismiss={onDismiss}
         onOpenFile={onOpenFile}
@@ -76,7 +76,7 @@ describe('PaperCard stamps and ArcDockApp handoff lifecycle', () => {
     expect(getByText('DONE')).toBeTruthy()
 
     fireEvent.click(getByText('report.pdf'))
-    expect(onOpenFile).toHaveBeenCalledWith('C:/Users/Farhan/Downloads/report.pdf')
+    expect(onOpenFile).toHaveBeenCalledWith('C:/Users/Developer/Downloads/report.pdf')
 
     fireEvent.click(getByLabelText('Dismiss card'))
     expect(onDismiss).toHaveBeenCalledWith('c1')

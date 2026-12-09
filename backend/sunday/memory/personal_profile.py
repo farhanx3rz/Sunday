@@ -518,7 +518,7 @@ class PersonalProfileService:
         if intent == "chitchat":
             identity_facts = [
                 f for f in clean_profile.explicit_facts
-                if "name" in f.lower() or "farhan" in f.lower()
+                if any(k in f.lower() for k in ("name", "i am ", "call me ", "identity"))
             ]
             if identity_facts:
                 return "User identity: " + "; ".join(identity_facts[:2])

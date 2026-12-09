@@ -180,10 +180,10 @@ describe('Sunday Mobile Phase F — Memory Sync, Voice & Attachment Guards', () 
 
     render(
       <MemoryBklitAtlas
-        userName="Farhan"
+        userName="Alex"
         rootNode={{
           id: 'root:user',
-          label: 'Farhan',
+          label: 'Alex',
           kind: 'root',
           hub_key: 'Root',
           category: 'Person',

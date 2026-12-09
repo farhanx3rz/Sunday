@@ -117,7 +117,7 @@ describe('Sunday Mobile Phases C, D & E — Dashboard, Tasks, Devices & Hash App
     let devices = [
       {
         id: 'dev-pc-1',
-        name: 'Farhan-Desktop-PC',
+        name: 'Sunday-Desktop-PC',
         revoked: false,
         online: true,
         os_version: 'Windows 11',
@@ -223,7 +223,7 @@ describe('Sunday Mobile Phases C, D & E — Dashboard, Tasks, Devices & Hash App
     // Devices screen -> challenge & revoke
     await user.click(screen.getByRole('button', { name: 'Devices' }))
     await waitFor(() => {
-      expect(screen.getByText('Farhan-Desktop-PC')).toBeInTheDocument()
+      expect(screen.getByText('Sunday-Desktop-PC')).toBeInTheDocument()
     })
     await user.click(screen.getByRole('button', { name: /New Challenge/i }))
     await waitFor(() => {

@@ -19,12 +19,12 @@ Only once that vertical slice passes end to end should you enable **Full Autonom
 ## Repository Layout
 
 - `backend/sunday/api/` — FastAPI HTTP + SSE + WebSocket control plane (`routers/` + `app.py`)
-- `backend/sunday/cognition/` — 9-stage adaptive cycle, context window paging, bounded replanning, `OutcomeVerifier`
-- `backend/sunday/intelligence/` — Multi-provider `ModelGateway`, Ollama auto-detection & routing
+- `backend/sunday/cognition/` — Modular 9-stage adaptive cycle (`cycle.py`, `cycle_helpers.py`, `cycle_planning.py`, `cycle_replanning.py`, `cycle_synthesis.py`), context window paging, bounded replanning, `OutcomeVerifier`, and `DockerCodingSandbox`
+- `backend/sunday/intelligence/` — Multi-provider `ModelGateway` (`model_gateway.py`, `embeddings.py`, `provider_sync.py`, `policy_access.py`, `escalation.py`), Ollama auto-detection & routing
 - `backend/sunday/autonomy/` — `L0–L3` Earned Autonomy trust ledger (`A1`), verified chain (`A2`), Brier calibration (`B1`), shadow runs (`B2`)
 - `backend/sunday/memory/` — Hybrid BM25 + dense vector (`pgvector` / SQLite WAL) memory + Hermes blocks
 - `backend/sunday/research/` — Web, GitHub, and Reddit research pipeline with strict citation grounding
-- `apps/desktop/` — Tauri v2 + React 18 + Three.js HoloCore UI
-- `apps/mobile/` — Capacitor Android + PWA companion
+- `apps/desktop/` — Modular Tauri v2 Rust shell (`src-tauri/src/{main,state,supervisor,auth,backend_api,overlays,win32}.rs`) + React 18 + Base UI + Geist Variable + Three.js HoloCore UI
+- `apps/mobile/` — React 18 + Base UI + Capacitor Android + PWA companion
 - `apps/pc-worker/` — Isolated out-of-process Windows device worker
 - `deploy/cloud/` — Dockerfiles, production compose, and Caddy HTTPS reverse proxy

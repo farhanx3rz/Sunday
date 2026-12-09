@@ -1,5 +1,8 @@
 import { Mic, Send, Square, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import { encodeWav } from '../lib/audio'
+import { Button } from './ui/button'
+import { Input } from './ui/input'
 
 type VoiceState = 'idle' | 'recording' | 'transcribing' | 'review'
 
@@ -8,23 +11,6 @@ interface VoiceInputProps {
   disabled?: boolean
   onTranscribe: (wav: Blob) => Promise<string>
   onSend: (transcript: string) => Promise<void>
-}
-
-function wavBlob(buffers: Float32Array[], sampleRate: number): Blob {
-  const frames = buffers.reduce((total, item) => total + item.length, 0)
-  const bytes = new ArrayBuffer(44 + frames * 2)
-  const view = new DataView(bytes)
-  const write = (offset: number, value: string) => [...value].forEach((char, index) => view.setUint8(offset + index, char.charCodeAt(0)))
-  write(0, 'RIFF'); view.setUint32(4, 36 + frames * 2, true); write(8, 'WAVE')
-  write(12, 'fmt '); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true)
-  view.setUint32(24, sampleRate, true); view.setUint32(28, sampleRate * 2, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true)
-  write(36, 'data'); view.setUint32(40, frames * 2, true)
-  let cursor = 44
-  for (const buffer of buffers) for (const sample of buffer) {
-    view.setInt16(cursor, Math.max(-1, Math.min(1, sample)) * 0x7fff, true)
-    cursor += 2
-  }
-  return new Blob([bytes], { type: 'audio/wav' })
 }
 
 export function VoiceInput({ enabled, disabled, onTranscribe, onSend }: VoiceInputProps) {
@@ -38,24 +24,37 @@ export function VoiceInput({ enabled, disabled, onTranscribe, onSend }: VoiceInp
   const samplesRef = useRef<Float32Array[]>([])
 
   const release = () => {
-    processorRef.current?.disconnect(); sourceRef.current?.disconnect()
+    processorRef.current?.disconnect()
+    sourceRef.current?.disconnect()
     streamRef.current?.getTracks().forEach((track) => track.stop())
     void contextRef.current?.close()
-    processorRef.current = null; sourceRef.current = null; streamRef.current = null; contextRef.current = null
+    processorRef.current = null
+    sourceRef.current = null
+    streamRef.current = null
+    contextRef.current = null
   }
+
   useEffect(() => release, [])
 
   const start = async () => {
-    setError(null); setTranscript('')
+    setError(null)
+    setTranscript('')
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } })
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
+      })
       const context = new AudioContext()
       const source = context.createMediaStreamSource(stream)
       const processor = context.createScriptProcessor(4096, 1, 1)
       samplesRef.current = []
-      processor.onaudioprocess = (event) => samplesRef.current.push(new Float32Array(event.inputBuffer.getChannelData(0)))
-      source.connect(processor); processor.connect(context.destination)
-      streamRef.current = stream; contextRef.current = context; sourceRef.current = source; processorRef.current = processor
+      processor.onaudioprocess = (event) =>
+        samplesRef.current.push(new Float32Array(event.inputBuffer.getChannelData(0)))
+      source.connect(processor)
+      processor.connect(context.destination)
+      streamRef.current = stream
+      contextRef.current = context
+      sourceRef.current = source
+      processorRef.current = processor
       setState('recording')
     } catch {
       setError('Microphone permission is required for local transcription.')
@@ -74,7 +73,7 @@ export function VoiceInput({ enabled, disabled, onTranscribe, onSend }: VoiceInp
       setState('idle')
       return
     }
-    const audio = wavBlob(chunks, sampleRate)
+    const audio = encodeWav(chunks, sampleRate)
     setState('transcribing')
     try {
       const text = (await onTranscribe(audio)).trim()
@@ -91,18 +90,95 @@ export function VoiceInput({ enabled, disabled, onTranscribe, onSend }: VoiceInp
     }
   }
 
-  const cancel = () => { release(); samplesRef.current = []; setTranscript(''); setError(null); setState('idle') }
-  const send = async () => { if (!transcript.trim()) return; await onSend(transcript.trim()); cancel() }
+  const cancel = () => {
+    release()
+    samplesRef.current = []
+    setTranscript('')
+    setError(null)
+    setState('idle')
+  }
 
-  if (!enabled) return <p className="text-[11px] text-white/35">Voice input unavailable: local Whistle is not installed.</p>
-  return <div className="rounded-xl border border-white/[0.07] bg-black/10 px-3 py-2.5 space-y-2">
-    <div className="flex items-center gap-2">
-      {state === 'recording' ? <button type="button" onClick={stop} className="sunday-btn-primary px-3 py-1.5 rounded-lg text-[12px] font-medium flex items-center justify-center gap-1.5"><Square size={13}/> Stop &amp; transcribe</button>
-        : <button type="button" disabled={disabled || state === 'transcribing'} onClick={start} className="sunday-icon-btn disabled:opacity-40" aria-label="Start microphone recording" title="Start microphone recording"><Mic size={15}/></button>}
-      <span className="text-[11.5px] text-white/45">{state === 'recording' ? 'Recording locally…' : state === 'transcribing' ? 'Transcribing locally with Whistle…' : 'Hold no audio after transcription'}</span>
-      {state !== 'idle' && <button type="button" onClick={cancel} className="ml-auto sunday-icon-btn" title="Cancel recording"><Trash2 size={14}/></button>}
+  const send = async () => {
+    if (!transcript.trim()) return
+    await onSend(transcript.trim())
+    cancel()
+  }
+
+  if (!enabled) {
+    return (
+      <p className="text-[12px] text-muted-foreground">
+        Voice input unavailable: local Whistle is not installed.
+      </p>
+    )
+  }
+
+  return (
+    <div className="rounded-xl border border-border bg-card px-3 py-2.5 flex flex-col gap-2">
+      <div className="flex items-center gap-2">
+        {state === 'recording' ? (
+          <Button size="sm" onClick={() => void stop()}>
+            <Square size={14} strokeWidth={1.5} />
+            <span>Stop &amp; transcribe</span>
+          </Button>
+        ) : (
+          <Button
+            variant="ghost"
+            size="icon"
+            disabled={disabled || state === 'transcribing'}
+            onClick={() => void start()}
+            aria-label="Start microphone recording"
+            title="Start microphone recording"
+          >
+            <Mic size={16} strokeWidth={1.5} />
+          </Button>
+        )}
+        <span aria-live="polite" className="text-[12px] text-muted-foreground">
+          {state === 'recording'
+            ? 'Recording locally…'
+            : state === 'transcribing'
+              ? 'Transcribing locally with Whistle…'
+              : 'Ready for local voice input'}
+        </span>
+        {state !== 'idle' && (
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={cancel}
+            className="ml-auto"
+            aria-label="Cancel recording"
+            title="Cancel recording"
+          >
+            <Trash2 size={16} strokeWidth={1.5} />
+          </Button>
+        )}
+      </div>
+
+      {state === 'review' && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault()
+            void send()
+          }}
+          className="flex gap-2"
+        >
+          <Input
+            value={transcript}
+            onChange={(e) => setTranscript(e.target.value)}
+            className="flex-1"
+            aria-label="Edit voice transcript"
+          />
+          <Button type="submit" size="sm">
+            <Send size={14} strokeWidth={1.5} />
+            <span>Send</span>
+          </Button>
+        </form>
+      )}
+
+      {error && (
+        <p role="alert" className="text-[12px] text-[#f28b8f]">
+          {error}
+        </p>
+      )}
     </div>
-    {state === 'review' && <div className="flex gap-2"><input value={transcript} onChange={(e) => setTranscript(e.target.value)} className="sunday-input flex-1 px-3 py-2 rounded-lg text-[12.5px]" aria-label="Edit voice transcript"/><button type="button" onClick={() => void send()} className="sunday-btn-primary px-3 py-2 rounded-lg text-[12px] font-medium flex items-center justify-center gap-1"><Send size={13}/> Send</button></div>}
-    {error && <p className="text-[11.5px] text-[#ff9b8e]">{error}</p>}
-  </div>
+  )
 }

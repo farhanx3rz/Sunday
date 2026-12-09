@@ -55,7 +55,7 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
       nodes.push(
         <code
           key={key}
-          className="font-mono text-[12px] px-1.5 py-0.5 rounded bg-[#171A1E] text-[#F5F7FA] border border-[#282D33]"
+          className="font-mono text-[12px] px-1.5 py-0.5 rounded bg-sidebar text-foreground border border-border"
         >
           {match[1]}
         </code>,
@@ -70,39 +70,39 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
             href={href}
             target="_blank"
             rel="noopener noreferrer"
-            className="text-[#00BFFF] underline decoration-[#00BFFF]/40 hover:text-[#168CFF] transition-colors break-words"
+            className="text-online underline decoration-online/40 hover:text-foreground transition-colors break-words"
           >
             {renderInline(linkText, `${key}-lbl`)}
           </a>,
         )
       } else {
         nodes.push(
-          <span key={key} className="text-[#F5F7FA]/75">
+          <span key={key} className="text-muted-foreground">
             {linkText}
           </span>,
         )
       }
     } else if (match[4] !== undefined) {
       nodes.push(
-        <strong key={key} className="font-semibold italic text-[#F5F7FA]">
+        <strong key={key} className="font-semibold italic text-foreground">
           {renderInline(match[4], `${key}-bi`)}
         </strong>,
       )
     } else if (match[5] !== undefined || match[6] !== undefined) {
       nodes.push(
-        <strong key={key} className="font-semibold text-[#F5F7FA]">
+        <strong key={key} className="font-semibold text-foreground">
           {renderInline(match[5] ?? match[6], `${key}-b`)}
         </strong>,
       )
     } else if (match[7] !== undefined) {
       nodes.push(
-        <del key={key} className="text-[#A8ADB5] line-through">
+        <del key={key} className="text-muted-foreground line-through">
           {renderInline(match[7], `${key}-del`)}
         </del>,
       )
     } else if (match[8] !== undefined || match[9] !== undefined) {
       nodes.push(
-        <em key={key} className="italic text-[#F5F7FA]/95">
+        <em key={key} className="italic text-foreground/95">
           {renderInline(match[8] ?? match[9], `${key}-em`)}
         </em>,
       )
@@ -115,7 +115,7 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
               href={url}
               target="_blank"
               rel="noopener noreferrer"
-              className="text-[#00BFFF] underline decoration-[#00BFFF]/40 hover:text-[#168CFF] transition-colors break-all"
+              className="text-online underline decoration-online/40 hover:text-foreground transition-colors break-all"
             >
               {url}
             </a>
@@ -157,14 +157,14 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
         <button
           type="button"
           onClick={() => void handleCopy()}
-          className="inline-flex items-center gap-1 px-2 py-0.5 rounded hover:bg-white/10 text-[#A8ADB5] hover:text-[#F5F7FA] transition"
+          className="inline-flex items-center gap-1 px-2 py-0.5 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
           aria-label="Copy code block"
         >
-          {copied ? <Check size={12} className="text-[#00BFFF]" /> : <Copy size={12} />}
+          {copied ? <Check size={12} className="text-positive" /> : <Copy size={12} />}
           <span>{copied ? 'Copied' : 'Copy'}</span>
         </button>
       </div>
-      <pre className="p-3 overflow-x-auto text-[12px] leading-relaxed font-mono text-[#F5F7FA]/90">
+      <pre className="p-3 overflow-x-auto text-[12px] leading-relaxed font-mono text-foreground">
         <code>{code}</code>
       </pre>
     </div>

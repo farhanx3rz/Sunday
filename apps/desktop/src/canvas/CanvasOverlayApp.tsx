@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { emit, listen } from '@tauri-apps/api/event'
+import { Pin } from 'lucide-react'
 import { isTauriEnvironment } from '../credentialService'
 import {
   CanvasItem,
@@ -171,27 +172,33 @@ function itemCenter(item: CanvasItem): [number, number] {
   return [x + (item.op.w ?? 80) / 2, y + (item.op.h ?? 24) / 2]
 }
 
-const AquaGelBadgeSvg: React.FC<{ x: number; y: number; w: number; h: number; label: string }> = ({
+const CanvasLabelBadgeSvg: React.FC<{ x: number; y: number; w: number; h: number; label: string }> = ({
   x,
   y,
   w,
   h,
   label,
 }) => {
-  const rx = h / 2
+  const rx = Math.min(8, h / 2)
   return (
     <g transform={`translate(${x}, ${y})`}>
-      <rect x={0} y={1.5} width={w} height={h} rx={rx} fill="#1C1E24" opacity={0.18} />
-      <rect x={-1} y={-1} width={w + 2} height={h + 2} rx={rx + 1} fill="#221898" />
-      <rect x={0} y={0} width={w} height={h} rx={rx} fill="url(#sunday-aqua-gel)" />
-      <rect x={2} y={1.5} width={Math.max(4, w - 4)} height={Math.max(4, h * 0.44)} rx={rx * 0.85} fill="#FFFFFF" opacity={0.58} />
+      <rect
+        x={0}
+        y={0}
+        width={w}
+        height={h}
+        rx={rx}
+        fill="#19191b"
+        stroke="rgba(237, 237, 237, 0.16)"
+        strokeWidth={1}
+      />
       <text
         x={w / 2}
         y={h * 0.67}
         textAnchor="middle"
-        fill="#15171C"
-        fontSize={Math.min(13.5, h * 0.56)}
-        fontWeight={600}
+        fill="#ededed"
+        fontSize={Math.min(13, h * 0.54)}
+        fontWeight={500}
         style={{ fontFamily: 'system-ui, -apple-system, sans-serif' }}
       >
         {label}
@@ -324,7 +331,7 @@ const PolaroidReferenceCard: React.FC<PolaroidCardProps> = ({ item, hideWhenNoPh
           />
         ) : loading ? (
           <div className="flex-1 flex items-center justify-center min-h-[245px]">
-            <div className="w-3.5 h-3.5 rounded-full bg-[#3B82F6] animate-pulse shadow-[0_0_12px_rgba(59,130,246,0.55)]" />
+            <div className="w-3 h-3 rounded-full bg-online" />
           </div>
         ) : (
           <div className="p-3.5 flex-1 flex flex-col justify-between">
@@ -1225,23 +1232,8 @@ export const CanvasOverlayApp: React.FC = () => {
       `}</style>
 
       <div data-testid="canvas-design-stage" style={stageStyle}>
-      {/* Direct Screen 2D Glowing Ink & Aqua Gel SVG Layer */}
+      {/* Direct Screen 2D Vector Overlay Layer */}
       <svg className="absolute inset-0 w-full h-full pointer-events-none">
-        <defs>
-          <filter id="sunday-ink-glow" x="-30%" y="-30%" width="160%" height="160%">
-            <feGaussianBlur in="SourceGraphic" stdDeviation="4.5" result="blur" />
-            <feColorMatrix in="blur" type="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 0.65 0" result="soft" />
-            <feMerge>
-              <feMergeNode in="soft" />
-              <feMergeNode in="SourceGraphic" />
-            </feMerge>
-          </filter>
-          <linearGradient id="sunday-aqua-gel" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#EDF4FF" />
-            <stop offset="58%" stopColor="#A2C7FF" />
-            <stop offset="100%" stopColor="#A2D2F7" />
-          </linearGradient>
-        </defs>
 
         {vectorItems.map((it) => {
           const color = resolveTone(it.op.tone || it.op.color, '#3380FF')
@@ -1276,10 +1268,9 @@ export const CanvasOverlayApp: React.FC = () => {
                   stroke={color}
                   strokeWidth={3.2}
                   durationMs={580}
-                  filter="url(#sunday-ink-glow)"
                   penColor={color}
                 />
-                {it.op.label && <AquaGelBadgeSvg x={x} y={Math.max(28, y - 32)} w={pw} h={24} label={it.op.label} />}
+                {it.op.label && <CanvasLabelBadgeSvg x={x} y={Math.max(28, y - 32)} w={pw} h={24} label={it.op.label} />}
               </g>
             )
           }
@@ -1302,10 +1293,9 @@ export const CanvasOverlayApp: React.FC = () => {
                   strokeWidth={2.8}
                   strokeDasharray={it.op.dashed ? '8 5' : undefined}
                   durationMs={560}
-                  filter="url(#sunday-ink-glow)"
                   penColor={color}
                 />
-                {it.op.label && <AquaGelBadgeSvg x={x} y={Math.max(26, y - 30)} w={pw} h={24} label={it.op.label} />}
+                {it.op.label && <CanvasLabelBadgeSvg x={x} y={Math.max(26, y - 30)} w={pw} h={24} label={it.op.label} />}
               </g>
             )
           }
@@ -1322,7 +1312,7 @@ export const CanvasOverlayApp: React.FC = () => {
             const prev = bowed[Math.max(0, bowed.length - 2)]
             const lineColor = it.op.op === 'underline' ? resolveTone(it.op.tone || it.op.color, '#2B7FFF') : color
             return (
-              <g key={it.id} transform={`translate(${tx}, ${ty})`} filter="url(#sunday-ink-glow)">
+              <g key={it.id} transform={`translate(${tx}, ${ty})`}>
                 <AnimatedPenStroke
                   d={pointsToSvgPath(bowed)}
                   stroke={lineColor}
@@ -1348,7 +1338,7 @@ export const CanvasOverlayApp: React.FC = () => {
             const lbl = String(it.op.step ?? it.op.label ?? '1')
             return (
               <g key={it.id} transform={`translate(${x + tx}, ${y + ty})`}>
-                <AquaGelBadgeSvg x={0} y={0} w={26} h={26} label={lbl} />
+                <CanvasLabelBadgeSvg x={0} y={0} w={26} h={26} label={lbl} />
               </g>
             )
           }
@@ -1382,7 +1372,7 @@ export const CanvasOverlayApp: React.FC = () => {
                     strokeLinecap="round"
                   />
                 </g>
-                {it.op.label && <AquaGelBadgeSvg x={hx} y={Math.max(26, hy - 30)} w={pw} h={24} label={it.op.label} />}
+                {it.op.label && <CanvasLabelBadgeSvg x={hx} y={Math.max(26, hy - 30)} w={pw} h={24} label={it.op.label} />}
               </g>
             )
           }
@@ -1393,7 +1383,7 @@ export const CanvasOverlayApp: React.FC = () => {
             const strokeCol = resolveTone(it.op.tone || it.op.color, isCheck ? '#1D9A6C' : '#E5484D')
             const pw = it.op.label ? Math.max(76, it.op.label.length * 7.5 + 24) : 0
             return (
-              <g key={it.id} transform={`translate(${tx}, ${ty})`} filter="url(#sunday-ink-glow)">
+              <g key={it.id} transform={`translate(${tx}, ${ty})`}>
                 {isCheck ? (
                   <path
                     d={`M${x},${y + s * 0.52} L${x + s * 0.38},${y + s * 0.9} L${x + s},${y + s * 0.14}`}
@@ -1427,7 +1417,7 @@ export const CanvasOverlayApp: React.FC = () => {
                     />
                   </g>
                 )}
-                {it.op.label && <AquaGelBadgeSvg x={x + s + 10} y={y} w={pw} h={24} label={it.op.label} />}
+                {it.op.label && <CanvasLabelBadgeSvg x={x + s + 10} y={y} w={pw} h={24} label={it.op.label} />}
               </g>
             )
           }
@@ -1437,7 +1427,7 @@ export const CanvasOverlayApp: React.FC = () => {
             const pw = Math.max(70, txt.length * 7.6 + 24)
             return (
               <g key={it.id} transform={`translate(${x + tx}, ${y + ty})`}>
-                <AquaGelBadgeSvg x={0} y={0} w={pw} h={25} label={txt} />
+                <CanvasLabelBadgeSvg x={0} y={0} w={pw} h={25} label={txt} />
               </g>
             )
           }
@@ -1474,7 +1464,7 @@ export const CanvasOverlayApp: React.FC = () => {
         <div
           data-testid="canvas-fullscreen-backdrop"
           onClick={() => handleToggleFullscreen(fullscreenId)}
-          className="fixed inset-0 z-[9990] pointer-events-auto bg-black/55 backdrop-blur-sm transition-opacity duration-200"
+          className="fixed inset-0 z-[9990] pointer-events-auto bg-black/70 transition-opacity duration-200"
         />
       )}
 
@@ -1658,17 +1648,13 @@ export const CanvasOverlayApp: React.FC = () => {
               left: sx,
               top: sy,
               zIndex: it.zIndex,
-              backgroundColor: 'rgba(15, 23, 42, 0.88)',
-              borderColor: 'rgba(59, 130, 246, 0.72)',
-              color: '#E0F2FE',
               opacity: it.erasing ? 0 : 1,
               transition: 'opacity 360ms cubic-bezier(0.22, 1, 0.36, 1)',
-              animation: it.erasing ? undefined : 'sundayScrollBob 1.7s ease-in-out infinite',
             }}
-            className="absolute pointer-events-none flex items-center gap-2 px-3.5 py-1.5 rounded-full border text-[12.5px] font-semibold backdrop-blur-md shadow-[0_10px_28px_rgba(37,99,235,0.34)] whitespace-nowrap"
+            className="absolute pointer-events-none flex items-center gap-2 px-3.5 py-1.5 rounded-full border border-online/45 bg-card text-foreground text-[12.5px] font-medium shadow-lg whitespace-nowrap"
           >
             <span>{label}</span>
-            <span className="text-[14px] leading-none font-bold text-[#60A5FA]">↓</span>
+            <span className="text-[14px] leading-none font-bold text-online">↓</span>
           </div>
         )
       })}
@@ -1703,7 +1689,7 @@ export const CanvasOverlayApp: React.FC = () => {
                 handleTriggerFollowup(val)
               }
             }}
-            className="absolute pointer-events-auto px-3.5 py-1.5 rounded-full bg-[#101215]/82 hover:bg-[#1E293B] border border-white/18 text-[#F8FAFC] text-[12.5px] font-medium backdrop-blur-md shadow-lg transition-colors duration-150"
+            className="absolute pointer-events-auto px-3.5 py-1.5 rounded-full bg-card hover:bg-secondary border border-border text-foreground text-[12.5px] font-medium shadow-lg transition-colors duration-150"
           >
             {label}
           </button>
@@ -1725,9 +1711,9 @@ export const CanvasOverlayApp: React.FC = () => {
                 type="button"
                 data-testid={`pinned-tab-${it.id}`}
                 onClick={() => handleUnpinItem(it.id)}
-                className="group flex items-center gap-2 px-3 py-2 rounded-l-xl rounded-r-md bg-[#101215]/82 hover:bg-[#1E293B]/95 border border-white/18 text-[#F8FAFC] text-[12px] font-medium backdrop-blur-md shadow-lg transition-all duration-150 max-w-[160px] hover:max-w-[220px]"
+                className="group flex items-center gap-2 px-3 py-2 rounded-l-xl rounded-r-md bg-card hover:bg-secondary border border-border text-foreground text-[12px] font-medium shadow-lg transition-all duration-150 max-w-[160px] hover:max-w-[220px]"
               >
-                <span className="text-[11px] opacity-75">📌</span>
+                <Pin size={12} strokeWidth={1.5} className="text-muted-foreground shrink-0" />
                 <span className="truncate">{label}</span>
               </button>
             )
@@ -1741,7 +1727,7 @@ export const CanvasOverlayApp: React.FC = () => {
           type="button"
           data-testid="canvas-clear-btn"
           onClick={handleClearAll}
-          className="fixed top-4 right-4 z-50 pointer-events-auto px-3 py-1 rounded-full bg-[#101215]/75 hover:bg-[#101215]/95 border border-white/15 text-[#E2E8F0] text-[11.5px] font-medium backdrop-blur-md shadow-md transition-colors duration-150"
+          className="fixed top-4 right-4 z-50 pointer-events-auto px-3 py-1 rounded-full bg-card hover:bg-secondary border border-border text-foreground text-[11.5px] font-medium shadow-md transition-colors duration-150"
         >
           × Clear
         </button>
@@ -1751,7 +1737,7 @@ export const CanvasOverlayApp: React.FC = () => {
       {toastText && (
         <div
           data-testid="canvas-toast"
-          className="fixed top-14 right-4 z-[10000] pointer-events-none px-3.5 py-1.5 rounded-full bg-[#101215]/88 border border-white/15 text-[#F8FAFC] text-[12px] font-medium backdrop-blur-md shadow-lg"
+          className="fixed top-14 right-4 z-[10000] pointer-events-none px-3.5 py-1.5 rounded-full bg-card border border-border text-foreground text-[12px] font-medium shadow-lg"
         >
           {toastText}
         </div>
@@ -1764,7 +1750,7 @@ export const CanvasOverlayApp: React.FC = () => {
           style={{ animation: 'sundaySubtitleIn 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards' }}
           className="fixed top-[42px] left-1/2 -translate-x-1/2 z-50 pointer-events-auto flex items-center gap-2 max-w-[920px] px-2"
         >
-          <span className="px-2.5 py-1 rounded-full bg-[#101215]/78 border border-white/15 text-[#94A3B8] text-[11px] font-medium backdrop-blur-md">
+          <span className="px-2.5 py-1 rounded-full bg-card border border-border text-muted-foreground text-[11px] font-medium">
             Done
           </span>
           {followups.map((q, idx) => (
@@ -1772,7 +1758,7 @@ export const CanvasOverlayApp: React.FC = () => {
               key={idx}
               type="button"
               onClick={() => handleTriggerFollowup(q)}
-              className="px-3 py-1 rounded-full bg-[#101215]/78 hover:bg-[#1E293B]/90 border border-white/18 text-[#F1F5F9] text-[11.5px] font-medium backdrop-blur-md shadow-[0_8px_24px_rgba(0,0,0,0.35)] transition-colors duration-150 whitespace-nowrap"
+              className="px-3 py-1 rounded-full bg-card hover:bg-secondary border border-border text-foreground text-[11.5px] font-medium shadow-md transition-colors duration-150 whitespace-nowrap"
             >
               ↗ {q}
             </button>
@@ -1781,7 +1767,7 @@ export const CanvasOverlayApp: React.FC = () => {
             type="button"
             aria-label="Dismiss follow-ups"
             onClick={handleDismissFollowups}
-            className="w-6 h-6 rounded-full bg-[#101215]/72 hover:bg-[#101215] border border-white/15 text-[#94A3B8] hover:text-white text-[12px] flex items-center justify-center backdrop-blur-md"
+            className="w-6 h-6 rounded-full bg-card hover:bg-secondary border border-border text-muted-foreground hover:text-foreground text-[12px] flex items-center justify-center"
           >
             ×
           </button>

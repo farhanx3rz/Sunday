@@ -10,7 +10,7 @@ describe('Sunday Mobile Phase A — Auth, Token Rotation & Logout', () => {
       const url = typeof input === 'string' ? input : input.toString()
       if (url.endsWith('/auth/validate')) {
         return new Response(
-          JSON.stringify({ valid: true, name: 'Farhan Mobile', scope: 'mobile' }),
+          JSON.stringify({ valid: true, name: 'Sunday Mobile', scope: 'mobile' }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         )
       }
@@ -18,14 +18,14 @@ describe('Sunday Mobile Phase A — Auth, Token Rotation & Logout', () => {
         const authHeader = (init?.headers as Record<string, string>)?.Authorization
         expect(authHeader).toBe('Bearer tok_initial_123')
         return new Response(
-          JSON.stringify({ token: 'tok_rotated_456', name: 'Farhan Mobile', message: 'Rotated' }),
+          JSON.stringify({ token: 'tok_rotated_456', name: 'Sunday Mobile', message: 'Rotated' }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         )
       }
       if (url.endsWith('/auth/revoke')) {
         const authHeader = (init?.headers as Record<string, string>)?.Authorization
         expect(authHeader).toBe('Bearer tok_rotated_456')
-        return new Response(JSON.stringify({ revoked: true, name: 'Farhan Mobile' }), {
+        return new Response(JSON.stringify({ revoked: true, name: 'Sunday Mobile' }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
         })
@@ -51,7 +51,7 @@ describe('Sunday Mobile Phase A — Auth, Token Rotation & Logout', () => {
     // Navigate to Settings -> Rotate Token
     await user.click(screen.getByRole('button', { name: 'Settings' }))
     await waitFor(() => {
-      expect(screen.getByText('Farhan Mobile')).toBeInTheDocument()
+      expect(screen.getByText('Sunday Mobile')).toBeInTheDocument()
     })
     await user.click(screen.getByRole('button', { name: /Rotate Token/i }))
     await waitFor(() => {
@@ -323,7 +323,7 @@ describe('Sunday Mobile Phase A — Auth, Token Rotation & Logout', () => {
             devices: [
               {
                 id: 'dev-pc-1',
-                name: 'Farhan-PC',
+                name: 'Sunday-PC',
                 revoked: false,
                 online: true,
                 capabilities: [],
@@ -419,7 +419,7 @@ describe('Sunday Mobile Phase A — Auth, Token Rotation & Logout', () => {
 
     try {
       render(<App />)
-      fireEvent.change(screen.getByPlaceholderText('https://your-sunday-server.example.com'), {
+      fireEvent.change(screen.getByPlaceholderText('http://127.0.0.1:8000'), {
         target: { value: 'http://192.168.1.250:8000' },
       })
       fireEvent.change(screen.getByPlaceholderText('Enter your Sunday password'), {

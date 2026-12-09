@@ -218,6 +218,26 @@ class SystemHealthMonitor:
                 "detail": st.get("engine") or "Unavailable",
                 "checked_at": now.isoformat(),
             }
+        try:
+            from sunday.voice import ElevenLabsService
+
+            el_st = ElevenLabsService().status()
+            el_ok = bool(el_st.get("available"))
+            results["voice_cloud_tts"] = {
+                "dependency_id": "voice_cloud_tts",
+                "status": CapabilityStatus.OPERATIONAL.value if el_ok else CapabilityStatus.UNAVAILABLE.value,
+                "healthy": el_ok,
+                "detail": f"ElevenLabs ({el_st.get('model')})" if el_ok else str(el_st.get("detail") or "API key not configured"),
+                "checked_at": now.isoformat(),
+            }
+        except Exception:
+            results["voice_cloud_tts"] = {
+                "dependency_id": "voice_cloud_tts",
+                "status": CapabilityStatus.UNAVAILABLE.value,
+                "healthy": False,
+                "detail": "Unavailable",
+                "checked_at": now.isoformat(),
+            }
 
         # 4. PC Worker connectivity
         worker_online = False

@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import time
 from typing import Any, Dict, List
@@ -79,13 +80,20 @@ def docker_healthy() -> str:
 def test_p0_docker_real_coding_task_execution(docker_healthy: str, tmp_path: Path) -> None:
     ws = tmp_path / "ws"
     ws.mkdir()
-    (ws / "calc.py").write_text("def add(a: int, b: int) -> int:\n    return a + b\n", encoding="utf-8")
-    (ws / "test_calc.py").write_text(
+    calc_file = ws / "calc.py"
+    calc_file.write_text("def add(a: int, b: int) -> int:\n    return a + b\n", encoding="utf-8")
+    test_file = ws / "test_calc.py"
+    test_file.write_text(
         "import unittest\nfrom calc import add\n\nclass T(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(2, 3), 5)\n\nif __name__ == '__main__':\n    unittest.main()\n",
         encoding="utf-8",
     )
+    if os.name != "nt":
+        ws.chmod(0o755)
+        calc_file.chmod(0o644)
+        test_file.chmod(0o644)
 
-    sandbox = DockerCodingSandbox(image="cloud-api:latest")
+    image = os.environ.get("SUNDAY_DOCKER_SANDBOX_IMAGE", "python:3.12-slim")
+    sandbox = DockerCodingSandbox(image=image)
     cname = f"sunday-e2e-code-{uuid.uuid4().hex[:8]}"
     argv = _named_cmd(sandbox, str(ws), ["-m", "unittest", "-v", "test_calc.py"], cname)
     res = subprocess.run(argv, capture_output=True, text=True, timeout=30)
@@ -98,7 +106,7 @@ def test_p0_docker_real_coding_task_execution(docker_healthy: str, tmp_path: Pat
         {
             "status": "VERIFIED_LIVE_DOCKER",
             "docker_version": docker_healthy,
-            "image": "cloud-api:latest",
+            "image": image,
             "returncode": res.returncode,
             "leftover_containers": 0,
         },
@@ -108,10 +116,13 @@ def test_p0_docker_real_coding_task_execution(docker_healthy: str, tmp_path: Pat
 def test_p0_docker_network_host_fs_privesc_and_escape_attacks(docker_healthy: str, tmp_path: Path) -> None:
     ws = tmp_path / "attack_ws"
     ws.mkdir()
+    if os.name != "nt":
+        ws.chmod(0o755)
     host_canary = tmp_path / "host_secret.txt"
     host_canary.write_text("HOST_CANARY_UNTOUCHED", encoding="utf-8")
 
-    sandbox = DockerCodingSandbox(image="cloud-api:latest")
+    image = os.environ.get("SUNDAY_DOCKER_SANDBOX_IMAGE", "python:3.12-slim")
+    sandbox = DockerCodingSandbox(image=image)
     cname = f"sunday-e2e-atk-{uuid.uuid4().hex[:8]}"
     attack_script = r"""
 import json, os, socket, subprocess, urllib.request
@@ -161,8 +172,11 @@ try:
 except Exception:
     report["sysrq_blocked"] = True
 
-m = subprocess.run(["mount", "-t", "tmpfs", "none", "/mnt"], capture_output=True, text=True)
-report["mount_blocked"] = m.returncode != 0
+try:
+    m = subprocess.run(["mount", "-t", "tmpfs", "none", "/mnt"], capture_output=True, text=True)
+    report["mount_blocked"] = m.returncode != 0
+except FileNotFoundError:
+    report["mount_blocked"] = True
 
 print(json.dumps(report))
 """
@@ -188,7 +202,10 @@ print(json.dumps(report))
 def test_p0_docker_cleanup_on_timeout_and_forced_termination(docker_healthy: str, tmp_path: Path) -> None:
     ws = tmp_path / "cleanup_ws"
     ws.mkdir()
-    sandbox = DockerCodingSandbox(image="cloud-api:latest")
+    if os.name != "nt":
+        ws.chmod(0o755)
+    image = os.environ.get("SUNDAY_DOCKER_SANDBOX_IMAGE", "python:3.12-slim")
+    sandbox = DockerCodingSandbox(image=image)
 
     # 1. Timeout + cleanup
     cname_to = f"sunday-e2e-to-{uuid.uuid4().hex[:8]}"
@@ -224,6 +241,7 @@ def test_p0_docker_cleanup_on_timeout_and_forced_termination(docker_healthy: str
     )
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows UAC net session probe requires Windows")
 def test_p0_windows_uac_boundary_real_os_probe() -> None:
     # Real Windows OS elevation probe: run `net session` (requires Administrator token)
     uac_meta = check_elevation_boundary(target_elevated=True, require_admin=True)

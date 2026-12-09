@@ -171,7 +171,7 @@ describe('System & Security Performance Tab (bklit-ui) and Orchestrator', () => 
       if (url.endsWith('/orchestrator/clis')) {
         return new Response(
           JSON.stringify({
-            default_repo_path: 'C:\\Users\\Farhan\\Desktop\\Sunday',
+            default_repo_path: 'C:\\Users\\Developer\\Desktop\\Sunday',
             clis: [
               { cli_id: 'antigravity', display_name: 'Antigravity CLI', executable: 'agy', installed: true },
               { cli_id: 'sunday_native', display_name: 'Sunday Native Runner', executable: 'python', installed: true },
@@ -212,7 +212,7 @@ describe('System & Security Performance Tab (bklit-ui) and Orchestrator', () => 
 
     await waitFor(() => {
       expect(screen.getByText('Antigravity CLI')).toBeInTheDocument()
-      expect((screen.getByLabelText('Repository path') as HTMLInputElement).value).toBe('C:\\Users\\Farhan\\Desktop\\Sunday')
+      expect((screen.getByLabelText('Repository path') as HTMLInputElement).value).toBe('C:\\Users\\Developer\\Desktop\\Sunday')
     })
 
     fireEvent.click(screen.getByRole('button', { name: /Create Side-by-Side Workspace/i }))

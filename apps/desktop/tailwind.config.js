@@ -7,6 +7,12 @@ export default {
   ],
   theme: {
     extend: {
+      fontFamily: {
+        sans: ['"Geist Variable"', 'system-ui', '-apple-system', 'Segoe UI', 'sans-serif'],
+        display: ['"Geist Variable"', 'system-ui', '-apple-system', 'Segoe UI', 'sans-serif'],
+        mono: ['"Geist Mono Variable"', 'ui-monospace', 'SFMono-Regular', 'Menlo', 'monospace'],
+        handwriting: ['"Patrick Hand"', '"Caveat"', 'cursive'],
+      },
       colors: {
         border: 'hsl(var(--border))',
         input: 'hsl(var(--input))',
@@ -41,6 +47,8 @@ export default {
           DEFAULT: 'hsl(var(--card))',
           foreground: 'hsl(var(--card-foreground))',
         },
+        positive: 'hsl(var(--positive))',
+        online: 'hsl(var(--online))',
         sidebar: {
           DEFAULT: 'hsl(var(--sidebar))',
           foreground: 'hsl(var(--sidebar-foreground))',
@@ -50,6 +58,7 @@ export default {
           black: '#0f0f10',
           navy: '#141415',
           panel: '#19191b',
+          raised: '#232325',
           border: 'rgba(237, 237, 237, 0.08)',
           cyan: '#f5a623',
           muted: '#85858b',
@@ -73,6 +82,8 @@ export default {
           grid: 'var(--chart-grid)',
           'indicator-color': 'var(--chart-indicator-color)',
           'indicator-secondary-color': 'var(--chart-indicator-secondary-color)',
+          'tooltip-background': 'var(--chart-tooltip-background)',
+          'tooltip-foreground': 'var(--chart-tooltip-foreground)',
         },
       },
       borderRadius: {

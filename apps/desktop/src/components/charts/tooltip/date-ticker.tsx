@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import {
   domAnimation,
@@ -21,11 +21,6 @@ import {
   useRef,
 } from "react";
 import { cn } from "@/lib/utils";
-import {
-  DATE_TICKER_GLASS_CLASS,
-  LiquidGlassFilter,
-  useLiquidGlass,
-} from "./liquid-glass";
 
 const TICKER_ITEM_HEIGHT = 24;
 const TICKER_SPRING = { stiffness: 400, damping: 35 };
@@ -221,19 +216,16 @@ function GlassSurface({
   style?: CSSProperties;
   children: ReactNode;
 }) {
-  const surfaceRef = useRef<HTMLDivElement>(null);
-  const glass = useLiquidGlass();
   return (
     <div
-      className={cn(DATE_TICKER_GLASS_CLASS, className)}
-      data-slot="date-pill"
-      data-variant="glass"
-      ref={surfaceRef}
-      style={{ ...glass.style, ...style }}
-    >
-      {glass.svgFilter && (
-        <LiquidGlassFilter id={glass.filterId} surfaceRef={surfaceRef} />
+      className={cn(
+        "relative flex h-[30px] items-center justify-center rounded-full border border-border bg-card px-4 text-xs font-medium text-foreground shadow-sm",
+        className
       )}
+      data-slot="date-pill"
+      data-variant="solid"
+      style={style}
+    >
       {children}
     </div>
   );

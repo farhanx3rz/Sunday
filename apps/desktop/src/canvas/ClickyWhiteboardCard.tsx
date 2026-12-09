@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { Pin } from 'lucide-react'
 import { AnimatedPenStroke } from './AnimatedPenStroke'
 import {
   catmullRom,
@@ -468,19 +469,21 @@ export const ClickyWhiteboardCard: React.FC<ClickyWhiteboardCardProps> = ({
               }
               ctx.drawImage(img, 0, topOffset, cw, svgH)
               const dataUri = c.toDataURL('image/png')
-              void fetch('http://127.0.0.1:8000/companion/debug-render', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  id: `board_${id}`,
-                  title: displayHeadline || title || id,
-                  kind: 'board',
-                  data_uri: dataUri,
-                  node_count: layoutElements.length,
-                  width: Math.round(cw),
-                  height: Math.round(ch),
-                }),
-              }).catch(() => {})
+              if (import.meta.env.DEV) {
+                void fetch('http://127.0.0.1:8000/companion/debug-render', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    id: `board_${id}`,
+                    title: displayHeadline || title || id,
+                    kind: 'board',
+                    data_uri: dataUri,
+                    node_count: layoutElements.length,
+                    width: Math.round(cw),
+                    height: Math.round(ch),
+                  }),
+                }).catch(() => {})
+              }
             }
           } finally {
             URL.revokeObjectURL(url)
@@ -586,7 +589,7 @@ export const ClickyWhiteboardCard: React.FC<ClickyWhiteboardCardProps> = ({
               onClick={() => onPin(id)}
               className="w-4 h-4 rounded-full hover:bg-black/10 text-[#475569] text-[10px] leading-none flex items-center justify-center"
             >
-              📌
+              <Pin size={11} strokeWidth={1.75} />
             </button>
           )}
           {onToggleFullscreen && (

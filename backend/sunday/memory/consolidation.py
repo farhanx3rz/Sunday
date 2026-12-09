@@ -52,7 +52,7 @@ def _extract_title_prefix(text: str) -> Optional[str]:
     generic = {
         "user fact", "user preference", "user communication preference",
         "user correction/feedback", "user goal", "temporary context",
-        "project context", "milestone/resolution", "farhan", "sunday",
+        "project context", "milestone/resolution", "user", "sunday",
     }
     return None if pfx in generic else pfx
 

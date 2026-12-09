@@ -234,7 +234,7 @@ describe('App Authenticated Dashboard Integration', () => {
       const method = (init?.method || 'GET').toUpperCase()
 
       if (url.endsWith('/auth/validate')) {
-        return new Response(JSON.stringify({ valid: true, name: 'Farhan' }), { status: 200 })
+        return new Response(JSON.stringify({ valid: true, name: 'Alex' }), { status: 200 })
       }
       if (url.endsWith('/system/status')) {
         return new Response(
@@ -331,7 +331,7 @@ describe('App Authenticated Dashboard Integration', () => {
     })
     expect(screen.getByTestId('visualizer-status-pill')).toHaveTextContent(/Ready/)
     expect(screen.getByText('Idle and waiting for your next command.')).toBeInTheDocument()
-    expect(screen.getByText(/Farhan/)).toBeInTheDocument()
+    expect(screen.getByText(/Alex/)).toBeInTheDocument()
 
     // Submit a real task
     const input = screen.getByPlaceholderText('Issue a command to Sunday...')
@@ -381,7 +381,7 @@ describe('App Authenticated Dashboard Integration', () => {
       const method = (init?.method || 'GET').toUpperCase()
 
       if (url.endsWith('/auth/validate')) {
-        return new Response(JSON.stringify({ valid: true, name: 'Farhan' }), { status: 200 })
+        return new Response(JSON.stringify({ valid: true, name: 'Alex' }), { status: 200 })
       }
       if (url.endsWith('/system/status')) {
         return new Response(
@@ -606,7 +606,7 @@ describe('App Authenticated Dashboard Integration', () => {
       const method = (init?.method || 'GET').toUpperCase()
 
       if (url.endsWith('/auth/validate')) {
-        return new Response(JSON.stringify({ valid: true, name: 'Farhan' }), { status: 200 })
+        return new Response(JSON.stringify({ valid: true, name: 'Alex' }), { status: 200 })
       }
       if (url.endsWith('/system/status')) {
         return new Response(
@@ -815,7 +815,7 @@ describe('App Authenticated Dashboard Integration', () => {
       const method = (init?.method || 'GET').toUpperCase()
 
       if (url.endsWith('/auth/validate')) {
-        return new Response(JSON.stringify({ valid: true, name: 'Farhan' }), { status: 200 })
+        return new Response(JSON.stringify({ valid: true, name: 'Alex' }), { status: 200 })
       }
       if (url.endsWith('/system/status')) {
         return new Response(
@@ -989,7 +989,7 @@ describe('App Authenticated Dashboard Integration', () => {
       const method = (init?.method || 'GET').toUpperCase()
 
       if (url.endsWith('/auth/validate')) {
-        return new Response(JSON.stringify({ valid: true, name: 'Farhan' }), { status: 200 })
+        return new Response(JSON.stringify({ valid: true, name: 'Alex' }), { status: 200 })
       }
       if (url.endsWith('/system/status')) {
         return new Response(
@@ -1166,7 +1166,7 @@ describe('App Authenticated Dashboard Integration', () => {
       const method = (init?.method || 'GET').toUpperCase()
 
       if (url.endsWith('/auth/validate')) {
-        return new Response(JSON.stringify({ valid: true, name: 'Farhan' }), { status: 200 })
+        return new Response(JSON.stringify({ valid: true, name: 'Alex' }), { status: 200 })
       }
       if (url.endsWith('/system/status')) {
         return new Response(
@@ -1281,7 +1281,7 @@ describe('App Authenticated Dashboard Integration', () => {
       const method = (init?.method || 'GET').toUpperCase()
 
       if (url.endsWith('/auth/validate')) {
-        return new Response(JSON.stringify({ valid: true, name: 'Farhan' }), { status: 200 })
+        return new Response(JSON.stringify({ valid: true, name: 'Alex' }), { status: 200 })
       }
       if (url.endsWith('/system/status')) {
         return new Response(
@@ -1482,7 +1482,7 @@ describe('App Authenticated Dashboard Integration', () => {
       const method = (init?.method || 'GET').toUpperCase()
 
       if (url.endsWith('/auth/validate')) {
-        return new Response(JSON.stringify({ valid: true, name: 'Farhan' }), { status: 200 })
+        return new Response(JSON.stringify({ valid: true, name: 'Alex' }), { status: 200 })
       }
       if (url.endsWith('/system/status')) {
         return new Response(
@@ -1583,7 +1583,7 @@ describe('App Authenticated Dashboard Integration', () => {
       const method = (init?.method || 'GET').toUpperCase()
 
       if (url.endsWith('/auth/validate')) {
-        return new Response(JSON.stringify({ valid: true, name: 'Farhan' }), { status: 200 })
+        return new Response(JSON.stringify({ valid: true, name: 'Alex' }), { status: 200 })
       }
       if (url.endsWith('/system/status')) {
         return new Response(
@@ -1693,7 +1693,7 @@ describe('App Authenticated Dashboard Integration', () => {
     }
     const priorQueuedTask: Task = {
       id: 'task_prior_queued',
-      user_request: 'Read C:\\Users\\Farhan\\Desktop\\Sunday\\endurance_seed.txt',
+      user_request: 'Read C:\\Users\\Developer\\Desktop\\Sunday\\endurance_seed.txt',
       task_type: 'query',
       status: 'queued',
       parent_task_id: null,
@@ -1713,7 +1713,7 @@ describe('App Authenticated Dashboard Integration', () => {
       const method = (init?.method || 'GET').toUpperCase()
 
       if (url.endsWith('/auth/validate')) {
-        return new Response(JSON.stringify({ valid: true, name: 'Farhan' }), { status: 200 })
+        return new Response(JSON.stringify({ valid: true, name: 'Alex' }), { status: 200 })
       }
       if (url.endsWith('/system/status')) {
         return new Response(

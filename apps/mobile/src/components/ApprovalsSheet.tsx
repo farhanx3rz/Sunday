@@ -63,7 +63,7 @@ export const ApprovalsSheet: React.FC<ApprovalsSheetProps> = ({ onClose }) => {
         <button
           type="button"
           onClick={onClose}
-          className="h-9 px-3 rounded-lg border border-border bg-card font-mono text-[11.5px] text-secondary-foreground hover:text-foreground transition-colors"
+          className="h-11 px-3.5 rounded-lg border border-border bg-card font-mono text-[12px] text-secondary-foreground hover:text-foreground transition-colors"
         >
           Back
         </button>
@@ -139,7 +139,7 @@ export const ApprovalsSheet: React.FC<ApprovalsSheetProps> = ({ onClose }) => {
                       type="button"
                       disabled={busy}
                       onClick={() => void handleApprove(item.task_id, item.approval_id)}
-                      className="flex-1 h-10 rounded-lg bg-[#4cc38a]/15 border border-[#4cc38a]/30 text-[#4cc38a] font-medium text-xs flex items-center justify-center gap-1.5 disabled:opacity-50"
+                      className="flex-1 h-11 rounded-lg bg-positive/15 border border-positive/35 text-positive font-medium text-xs flex items-center justify-center gap-1.5 disabled:opacity-50"
                     >
                       <Check size={14} strokeWidth={1.5} /> Approve
                     </button>
@@ -147,7 +147,7 @@ export const ApprovalsSheet: React.FC<ApprovalsSheetProps> = ({ onClose }) => {
                       type="button"
                       disabled={busy}
                       onClick={() => void handleReject(item.task_id, item.approval_id)}
-                      className="flex-1 h-10 rounded-lg bg-[#e5484d]/15 border border-[#e5484d]/30 text-[#f28b8f] font-medium text-xs flex items-center justify-center gap-1.5 disabled:opacity-50"
+                      className="flex-1 h-11 rounded-lg bg-destructive/15 border border-destructive/35 text-destructive font-medium text-xs flex items-center justify-center gap-1.5 disabled:opacity-50"
                     >
                       <X size={14} /> Reject
                     </button>

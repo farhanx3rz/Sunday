@@ -1,6 +1,21 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import { AlertCircle, GitBranch, Play, Plus, RefreshCw, Square, Terminal, Trash2 } from 'lucide-react'
+import { isLoopbackUrl, LOCAL_FALLBACK_URL } from '../lib/backendFallback'
 import { apiClient } from '../services/apiClient'
+import { Alert } from './ui/alert'
+import {
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from './ui/alert-dialog'
+import { Badge } from './ui/badge'
+import { Button } from './ui/button'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/card'
+import { Empty } from './ui/empty'
+import { Input } from './ui/input'
 
 interface CLIProfile {
   cli_id: string
@@ -33,12 +48,6 @@ interface CodingOrchestratorPanelProps {
   authenticated: boolean
 }
 
-const LOCAL_FALLBACK_URL = 'http://127.0.0.1:8000'
-
-function isLoopbackUrl(url: string): boolean {
-  return /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(url.trim().replace(/\/+$/, ''))
-}
-
 async function parseErrorMessage(res: Response, fallback: string): Promise<string> {
   try {
     const body = (await res.json()) as { detail?: unknown; message?: unknown }
@@ -66,13 +75,17 @@ export const CodingOrchestratorPanel: React.FC<CodingOrchestratorPanelProps> = (
   const [busy, setBusy] = useState(false)
   const [statusMsg, setStatusMsg] = useState<string | null>(null)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
+  const [confirmDeleteWs, setConfirmDeleteWs] = useState<WorkspaceData | null>(null)
 
   useEffect(() => {
     setEffectiveUrl(backendUrl)
   }, [backendUrl])
 
   const requestOrch = useCallback(
-    async (path: string, init?: { method?: string; headers?: Record<string, string>; body?: string }) => {
+    async (
+      path: string,
+      init?: { method?: string; headers?: Record<string, string>; body?: string },
+    ) => {
       const targetUrl = effectiveUrl || backendUrl
       const useLoopbackDirect = isLoopbackUrl(targetUrl) && !isLoopbackUrl(backendUrl)
       try {
@@ -132,7 +145,9 @@ export const CodingOrchestratorPanel: React.FC<CodingOrchestratorPanelProps> = (
         const list = Array.isArray(d.clis) ? d.clis : []
         setClis(list)
         if (d.default_repo_path) {
-          setRepoPath((prev) => (prev.trim() === '.' || prev.trim() === '' ? d.default_repo_path! : prev))
+          setRepoPath((prev) =>
+            prev.trim() === '.' || prev.trim() === '' ? d.default_repo_path! : prev,
+          )
         }
         if (list.length > 0) {
           const agy = list.find((c) => c.cli_id === 'antigravity')
@@ -231,9 +246,15 @@ export const CodingOrchestratorPanel: React.FC<CodingOrchestratorPanelProps> = (
         }),
       })
       if (res.ok) {
-        const data = (await res.json()) as { errors?: Record<string, string>; dispatched_pane_ids?: string[] }
+        const data = (await res.json()) as {
+          errors?: Record<string, string>
+          dispatched_pane_ids?: string[]
+        }
         const errEntries = Object.entries(data.errors || {})
-        if (errEntries.length > 0 && (!data.dispatched_pane_ids || data.dispatched_pane_ids.length === 0)) {
+        if (
+          errEntries.length > 0 &&
+          (!data.dispatched_pane_ids || data.dispatched_pane_ids.length === 0)
+        ) {
           setErrorMsg(errEntries.map(([pid, msg]) => `${pid}: ${msg}`).join(' | '))
         } else {
           setStatusMsg('Brief dispatched to panes.')
@@ -281,196 +302,277 @@ export const CodingOrchestratorPanel: React.FC<CodingOrchestratorPanelProps> = (
     clis.length > 0
       ? clis
       : [
-          { cli_id: 'antigravity', display_name: 'Antigravity CLI', executable: 'agy', installed: false },
-          { cli_id: 'sunday_native', display_name: 'Sunday Native Runner', executable: 'python', installed: true },
+          {
+            cli_id: 'antigravity',
+            display_name: 'Antigravity CLI',
+            executable: 'agy',
+            installed: false,
+          },
+          {
+            cli_id: 'sunday_native',
+            display_name: 'Sunday Native Runner',
+            executable: 'python',
+            installed: true,
+          },
         ]
 
   return (
-    <section
-      className="lg:col-span-12 obsidian-card rounded-2xl p-5 space-y-4"
-      data-testid="coding-orchestrator-panel"
-    >
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
-          <Terminal size={15} className="text-[#f5a623]" />
-          <div>
-            <h3 className="text-[14px] font-semibold text-white/95">
-              Multi-Agent Coding CLI Orchestrator &amp; Worktrees
-            </h3>
-            <p className="text-[11.5px] text-white/45">
-              Run Antigravity CLI, Claude Code, Codex, Gemini CLI, Aider, OpenCode, or Sunday Native panes side-by-side on isolated Git worktrees.
-            </p>
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-1.5">
-          {clis.map((c) => (
-            <span
-              key={c.cli_id}
-              title={c.resolved_path || `${c.executable} (${c.installed ? 'installed' : 'not found on PATH'})`}
-              className={`px-2 py-0.5 rounded text-[10.5px] font-mono border ${
-                c.installed
-                  ? 'border-emerald-400/35 bg-emerald-500/15 text-emerald-200'
-                  : 'border-white/10 bg-white/[0.02] text-white/40'
-              }`}
+    <>
+      <AlertDialog
+        open={Boolean(confirmDeleteWs)}
+        onOpenChange={(open) => (!open ? setConfirmDeleteWs(null) : undefined)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete coding workspace?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Remove workspace &ldquo;{confirmDeleteWs?.name}&rdquo; and clean up its pane
+              sessions?
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <Button variant="secondary" onClick={() => setConfirmDeleteWs(null)}>
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={() => {
+                const target = confirmDeleteWs
+                setConfirmDeleteWs(null)
+                if (target) void handleDeleteWorkspace(target.workspace_id)
+              }}
             >
-              {c.display_name}
-            </span>
-          ))}
-          <button
-            type="button"
-            disabled={!authenticated || busy}
-            onClick={() => void refresh()}
-            className="sunday-btn-secondary px-2 py-1 rounded text-[11px] inline-flex items-center gap-1"
-          >
-            <RefreshCw size={11} className={busy ? 'animate-spin' : ''} />
-            Refresh
-          </button>
-        </div>
-      </div>
+              Delete Workspace
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
-      <form onSubmit={handleCreateWorkspace} className="grid grid-cols-1 md:grid-cols-12 gap-2 items-center">
-        <input
-          value={wsName}
-          onChange={(e) => setWsName(e.target.value)}
-          placeholder="Workspace name"
-          aria-label="Workspace name"
-          className="md:col-span-2 rounded-lg border border-white/10 bg-black/40 px-3 py-1.5 text-[12px] text-white"
-        />
-        <input
-          value={repoPath}
-          onChange={(e) => setRepoPath(e.target.value)}
-          placeholder="Repo path"
-          aria-label="Repository path"
-          className="md:col-span-3 rounded-lg border border-white/10 bg-black/40 px-3 py-1.5 text-[12px] font-mono text-white"
-        />
-        <select
-          value={paneACli}
-          onChange={(e) => setPaneACli(e.target.value)}
-          aria-label="Pane A CLI"
-          className="md:col-span-2 rounded-lg border border-white/10 bg-black/40 px-2.5 py-1.5 text-[12px] text-white"
-        >
-          {cliOptions.map((c) => (
-            <option key={`a-${c.cli_id}`} value={c.cli_id}>
-              A: {c.display_name} {c.installed ? '(ready)' : '(missing)'}
-            </option>
-          ))}
-        </select>
-        <select
-          value={paneBCli}
-          onChange={(e) => setPaneBCli(e.target.value)}
-          aria-label="Pane B CLI"
-          className="md:col-span-2 rounded-lg border border-white/10 bg-black/40 px-2.5 py-1.5 text-[12px] text-white"
-        >
-          {cliOptions.map((c) => (
-            <option key={`b-${c.cli_id}`} value={c.cli_id}>
-              B: {c.display_name} {c.installed ? '(ready)' : '(missing)'}
-            </option>
-          ))}
-        </select>
-        <label className="md:col-span-1 inline-flex items-center gap-1.5 text-[11px] text-white/70 cursor-pointer select-none justify-center">
-          <input
-            type="checkbox"
-            checked={useWorktrees}
-            onChange={(e) => setUseWorktrees(e.target.checked)}
-            className="rounded border-white/20 bg-black/40"
-          />
-          Worktree
-        </label>
-        <button
-          type="submit"
-          disabled={!authenticated || busy}
-          className="md:col-span-2 sunday-btn-primary rounded-lg px-3 py-1.5 text-[12px] inline-flex items-center justify-center gap-1.5"
-        >
-          <Plus size={13} />
-          Create Side-by-Side Workspace
-        </button>
-      </form>
-
-      {errorMsg && (
-        <div
-          role="alert"
-          data-testid="coding-orchestrator-error"
-          className="flex items-center gap-2 rounded-lg border border-rose-400/35 bg-rose-500/10 px-3 py-2 text-[11.5px] text-rose-200"
-        >
-          <AlertCircle size={13} className="shrink-0" />
-          <span>{errorMsg}</span>
-        </div>
-      )}
-
-      {statusMsg && <div className="text-[11.5px] font-mono text-emerald-300">{statusMsg}</div>}
-
-      {workspaces.map((ws) => {
-        const wsBrief = briefsByWs[ws.workspace_id] || ''
-        return (
-          <div key={ws.workspace_id} className="rounded-xl border border-white/10 bg-black/30 p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <div className="text-[13px] font-semibold text-white">{ws.name}</div>
-                <div className="text-[11px] font-mono text-white/45">{ws.repo_path}</div>
-              </div>
-              <div className="flex items-center gap-2">
-                <input
-                  value={wsBrief}
-                  onChange={(e) => setBriefsByWs((prev) => ({ ...prev, [ws.workspace_id]: e.target.value }))}
-                  placeholder="Brief to dispatch across panes..."
-                  aria-label={`Brief for ${ws.name}`}
-                  className="rounded-lg border border-white/10 bg-black/50 px-3 py-1 text-[12px] text-white w-64"
-                />
-                <button
-                  type="button"
-                  disabled={!authenticated || !wsBrief.trim() || busy}
-                  onClick={() => void handleDispatch(ws.workspace_id)}
-                  className="px-3 py-1 rounded-lg bg-sky-500/20 border border-sky-400/40 text-sky-200 text-[11.5px] inline-flex items-center gap-1"
-                >
-                  <Play size={11} /> Dispatch All
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleDeleteWorkspace(ws.workspace_id)}
-                  className="p-1.5 rounded-lg border border-white/10 text-white/50 hover:text-rose-300"
-                  title="Delete workspace"
-                >
-                  <Trash2 size={12} />
-                </button>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {ws.panes.map((pane) => (
-                <div key={pane.pane_id} className="rounded-lg border border-white/[0.08] bg-black/45 p-3 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="text-[12px] font-semibold text-white">{pane.title}</span>
-                      <span className="text-[10.5px] font-mono text-sky-300">{pane.cli_id}</span>
-                      {pane.worktree && (
-                        <span className="inline-flex items-center gap-1 text-[10px] font-mono text-emerald-300 truncate">
-                          <GitBranch size={10} /> {pane.worktree.branch_name}
-                        </span>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-[10.5px] font-mono text-white/60">{pane.status}</span>
-                      {pane.status === 'running' && (
-                        <button
-                          type="button"
-                          onClick={() => void handleStopPane(ws.workspace_id, pane.pane_id)}
-                          className="p-1 rounded bg-rose-500/20 text-rose-200"
-                          title="Stop pane"
-                        >
-                          <Square size={10} />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  <pre className="text-[11px] font-mono text-white/70 bg-black/50 rounded p-2 max-h-36 overflow-auto whitespace-pre-wrap">
-                    {pane.output_tail.length > 0 ? pane.output_tail.join('\n') : 'Idle — awaiting dispatch brief.'}
-                  </pre>
-                </div>
-              ))}
+      <Card className="lg:col-span-12" data-testid="coding-orchestrator-panel">
+        <CardHeader className="border-b border-border pb-4 flex-row flex-wrap items-start justify-between gap-4">
+          <div className="flex items-start gap-2.5">
+            <Terminal size={16} strokeWidth={1.5} className="text-accent mt-0.5 shrink-0" />
+            <div>
+              <CardTitle>Multi-Agent Coding CLI Orchestrator &amp; Worktrees</CardTitle>
+              <CardDescription className="mt-0.5">
+                Run Antigravity CLI, Claude Code, Codex, Gemini CLI, Aider, OpenCode, or Sunday
+                Native panes side-by-side on isolated Git worktrees.
+              </CardDescription>
             </div>
           </div>
-        )
-      })}
-    </section>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {clis.map((c) => (
+              <Badge
+                key={c.cli_id}
+                variant={c.installed ? 'positive' : 'outline'}
+                title={
+                  c.resolved_path ||
+                  `${c.executable} (${c.installed ? 'installed' : 'not found on PATH'})`
+                }
+                className="font-mono text-[11px]"
+              >
+                {c.display_name}
+              </Badge>
+            ))}
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={!authenticated || busy}
+              onClick={() => void refresh()}
+            >
+              <RefreshCw size={14} strokeWidth={1.5} className={busy ? 'animate-spin' : ''} />
+              <span>Refresh</span>
+            </Button>
+          </div>
+        </CardHeader>
+
+        <CardContent className="pt-5 flex flex-col gap-4">
+          <form onSubmit={handleCreateWorkspace} className="flex flex-col gap-3">
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-center">
+              <Input
+                value={wsName}
+                onChange={(e) => setWsName(e.target.value)}
+                placeholder="Workspace name"
+                aria-label="Workspace name"
+                className="md:col-span-3"
+              />
+              <Input
+                value={repoPath}
+                onChange={(e) => setRepoPath(e.target.value)}
+                placeholder="Repo path"
+                aria-label="Repository path"
+                className="md:col-span-4 font-mono"
+              />
+              <select
+                value={paneACli}
+                onChange={(e) => setPaneACli(e.target.value)}
+                aria-label="Pane A CLI"
+                className="sunday-input h-9 md:col-span-2 rounded-lg px-2.5 text-[12.5px]"
+              >
+                {cliOptions.map((c) => (
+                  <option key={`a-${c.cli_id}`} value={c.cli_id}>
+                    A: {c.display_name} {c.installed ? '(ready)' : '(missing)'}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={paneBCli}
+                onChange={(e) => setPaneBCli(e.target.value)}
+                aria-label="Pane B CLI"
+                className="sunday-input h-9 md:col-span-2 rounded-lg px-2.5 text-[12.5px]"
+              >
+                {cliOptions.map((c) => (
+                  <option key={`b-${c.cli_id}`} value={c.cli_id}>
+                    B: {c.display_name} {c.installed ? '(ready)' : '(missing)'}
+                  </option>
+                ))}
+              </select>
+              <label className="md:col-span-1 inline-flex items-center gap-1.5 text-[12px] text-secondary-foreground cursor-pointer select-none justify-start md:justify-center">
+                <input
+                  type="checkbox"
+                  checked={useWorktrees}
+                  onChange={(e) => setUseWorktrees(e.target.checked)}
+                  className="size-4 rounded border-border bg-sidebar accent-[#f5a623]"
+                />
+                <span>Worktree</span>
+              </label>
+            </div>
+            <div className="flex justify-end">
+              <Button type="submit" disabled={!authenticated || busy}>
+                <Plus size={16} strokeWidth={1.5} />
+                <span>Create Side-by-Side Workspace</span>
+              </Button>
+            </div>
+          </form>
+
+          {errorMsg && (
+            <Alert variant="destructive" data-testid="coding-orchestrator-error">
+              <AlertCircle size={16} strokeWidth={1.5} className="shrink-0 mt-0.5" />
+              <span>{errorMsg}</span>
+            </Alert>
+          )}
+
+          {statusMsg && (
+            <div role="status" className="text-[12.5px] font-mono text-positive">
+              {statusMsg}
+            </div>
+          )}
+
+          {workspaces.length === 0 ? (
+            <Empty
+              icon={<Terminal size={18} strokeWidth={1.5} />}
+              title="No coding workspaces"
+              description="Create a side-by-side workspace above to run two CLI agents on isolated Git worktrees."
+              className="py-8"
+            />
+          ) : (
+            workspaces.map((ws) => {
+              const wsBrief = briefsByWs[ws.workspace_id] || ''
+              return (
+                <div
+                  key={ws.workspace_id}
+                  className="rounded-xl border border-border bg-sidebar p-4 flex flex-col gap-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-[14px] font-medium text-foreground">{ws.name}</div>
+                      <div className="text-[12px] font-mono text-muted-foreground truncate">
+                        {ws.repo_path}
+                      </div>
+                    </div>
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault()
+                        void handleDispatch(ws.workspace_id)
+                      }}
+                      className="flex flex-wrap items-center gap-2"
+                    >
+                      <Input
+                        value={wsBrief}
+                        onChange={(e) =>
+                          setBriefsByWs((prev) => ({ ...prev, [ws.workspace_id]: e.target.value }))
+                        }
+                        placeholder="Brief to dispatch across panes…"
+                        aria-label={`Brief for ${ws.name}`}
+                        className="w-64 h-8 text-[12.5px]"
+                      />
+                      <Button
+                        type="submit"
+                        variant="secondary"
+                        size="sm"
+                        disabled={!authenticated || !wsBrief.trim() || busy}
+                      >
+                        <Play size={14} strokeWidth={1.5} />
+                        <span>Dispatch All</span>
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        disabled={!authenticated || busy}
+                        onClick={() => setConfirmDeleteWs(ws)}
+                        aria-label={`Delete workspace ${ws.name}`}
+                        title="Delete workspace"
+                      >
+                        <Trash2 size={16} strokeWidth={1.5} />
+                      </Button>
+                    </form>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {ws.panes.map((pane) => (
+                      <div
+                        key={pane.pane_id}
+                        className="rounded-lg border border-border bg-card p-3 flex flex-col gap-2"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="text-[12.5px] font-medium text-foreground">
+                              {pane.title}
+                            </span>
+                            <span className="text-[11.5px] font-mono text-online">
+                              {pane.cli_id}
+                            </span>
+                            {pane.worktree && (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-mono text-positive truncate">
+                                <GitBranch size={12} strokeWidth={1.5} />
+                                {pane.worktree.branch_name}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[11.5px] font-mono text-muted-foreground">
+                              {pane.status}
+                            </span>
+                            {pane.status === 'running' && (
+                              <Button
+                                size="icon-sm"
+                                variant="destructive"
+                                disabled={!authenticated || busy}
+                                onClick={() => void handleStopPane(ws.workspace_id, pane.pane_id)}
+                                aria-label={`Stop ${pane.title}`}
+                                title="Stop pane"
+                              >
+                                <Square size={12} strokeWidth={1.5} />
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                        <pre className="text-[11.5px] font-mono text-secondary-foreground bg-sidebar rounded-md border border-border p-2.5 max-h-36 overflow-auto whitespace-pre-wrap">
+                          {pane.output_tail.length > 0
+                            ? pane.output_tail.join('\n')
+                            : 'Idle — awaiting dispatch brief.'}
+                        </pre>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )
+            })
+          )}
+        </CardContent>
+      </Card>
+    </>
   )
 }

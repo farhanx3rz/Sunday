@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import { m, useSpring, useTransform } from "motion/react";
 import { useId } from "react";
@@ -44,8 +44,8 @@ export interface TooltipDotProps {
   animate?: boolean;
 }
 
-const DEFAULT_HALO_SCALE = 2.6;
-const DEFAULT_HALO_OPACITY = 0.3;
+const DEFAULT_HALO_SCALE = 0;
+const DEFAULT_HALO_OPACITY = 0;
 /** Entrance spring for the core + halo radius (position uses the tooltip spring). */
 const HALO_SPRING = { type: "spring", stiffness: 420, damping: 28 } as const;
 

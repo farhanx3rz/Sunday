@@ -8,7 +8,7 @@ on:
 
 jobs:
   backend-tests:
-    name: Backend Security & Phase Tests
+    name: Backend Security & Core Unit Tests
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -27,46 +27,10 @@ jobs:
         env:
           PYTHONPATH: backend:apps/pc-worker
         run: |
-          pytest --timeout=60 --timeout-method=thread tests/security/test_prompt_injection_guards.py tests/research tests/skills tests/automation tests/voice/test_voice_services.py tests/voice/test_voice_acceptance.py tests/unit/test_chrome_cdp_driver.py tests/unit/test_context_harvester.py tests/unit/test_deepseek_primary_routing.py tests/unit/test_draw_dsl.py tests/unit/test_guided_walkthrough.py tests/unit/test_scroll_and_stale_tracker.py tests/unit/test_standing_context_and_proactive.py tests/unit/test_take_back_guard.py tests/unit/test_walkthrough_permission_api.py -q
-
-  desktop-tests:
-    name: Desktop UI Tests & Build
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: apps/desktop/package-lock.json
-      - name: Install & test Desktop UI
-        working-directory: apps/desktop
-        run: |
-          npm ci
-          npx vitest run src/test/holocore.test.ts src/test/memoryGraph.test.tsx src/test/auth.test.tsx src/test/voiceInput.test.tsx src/test/notchApp.test.tsx src/test/canvasOverlayApp.test.tsx src/test/drawEngine2D.test.ts src/test/figure3dKernel.test.ts src/test/arcDockApp.test.tsx
-          npm run build
-
-  mobile-tests:
-    name: Mobile Companion Tests & Build
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: apps/mobile/package-lock.json
-      - name: Install & test Mobile UI
-        working-directory: apps/mobile
-        run: |
-          npm ci
-          npm test
-          npm run build
+          pytest --timeout=60 --timeout-method=thread tests/security/test_prompt_injection_guards.py tests/research tests/skills tests/automation tests/voice/test_voice_services.py tests/voice/test_voice_acceptance.py tests/unit/test_chrome_cdp_driver.py tests/unit/test_context_harvester.py tests/unit/test_deepseek_primary_routing.py tests/unit/test_draw_dsl.py tests/unit/test_guided_walkthrough.py tests/unit/test_scroll_and_stale_tracker.py tests/unit/test_standing_context_and_proactive.py tests/unit/test_take_back_guard.py tests/unit/test_walkthrough_permission_api.py -q -rs
 
   backend-verification-and-cognition:
-    name: Remediation Verification & Cognition
+    name: Remediation Verification, Cognition & Routing
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -81,14 +45,14 @@ jobs:
       - name: Install backend dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install pytest pytest-asyncio pytest-timeout httpx psutil
+          pip install pytest pytest-asyncio pytest-timeout httpx
           pip install -r backend/requirements.txt
-      - name: Run cognition, verification, coding-orchestrator, and system-profile suites
+      - name: Run cognition, routing, coding-orchestrator, and telemetry suites
         run: |
-          pytest --timeout=60 --timeout-method=thread tests/cognition tests/unit/test_coding_orchestrator.py tests/unit/test_system_profile.py tests/unit/test_efficiency_telemetry.py -q -rs
+          pytest --timeout=60 --timeout-method=thread tests/cognition tests/unit/test_coding_orchestrator.py tests/unit/test_system_profile.py tests/unit/test_efficiency_telemetry.py tests/unit/test_intelligence.py tests/unit/test_modes.py tests/unit/test_cloud_gateway_failure_modes.py tests/unit/test_cloud_gateway_routing_and_fallback.py tests/unit/test_phase4_hybrid_routing_and_escalation.py -q -rs
 
   backend-security-tenancy-recovery:
-    name: Remediation Security, Tenancy & Recovery
+    name: Security, Tenancy & Recovery
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -104,31 +68,59 @@ jobs:
       - name: Install backend dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install pytest pytest-asyncio pytest-timeout httpx psutil
+          pip install pytest pytest-asyncio pytest-timeout httpx
           pip install -r backend/requirements.txt
       - name: Run security, phase2, skills, self-awareness, and remediation suites
         run: |
           pytest --timeout=60 --timeout-method=thread tests/security tests/phase2 tests/skills tests/integration/test_self_awareness.py tests/cognition/test_remediation_verification.py tests/security/test_coding_agent_remediation.py tests/integration/test_remediation_evidence_skills_autonomy.py -q -rs
 
-  backend-migrations:
-    name: Alembic 0014 Migration Verification
+  backend-migrations-and-postgres:
+    name: Alembic Migrations (SQLite & Live PostgreSQL + pgvector)
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: sunday
+          POSTGRES_PASSWORD: sunday
+          POSTGRES_DB: sunday
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
     env:
       PYTHONPATH: backend
-      SUNDAY_DATABASE_URL: sqlite+aiosqlite:///ci_migration_test.db
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install Alembic & SQLAlchemy
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
+          pip install pytest pytest-asyncio pytest-timeout
           pip install -r backend/requirements.txt
-      - name: Verify Alembic 0014 migration upgrade & downgrade
+      - name: Verify Alembic 0014 upgrade & downgrade on SQLite
+        env:
+          SUNDAY_DATABASE_URL: sqlite+aiosqlite:///ci_migration_test.db
         run: |
           python -c "from alembic.config import Config; from alembic import command; cfg = Config('backend/sunday/db/alembic/alembic.ini'); cfg.set_main_option('sqlalchemy.url', 'sqlite:///ci_migration_test.db'); command.upgrade(cfg, 'head'); command.downgrade(cfg, '0013_skills_workflows'); command.upgrade(cfg, 'head')"
+      - name: Verify pgvector migration 0008 on live PostgreSQL
+        env:
+          SUNDAY_DATABASE_URL: postgresql+asyncpg://sunday:sunday@localhost:5432/sunday
+        run: |
+          pytest --timeout=60 --timeout-method=thread tests/persistence/test_migration_0008.py -q -rs
+      - name: Verify full Alembic 0014 upgrade & downgrade on live PostgreSQL
+        env:
+          SUNDAY_DATABASE_URL: postgresql+asyncpg://sunday:sunday@localhost:5432/sunday
+        run: |
+          python -c "from alembic.config import Config; from alembic import command; cfg = Config('backend/sunday/db/alembic/alembic.ini'); command.upgrade(cfg, 'head'); command.downgrade(cfg, '0013_skills_workflows'); command.upgrade(cfg, 'head')"
 
   backend-persistence-memory-gauntlet:
     name: Persistence, Memory & Gauntlet Suites
@@ -147,25 +139,138 @@ jobs:
       - name: Install backend dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install pytest pytest-asyncio pytest-timeout httpx psutil
+          pip install pytest pytest-asyncio pytest-timeout httpx
           pip install -r backend/requirements.txt
       - name: Run persistence, memory, and gauntlet suites
         run: |
           pytest --timeout=60 --timeout-method=thread tests/persistence/test_migration_0008.py tests/persistence/test_persistence.py tests/persistence/test_plan_persistence.py tests/memory tests/gauntlet -q -rs
 
+  backend-docker-sandbox-live:
+    name: Live Docker Coding Sandbox Isolation
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTHONPATH: backend:apps/pc-worker
+      SUNDAY_DOCKER_SANDBOX_IMAGE: python:3.12-slim
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest pytest-asyncio pytest-timeout
+          pip install -r backend/requirements.txt
+      - name: Pull sandbox image & run live Docker isolation tests
+        run: |
+          docker pull python:3.12-slim
+          pytest --timeout=90 --timeout-method=thread tests/e2e/test_p0_docker_sandbox_live.py -q -rs
+
+  pc-worker-tests:
+    name: PC Worker Boundary & Protocol Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PYTHONPATH: backend:apps/pc-worker
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest pytest-asyncio pytest-timeout
+          pip install -r backend/requirements.txt
+      - name: Run PC worker boundary, protocol & packaging tests
+        run: |
+          pytest --timeout=60 --timeout-method=thread tests/unit/test_pc_worker_boundary.py tests/unit/test_device_protocol.py tests/unit/test_device_service.py tests/unit/test_worker_packaging.py -q -rs
+
+  desktop-tests:
+    name: Desktop UI Tests & Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Install, test & build Desktop UI
+        working-directory: apps/desktop
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+  desktop-tauri-check:
+    name: Desktop Tauri Rust Shell Check
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+      - name: Ensure frontendDist directory exists for tauri-build
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force apps/desktop/dist | Out-Null
+      - name: Run cargo check on Tauri shell
+        run: cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml
+
+  mobile-tests-and-android:
+    name: Mobile Companion Tests, Build & Android Compile
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/mobile/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+      - name: Install, test, build & sync Mobile UI
+        working-directory: apps/mobile
+        run: |
+          npm ci
+          npm test
+          npm run build
+          npx cap sync android
+      - name: Accept Android SDK licenses & compile Debug Java sources
+        working-directory: apps/mobile/android
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          chmod +x gradlew
+          ./gradlew :app:compileDebugJavaWithJavac --no-daemon
+
   rsi-release-gate:
     name: RSI Readiness Release Gate
     needs:
       - backend-tests
-      - desktop-tests
-      - mobile-tests
       - backend-verification-and-cognition
       - backend-security-tenancy-recovery
-      - backend-migrations
+      - backend-migrations-and-postgres
       - backend-persistence-memory-gauntlet
+      - backend-docker-sandbox-live
+      - pc-worker-tests
+      - desktop-tests
+      - desktop-tauri-check
+      - mobile-tests-and-android
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Enforce release gate
         run: |
-          echo "All required verification, security, coding-agent isolation, tenancy, migration, desktop, and mobile suites passed."
+          echo "All backend, PostgreSQL+pgvector, Docker sandbox, PC worker, Desktop, Tauri Rust, and Mobile Android suites passed."

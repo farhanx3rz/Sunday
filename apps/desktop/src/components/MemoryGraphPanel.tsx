@@ -9,7 +9,6 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  Command,
   Cpu,
   Focus,
   FolderKanban,
@@ -27,11 +26,19 @@ import {
   Share2,
   Shield,
   SlidersHorizontal,
-  Sparkles,
   Trash2,
   User,
   X,
 } from 'lucide-react'
+import { Button } from './ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from './ui/dialog'
 import { apiClient } from '../services/apiClient'
 import { parseUtcDate } from '../types'
 import type { MemoryGraphNode, MemoryGraphResponse } from '../types'
@@ -194,10 +201,12 @@ export const MemoryGraphPanel: React.FC<MemoryGraphPanelProps> = ({
     void fetchGraph()
   }, [fetchGraph, syncNonce])
 
-  // Keyboard shortcut Cmd/Ctrl + K -> focus search, Escape -> close modal/dropdown
+  // Keyboard shortcut '/' -> focus search, Escape -> close modal/dropdown
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
-      if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'k') {
+      const target = ev.target as HTMLElement | null
+      const inInput = target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)
+      if (ev.key === '/' && !ev.metaKey && !ev.ctrlKey && !ev.altKey && !inInput) {
         ev.preventDefault()
         searchInputRef.current?.focus()
       } else if (ev.key === 'Escape') {
@@ -958,10 +967,10 @@ export const MemoryGraphPanel: React.FC<MemoryGraphPanelProps> = ({
           ))}
         </section>
       ) : (
-        /* Obsidian Memory Atlas & Knowledge Workspace */
-        <section className="obsidian-card rounded-xl overflow-hidden">
+        /* Machined Graphite Memory Atlas & Knowledge Workspace */
+        <section className="rounded-xl border border-border bg-card overflow-hidden">
           {/* Workspace Toolbar */}
-          <div className="min-h-[52px] flex flex-wrap items-center justify-between gap-3 px-5 py-2 border-b border-white/[0.08] bg-black/35">
+          <div className="min-h-[52px] flex flex-wrap items-center justify-between gap-3 px-5 py-2 border-b border-border bg-sidebar">
             <div className="flex items-center gap-2.5 text-[13px] font-medium text-foreground">
               <Network size={16} strokeWidth={1.5} className="text-muted-foreground" />
               <span>{viewMode === 'atlas' ? 'Memory atlas' : 'Knowledge graph'}</span>
@@ -1074,9 +1083,9 @@ export const MemoryGraphPanel: React.FC<MemoryGraphPanelProps> = ({
                 data-dimension-mode={dimensionMode}
                 className="relative flex-1 h-[580px] select-none overflow-hidden bg-background"
               >
-                {/* Floating Top Glass Search & Controls */}
+                {/* Floating Top Search & Controls */}
                 <div className="absolute top-[18px] left-[18px] right-[18px] z-10 flex flex-wrap items-center gap-2.5 pointer-events-none">
-                  <div className="pointer-events-auto flex items-center gap-2 bg-card/90 border border-border rounded-lg px-2.5 h-[36px] w-full sm:w-[320px] backdrop-blur-md">
+                  <div className="pointer-events-auto flex items-center gap-2 bg-card border border-border rounded-lg px-2.5 h-[36px] w-full sm:w-[320px]">
                     <Search size={14} strokeWidth={1.5} className="text-muted-foreground shrink-0" />
                     <input
                       ref={searchInputRef}
@@ -1102,7 +1111,7 @@ export const MemoryGraphPanel: React.FC<MemoryGraphPanelProps> = ({
                       </button>
                     ) : (
                       <kbd className="sunday-kbd hidden sm:inline-flex shrink-0">
-                        ⌘K
+                        /
                       </kbd>
                     )}
                   </div>
@@ -1113,7 +1122,7 @@ export const MemoryGraphPanel: React.FC<MemoryGraphPanelProps> = ({
                       <button
                         type="button"
                         onClick={() => setFilterDropdownOpen((v) => !v)}
-                        className="flex items-center gap-2 bg-card/90 border border-border rounded-lg px-3 h-[36px] text-[12px] text-muted-foreground hover:text-foreground backdrop-blur-md cursor-pointer transition-colors"
+                        className="flex items-center gap-2 bg-card border border-border rounded-lg px-3 h-[36px] text-[12px] text-muted-foreground hover:text-foreground cursor-pointer transition-colors"
                       >
                         <span className="size-1.5 rounded-full bg-[#38bdf8]" />
                         <span>{categoryFilter === 'All' ? 'All nodes' : categoryFilter}</span>
@@ -1145,9 +1154,9 @@ export const MemoryGraphPanel: React.FC<MemoryGraphPanelProps> = ({
                         setExpandAllActive((v) => !v)
                         sceneRef.current?.triggerActivityPulse(1.0)
                       }}
-                      className={`h-[36px] px-3 rounded-lg border text-[12px] font-medium flex items-center gap-1.5 backdrop-blur-md transition-colors cursor-pointer ${expandAllActive
+                      className={`h-[36px] px-3 rounded-lg border text-[12px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${expandAllActive
                         ? 'border-[#38bdf8]/40 bg-[#38bdf8]/12 text-[#38bdf8]'
-                        : 'border-border bg-card/90 text-muted-foreground hover:text-foreground'
+                        : 'border-border bg-card text-muted-foreground hover:text-foreground'
                         }`}
                     >
                       <Network size={13} strokeWidth={1.5} />
@@ -1157,9 +1166,9 @@ export const MemoryGraphPanel: React.FC<MemoryGraphPanelProps> = ({
                     <button
                       type="button"
                       onClick={() => setShowCobwebLinks((v) => !v)}
-                      className={`h-[36px] w-[36px] rounded-lg border flex items-center justify-center backdrop-blur-md transition-colors cursor-pointer ${showCobwebLinks
+                      className={`h-[36px] w-[36px] rounded-lg border flex items-center justify-center transition-colors cursor-pointer ${showCobwebLinks
                         ? 'border-[#f5a623]/40 bg-[#f5a623]/12 text-[#f5a623]'
-                        : 'border-border bg-card/90 text-muted-foreground hover:text-foreground'
+                        : 'border-border bg-card text-muted-foreground hover:text-foreground'
                         }`}
                       title={showCobwebLinks ? 'Hide cross-branch relationship arcs' : 'Show cross-branch relationship arcs'}
                       aria-label="Toggle relationship arcs"
@@ -1291,7 +1300,7 @@ export const MemoryGraphPanel: React.FC<MemoryGraphPanelProps> = ({
                 {/* Bottom Controls Strip */}
                 <div className="absolute bottom-[18px] left-[18px] right-[18px] z-10 flex items-center justify-between gap-3">
                   {/* Zoom Capsule */}
-                  <div className="flex items-center h-[32px] border border-border rounded-lg bg-card/90 text-muted-foreground backdrop-blur-md px-0.5">
+                  <div className="flex items-center h-[32px] border border-border rounded-lg bg-card text-muted-foreground px-0.5">
                     <button
                       type="button"
                       onClick={() => sceneRef.current?.zoomBy(-1)}
@@ -1332,7 +1341,7 @@ export const MemoryGraphPanel: React.FC<MemoryGraphPanelProps> = ({
                   {/* Right Bottom Controls: [2D | 3D] & [Graph | List] */}
                   <div className="flex items-center gap-2">
                     <div
-                      className="flex items-center gap-0.5 bg-card/90 border border-border rounded-lg p-[3px] backdrop-blur-md"
+                      className="flex items-center gap-0.5 bg-card border border-border rounded-lg p-[3px]"
                       role="group"
                       aria-label="Graph dimension mode"
                     >
@@ -1614,31 +1623,27 @@ export const MemoryGraphPanel: React.FC<MemoryGraphPanelProps> = ({
                       </div>
                     </div>
                   </div>
-                  <div className="flex items-center gap-1.5 text-[10px] text-[#5f6a71] pt-1">
-                    <Sparkles size={11} className="text-[#7b8286]" />
-                    <span>Connected with care, by Sunday.</span>
-                  </div>
                 </div>
               </aside>
             )}
           </div>
 
-          {/* Figma Make Workspace Footer */}
-          <footer className="min-h-[36px] bg-[#161819] border-t border-[#2a2c2d] px-[17px] py-1.5 flex flex-wrap items-center justify-between gap-3 text-[10.5px] text-[#6b7479]">
+          {/* Workspace Footer */}
+          <footer className="min-h-[36px] bg-sidebar border-t border-border px-[17px] py-1.5 flex flex-wrap items-center justify-between gap-3 text-[11px] text-muted-foreground">
             <div className="flex items-center gap-2">
-              <span className="w-1 h-1 rounded-full bg-[#8b9b8e]" />
-              <span>All systems quiet</span>
-              <span className="text-[#51585d]">·</span>
+              <span className="w-1.5 h-1.5 rounded-full bg-positive" />
+              <span>Graph synced</span>
+              <span>·</span>
               <button
                 type="button"
                 onClick={() => void fetchGraph()}
-                className="hover:text-[#b5bbbe] transition"
+                className="hover:text-foreground transition-colors cursor-pointer"
                 title="Refresh Knowledge Graph"
               >
                 {lastSyncStr}
               </button>
-              <span className="text-[#51585d] hidden sm:inline">·</span>
-              <span className="hidden sm:inline text-[#6b7479]">
+              <span className="hidden sm:inline">·</span>
+              <span className="hidden sm:inline tabular-nums">
                 {branchState.activeEdgeCount} active connections
               </span>
             </div>
@@ -1646,86 +1651,61 @@ export const MemoryGraphPanel: React.FC<MemoryGraphPanelProps> = ({
             <button
               type="button"
               onClick={() => setMotionPaused((p) => !p)}
-              className="flex items-center gap-2 text-[#85939c] hover:text-[#d9dcdd] transition"
+              className="flex items-center gap-2 text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
             >
-              <AudioLines size={12} />
-              <span>{motionPaused ? 'Motion paused' : 'A living, growing mind'}</span>
-              <span className="flex items-center gap-[2px] h-3 ml-1" aria-hidden="true">
-                {[6, 11, 13, 8, 5].map((h, i) => (
-                  <span
-                    key={i}
-                    style={{ height: `${h}px` }}
-                    className={`w-[1.5px] rounded-full transition-opacity ${motionPaused ? 'bg-[#59656e] opacity-40' : 'bg-[#879aa7] opacity-85'
-                      }`}
-                  />
-                ))}
-              </span>
+              <AudioLines size={12} strokeWidth={1.5} />
+              <span>{motionPaused ? 'Motion paused' : 'Motion active'}</span>
             </button>
           </footer>
         </section>
       )}
 
       {/* Subtle Bottom Hint Row */}
-      <div className="flex items-center justify-between px-1 text-[10.5px] text-[#535b60]">
-        <span>Nothing exists in isolation.</span>
-        <span className="hidden sm:inline-flex items-center gap-3">
-          <span>Select a node to discover what connects it.</span>
-          <span className="inline-flex items-center gap-1 text-[#626b71]">
-            <Command size={10} /> K to search
-          </span>
+      <div className="flex items-center justify-between px-1 text-[11px] text-muted-foreground">
+        <span>Select a node to inspect connections.</span>
+        <span className="hidden sm:inline-flex items-center gap-2">
+          <kbd className="sunday-kbd">/</kbd>
+          <span>to search</span>
         </span>
       </div>
 
       {/* Add Memory Node Modal */}
-      {addModalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-md p-4"
-          onClick={() => setAddModalOpen(false)}
-        >
-          <form
-            onSubmit={handleCreateMemory}
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[430px] rounded-[12px] border border-[#343c41] bg-[#191d1f] p-7 space-y-4 shadow-2xl relative"
-          >
-            <button
-              type="button"
-              onClick={() => setAddModalOpen(false)}
-              aria-label="Close dialog"
-              className="absolute top-3.5 right-3.5 text-[#7d8a93] hover:text-white"
-            >
-              <X size={16} />
-            </button>
-
-            <div>
-              <span className="text-[11px] font-medium text-muted-foreground">
-                Make a connection
-              </span>
-              <h3 className="text-[20px] font-medium text-foreground mt-1.5">A thought worth keeping.</h3>
-              <p className="text-[11.5px] text-[#929ea6] mt-1">
+      <Dialog open={addModalOpen} onOpenChange={setAddModalOpen}>
+        <DialogContent className="max-w-[440px]">
+          <form onSubmit={handleCreateMemory} className="flex flex-col gap-4">
+            <DialogHeader>
+              <DialogTitle>Add memory node</DialogTitle>
+              <DialogDescription>
                 Add a memory to your graph. Sunday will extract entities and link related nodes.
-              </p>
-            </div>
+              </DialogDescription>
+            </DialogHeader>
 
-            <div className="space-y-1.5">
-              <label className="text-[11px] text-[#9cabb6]">Fact, Preference, or Goal</label>
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="add-mem-content" className="text-[12px] text-muted-foreground">
+                Fact, Preference, or Goal
+              </label>
               <textarea
+                id="add-mem-content"
                 required
                 autoFocus
                 rows={3}
                 value={newContent}
                 onChange={(e) => setNewContent(e.target.value)}
                 placeholder="e.g., Building Sunday using FastAPI, Ollama, and Playwright on RX 9060 XT"
-                className="w-full rounded-[5px] border border-[#35434b] bg-[#111618] p-2.5 text-[12px] text-[#d0dbe1] focus:border-[#8daabc]"
+                className="w-full rounded-lg border border-border bg-background p-2.5 text-[12.5px] text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-white/[0.25]"
               />
             </div>
 
             <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1">
-                <label className="text-[11px] text-[#9cabb6]">Type</label>
+              <div className="flex flex-col gap-1">
+                <label htmlFor="add-mem-type" className="text-[12px] text-muted-foreground">
+                  Type
+                </label>
                 <select
+                  id="add-mem-type"
                   value={newMemoryType}
                   onChange={(e) => setNewMemoryType(e.target.value)}
-                  className="w-full h-9 rounded-[5px] border border-[#35434b] bg-[#111618] px-2 text-[12px] text-[#d0dbe1]"
+                  className="w-full h-9 rounded-lg border border-border bg-background px-2.5 text-[12.5px] text-foreground focus:outline-none"
                 >
                   <option value="semantic">Semantic Fact</option>
                   <option value="preference">Preference</option>
@@ -1734,48 +1714,46 @@ export const MemoryGraphPanel: React.FC<MemoryGraphPanelProps> = ({
                   <option value="episodic">Milestone / Event</option>
                 </select>
               </div>
-              <div className="space-y-1">
-                <label className="text-[11px] text-[#9cabb6]">Project Tag (Optional)</label>
+              <div className="flex flex-col gap-1">
+                <label htmlFor="add-mem-tag" className="text-[12px] text-muted-foreground">
+                  Project Tag (Optional)
+                </label>
                 <input
+                  id="add-mem-tag"
                   type="text"
                   value={newProjectTag}
                   onChange={(e) => setNewProjectTag(e.target.value)}
                   placeholder="Sunday"
-                  className="w-full h-9 rounded-[5px] border border-[#35434b] bg-[#111618] px-2.5 text-[12px] text-[#d0dbe1]"
+                  className="w-full h-9 rounded-lg border border-border bg-background px-2.5 text-[12.5px] text-foreground focus:outline-none focus:border-white/[0.25]"
                 />
               </div>
             </div>
 
-            <div className="space-y-1">
-              <label className="text-[11px] text-[#9cabb6]">Link To Existing Concept/Entity (Optional)</label>
+            <div className="flex flex-col gap-1">
+              <label htmlFor="add-mem-rel" className="text-[12px] text-muted-foreground">
+                Link To Existing Concept/Entity (Optional)
+              </label>
               <input
+                id="add-mem-rel"
                 type="text"
                 value={newRelationTarget}
                 onChange={(e) => setNewRelationTarget(e.target.value)}
                 placeholder="e.g., Sunday or FastAPI"
-                className="w-full h-9 rounded-[5px] border border-[#35434b] bg-[#111618] px-2.5 text-[12px] text-[#d0dbe1]"
+                className="w-full h-9 rounded-lg border border-border bg-background px-2.5 text-[12.5px] text-foreground focus:outline-none focus:border-white/[0.25]"
               />
             </div>
 
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setAddModalOpen(false)}
-                className="px-3.5 py-2 rounded-[6px] border border-[#2c3439] bg-transparent hover:bg-[#22272a] text-[#9cabb6] text-[11.5px]"
-              >
+            <DialogFooter>
+              <Button type="button" variant="secondary" onClick={() => setAddModalOpen(false)}>
                 Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={saving}
-                className="px-4 py-2 rounded-[6px] border border-[#f0f0e7] bg-[#dedfd9] hover:bg-[#f4f4ed] text-[#222525] text-[11.5px] font-semibold disabled:opacity-50"
-              >
+              </Button>
+              <Button type="submit" variant="default" disabled={saving}>
                 {saving ? 'Cognifying...' : 'Save & Link'}
-              </button>
-            </div>
+              </Button>
+            </DialogFooter>
           </form>
-        </div>
-      )}
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

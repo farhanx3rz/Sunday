@@ -23,6 +23,8 @@ apps/desktop/src-tauri/target/
 apps/desktop/src-tauri/gen/
 apps/mobile/android/app/build/
 apps/mobile/android/.gradle/
+apps/mobile/android/.idea/
+apps/mobile/android/local.properties
 *.pdb
 
 # IDE

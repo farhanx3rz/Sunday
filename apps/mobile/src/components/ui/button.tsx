@@ -1,43 +1,52 @@
 import * as React from 'react'
+import { cva, type VariantProps } from 'class-variance-authority'
 import { cn } from '../../lib/utils'
 
-export type ButtonVariant = 'default' | 'secondary' | 'outline' | 'ghost' | 'destructive'
-export type ButtonSize = 'default' | 'sm' | 'lg' | 'icon'
+export const buttonVariants = cva(
+  'inline-flex items-center justify-center gap-2 rounded-lg font-medium whitespace-nowrap select-none cursor-pointer transition-[background-color,border-color,color,transform,opacity] duration-150 ease-sunday focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-45 [&_svg]:pointer-events-none [&_svg]:shrink-0',
+  {
+    variants: {
+      variant: {
+        default:
+          'bg-primary text-primary-foreground border border-transparent hover:bg-white active:scale-[0.98]',
+        secondary:
+          'bg-secondary text-secondary-foreground border border-white/[0.12] active:scale-[0.98]',
+        outline:
+          'bg-transparent text-foreground border border-white/[0.12] active:bg-secondary active:scale-[0.98]',
+        ghost:
+          'bg-transparent text-muted-foreground border border-transparent active:bg-secondary active:text-foreground active:scale-[0.98]',
+        destructive:
+          'bg-destructive/15 text-[#f28b8f] border border-destructive/30 active:bg-destructive/25 active:scale-[0.98]',
+        accent:
+          'bg-accent text-accent-foreground border border-transparent active:scale-[0.98]',
+      },
+      size: {
+        default: 'min-h-[44px] px-4 text-[14px]',
+        sm: 'min-h-[44px] px-3 text-[13px]',
+        lg: 'min-h-[48px] px-5 text-[15px]',
+        icon: 'size-11 p-0',
+      },
+    },
+    defaultVariants: {
+      variant: 'default',
+      size: 'default',
+    },
+  },
+)
 
-export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
-  variant?: ButtonVariant
-  size?: ButtonSize
-}
+export type ButtonVariant = NonNullable<VariantProps<typeof buttonVariants>['variant']>
+export type ButtonSize = NonNullable<VariantProps<typeof buttonVariants>['size']>
 
-const VARIANT_CLASSES: Record<ButtonVariant, string> = {
-  default: 'sunday-btn-primary',
-  secondary: 'sunday-btn-secondary',
-  outline:
-    'border border-white/[0.13] bg-white/[0.025] text-foreground tracking-[-0.012em] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] active:bg-white/[0.07] active:scale-[0.97]',
-  ghost:
-    'text-muted-foreground tracking-[-0.012em] active:bg-white/[0.06] active:text-foreground active:scale-[0.97]',
-  destructive:
-    'bg-destructive/15 text-[#ff9b8e] border border-destructive/35 tracking-[-0.012em] shadow-[inset_0_1px_0_rgba(255,155,142,0.14)] active:bg-destructive/25',
-}
-
-const SIZE_CLASSES: Record<ButtonSize, string> = {
-  default: 'h-10 px-4 py-2 text-[14px]',
-  sm: 'h-9 px-3 text-[13px]',
-  lg: 'h-11 px-5 text-[14px]',
-  icon: 'size-10 p-0',
-}
+export interface ButtonProps
+  extends React.ButtonHTMLAttributes<HTMLButtonElement>,
+    VariantProps<typeof buttonVariants> {}
 
 export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
-  ({ className, variant = 'default', size = 'default', type = 'button', ...props }, ref) => (
+  ({ className, variant, size, type = 'button', ...props }, ref) => (
     <button
       ref={ref}
       type={type}
-      className={cn(
-        'inline-flex items-center justify-center gap-2 rounded-lg font-medium whitespace-nowrap select-none cursor-pointer transition-[background-color,border-color,color,transform,opacity] duration-150 ease-sunday focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-45 [&_svg]:pointer-events-none [&_svg]:shrink-0',
-        VARIANT_CLASSES[variant],
-        SIZE_CLASSES[size],
-        className,
-      )}
+      className={cn(buttonVariants({ variant, size }), className)}
       {...props}
     />
   ),

@@ -123,7 +123,7 @@ describe('App Live Full Autonomy Chat Execution & Markdown Rendering', () => {
       const method = (init?.method || 'GET').toUpperCase()
 
       if (url.endsWith('/auth/validate')) {
-        return new Response(JSON.stringify({ valid: true, name: 'Farhan' }), { status: 200 })
+        return new Response(JSON.stringify({ valid: true, name: 'Alex' }), { status: 200 })
       }
       if (url.endsWith('/system/status')) {
         return new Response(

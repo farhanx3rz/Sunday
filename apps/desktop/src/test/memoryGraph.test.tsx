@@ -11,7 +11,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 function makeMockGraph(): MemoryGraphResponse {
   return {
     available: true,
-    user_name: 'Farhan',
+    user_name: 'Alex',
     hubs: [
       { id: 'hub:projects', key: 'Projects', category: 'Project', theme: 'cyan', icon: 'code', child_count: 2 },
       { id: 'hub:interests', key: 'Interests', category: 'Topic', theme: 'cyan', icon: 'heart', child_count: 2 },
@@ -23,13 +23,13 @@ function makeMockGraph(): MemoryGraphResponse {
     nodes: [
       {
         id: 'root:user',
-        label: 'Farhan',
+        label: 'Alex',
         kind: 'root',
         hub_key: 'Root',
         category: 'Person',
         theme: 'orange',
         icon: 'user',
-        content: 'Primary owner profile for Farhan',
+        content: 'Primary owner profile for Alex',
         memory_type: 'profile',
         confidence: 1,
         importance: 1,
@@ -210,7 +210,7 @@ describe('MemoryGraphPanel Figma Make Base, Flowy 3D Graph, Non-Overlapping Layo
     })
     vi.stubGlobal('fetch', fetchMock)
 
-    render(<MemoryGraphPanel authenticated={true} backendUrl="http://127.0.0.1:8000" userName="Farhan" />)
+    render(<MemoryGraphPanel authenticated={true} backendUrl="http://127.0.0.1:8000" userName="Alex" />)
 
     // Default view is now the Bklit-UI Memory Atlas; switch to Graph to test 3D/2D canvas
     await screen.findByTestId('memory-bklit-atlas')
@@ -229,7 +229,7 @@ describe('MemoryGraphPanel Figma Make Base, Flowy 3D Graph, Non-Overlapping Layo
     fireEvent.click(screen.getByRole('button', { name: '3D' }))
     expect(screen.getByTestId('memory-graph-stage')).toHaveAttribute('data-dimension-mode', '3d')
 
-    fireEvent.click(screen.getByRole('button', { name: /A living, growing mind/i }))
+    fireEvent.click(screen.getByRole('button', { name: /Motion active/i }))
     expect(screen.getByRole('button', { name: /Motion paused/i })).toBeInTheDocument()
 
     // Expand All spreads extended nodes without collisions
@@ -397,7 +397,7 @@ describe('MemoryGraphPanel Figma Make Base, Flowy 3D Graph, Non-Overlapping Layo
     })
     vi.stubGlobal('fetch', fetchMock)
 
-    render(<MemoryGraphPanel authenticated={true} backendUrl="http://127.0.0.1:8000" userName="Farhan" />)
+    render(<MemoryGraphPanel authenticated={true} backendUrl="http://127.0.0.1:8000" userName="Alex" />)
 
     const atlas = await screen.findByTestId('memory-bklit-atlas')
     expect(atlas).toBeInTheDocument()

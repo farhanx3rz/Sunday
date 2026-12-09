@@ -247,8 +247,8 @@ export const TasksScreen: React.FC<TasksScreenProps> = ({ onOpenApprovals }) => 
 
       {/* New Workflow / Task Composer */}
       <form onSubmit={handleSubmit} className="flex gap-2">
-        <div className="obsidian-card flex-1 flex items-center rounded-xl px-3 h-11 focus-within:border-white/[0.25] transition-colors">
-          <span className="font-mono text-[12px] text-[#f5a623] mr-2 select-none">›_</span>
+        <div className="border border-border bg-card flex-1 flex items-center rounded-xl px-3 h-11 focus-within:border-white/[0.25] transition-colors">
+          <span className="font-mono text-[12px] text-accent mr-2 select-none">›_</span>
           <input
             type="text"
             value={prompt}
@@ -264,11 +264,11 @@ export const TasksScreen: React.FC<TasksScreenProps> = ({ onOpenApprovals }) => 
           className="sunday-btn-primary h-11 px-4 rounded-xl text-[13px] flex items-center gap-1.5 disabled:opacity-40"
         >
           <Plus size={15} strokeWidth={1.75} />
-          <span className="kokonut-slide-text" data-label="Run"><span>Run</span></span>
+          <span>Run</span>
         </button>
       </form>
 
-      {error && <div className="text-xs text-[#f28b8f]">{error}</div>}
+      {error && <div className="text-xs text-destructive">{error}</div>}
 
       {/* Filter Pills Bar */}
       <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
@@ -283,13 +283,13 @@ export const TasksScreen: React.FC<TasksScreenProps> = ({ onOpenApprovals }) => 
             key={key}
             type="button"
             onClick={() => setFilter(key)}
-            className={`shrink-0 px-3 py-1.5 rounded-lg font-mono text-[11.5px] tabular-nums transition-colors flex items-center gap-1.5 border ${
+            className={`shrink-0 min-h-[44px] px-3 py-1.5 rounded-lg font-mono text-[11.5px] tabular-nums transition-colors flex items-center gap-1.5 border ${
               filter === key
-                ? 'bg-secondary border-[rgba(237,237,237,0.18)] text-[#f5a623] font-medium'
+                ? 'bg-secondary border-white/[0.18] text-accent font-medium'
                 : 'bg-card border-border text-muted-foreground hover:text-foreground'
             }`}
           >
-            {key === 'active' && <span className="size-1.5 rounded-full bg-[#f5a623]" />}
+            {key === 'active' && <span className="size-1.5 rounded-full bg-accent" />}
             <span>{label}</span>
           </button>
         ))}
@@ -297,8 +297,8 @@ export const TasksScreen: React.FC<TasksScreenProps> = ({ onOpenApprovals }) => 
 
       {/* Primary Active Execution Card */}
       {showActiveCard && activeTask && (
-        <div className="obsidian-card flex flex-col rounded-2xl overflow-hidden">
-          <div className="flex flex-col p-3.5 bg-black/30 gap-2.5 border-b border-white/[0.08]">
+        <div className="border border-border bg-card flex flex-col rounded-2xl overflow-hidden">
+          <div className="flex flex-col p-3.5 bg-sidebar gap-2.5 border-b border-border">
             <div className="flex items-start justify-between gap-2">
               <div className="flex flex-col gap-1 min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">

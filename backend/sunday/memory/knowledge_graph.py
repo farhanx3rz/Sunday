@@ -148,7 +148,7 @@ def classify_sub_cluster(content: str, hub_key: str) -> str:
         return "Working Style"
     if hub_key == "Academics":
         return "Courses & Study"
-    if any(k in low for k in ("creator", "owner", "name is", "farhan", "privacy, reliability")):
+    if any(k in low for k in ("creator", "owner", "name is", "identity", "privacy, reliability")):
         return "Identity & Values"
     return "Personal Context"
 
@@ -226,7 +226,7 @@ def extract_knowledge_triples(
             not in {
                 "user fact", "user preference", "user communication preference",
                 "user correction/feedback", "user goal", "temporary context",
-                "project context", "milestone/resolution", "farhan", "user",
+                "project context", "milestone/resolution", "user",
             }
         ):
             triple_subject = pfx_s
@@ -313,7 +313,7 @@ def extract_knowledge_triples(
 _GENERIC_PREFIXES = {
     "user fact", "user preference", "user communication preference",
     "user correction/feedback", "user goal", "temporary context",
-    "project context", "milestone/resolution", "farhan", "sunday",
+    "project context", "milestone/resolution", "user", "sunday",
 }
 
 

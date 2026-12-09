@@ -1,13 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
-  <rect width="128" height="128" rx="30" fill="#101214"/>
-  <rect x="2" y="2" width="124" height="124" rx="28" stroke="#282D33" stroke-width="3"/>
-  <defs>
-    <linearGradient id="sg" x1="28" y1="24" x2="100" y2="104" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#00BFFF"/>
-      <stop offset="55%" stop-color="#F5F7FA"/>
-      <stop offset="100%" stop-color="#168CFF"/>
-    </linearGradient>
-  </defs>
-  <path d="M84 36H52C41.5 36 33 44.5 33 55C33 65.5 41.5 74 52 74H76C83.7 74 90 80.3 90 88C90 95.7 83.7 102 76 102H38" stroke="url(#sg)" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
-  <circle cx="88" cy="36" r="6" fill="#00BFFF"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
+  <rect width="32" height="32" rx="8" fill="#0f0f10" />
+  <path
+    d="M21.5 9.5H13.5C11.2909 9.5 9.5 11.2909 9.5 13.5C9.5 15.7091 11.2909 17.5 13.5 17.5H18.5C20.7091 17.5 22.5 19.2909 22.5 21.5C22.5 23.7091 20.7091 25.5 18.5 25.5H10.5"
+    stroke="#ededed"
+    stroke-width="2.5"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <circle cx="21.5" cy="9.5" r="2" fill="#f5a623" />
 </svg>

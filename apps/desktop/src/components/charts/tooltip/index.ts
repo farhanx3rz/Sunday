@@ -1,4 +1,4 @@
-﻿export {
+export {
   ChartTooltip,
   type ChartTooltipDatePillRenderProps,
   type ChartTooltipProps,
@@ -14,7 +14,6 @@ export {
   type DateTickerProps,
   type DateTickerVariant,
 } from "./date-ticker";
-export { DATE_TICKER_GLASS_CLASS } from "./liquid-glass";
 export { TooltipBox, type TooltipBoxProps } from "./tooltip-box";
 export {
   TooltipContent,

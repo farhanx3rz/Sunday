@@ -1,44 +1,34 @@
-import { describe, it, expect, vi } from 'vitest'
-import { render } from '@testing-library/react'
-import React from 'react'
-import {
-  AnimatedBackground,
-  BorderTrail,
-  Magnetic,
-  ScrollProgress,
-  Spotlight,
-  TextMorph,
-  TextShimmer,
-} from '../components/motion-primitives'
+import { render, screen } from '@testing-library/react'
+import { describe, expect, it } from 'vitest'
+import { Alert } from '../components/ui/alert'
+import { Badge } from '../components/ui/badge'
+import { Button } from '../components/ui/button'
+import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card'
+import { Kbd } from '../components/ui/kbd'
+import { Switch } from '../components/ui/switch'
 
-describe('ibelick/motion-primitives integration', () => {
-  it('renders all 7 core motion-primitives without errors in jsdom', () => {
-    const onValueChange = vi.fn()
-    const { container, getByText } = render(
-      <div>
-        <ScrollProgress className="h-1" />
-        <div className="relative overflow-hidden">
-          <Spotlight size={160} />
-          <BorderTrail size={48} />
-          <TextShimmer as="span">Sunday · Thinking</TextShimmer>
-          <TextMorph as="span">LOCAL</TextMorph>
-          <Magnetic intensity={0.2}>
-            <button type="button">Wake Orb</button>
-          </Magnetic>
-          <AnimatedBackground defaultValue="a" onValueChange={onValueChange}>
-            <button data-id="a" type="button">
-              Tab A
-            </button>
-            <button data-id="b" type="button">
-              Tab B
-            </button>
-          </AnimatedBackground>
-        </div>
-      </div>,
+describe('Machined Graphite UI primitives integration', () => {
+  it('renders Base-UI backed primitives without errors in jsdom', () => {
+    render(
+      <Card>
+        <CardHeader>
+          <CardTitle>Studio Core</CardTitle>
+          <Badge variant="accent">Local</Badge>
+        </CardHeader>
+        <CardContent>
+          <Alert variant="online">Gateway ready</Alert>
+          <Button variant="default">Run Task</Button>
+          <Switch aria-label="Toggle studio option" defaultChecked />
+          <Kbd>Ctrl+K</Kbd>
+        </CardContent>
+      </Card>,
     )
 
-    expect(getByText('Sunday · Thinking')).toBeTruthy()
-    expect(getByText('Wake Orb')).toBeTruthy()
-    expect(container.querySelector('[aria-label="LOCAL"]')).toBeTruthy()
+    expect(screen.getByText('Studio Core')).toBeInTheDocument()
+    expect(screen.getByText('Local')).toBeInTheDocument()
+    expect(screen.getByText('Gateway ready')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Run Task' })).toBeInTheDocument()
+    expect(screen.getByRole('switch', { name: 'Toggle studio option' })).toBeInTheDocument()
+    expect(screen.getByText('Ctrl+K')).toBeInTheDocument()
   })
 })

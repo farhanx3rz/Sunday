@@ -274,7 +274,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         <div
           role="group"
           aria-label="Operating mode"
-          className="obsidian-card flex items-center justify-between gap-2 p-1.5 rounded-2xl"
+          className="rounded-2xl border border-border bg-card flex items-center justify-between gap-2 p-1.5"
         >
           <div className="flex items-center gap-1">
             {(
@@ -336,7 +336,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         </div>
 
         {/* Telemetry Capsule */}
-        <div className="obsidian-card flex items-center justify-between px-3.5 py-2.5 rounded-2xl font-mono text-[11px] text-muted-foreground">
+        <div className="rounded-2xl border border-border bg-card flex items-center justify-between px-3.5 py-2.5 font-mono text-[11px] text-muted-foreground">
           <div className="flex items-center gap-1.5 truncate min-w-0">
             <Cpu size={14} strokeWidth={1.5} className="text-[#f5a623] shrink-0" />
             <span className="truncate text-foreground">
@@ -355,10 +355,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       {modeError && <div className="text-[12px] text-[#f28b8f] px-1">{modeError}</div>}
       {modeNotice && <div className="text-[12px] text-sky-400 px-1">{modeNotice}</div>}
 
-      {/* Holographic Core Visualizer Stage (3D Core preserved untouched) */}
-      <section className="obsidian-card relative w-full rounded-2xl overflow-hidden flex flex-col items-center justify-between p-3">
+      {/* Machined Instrument Core Visualizer Stage */}
+      <section className="rounded-2xl border border-border bg-card relative w-full overflow-hidden flex flex-col items-center justify-between p-3">
         {/* Live Execution HUD */}
-        <div className="relative z-10 w-full flex flex-col gap-1.5 p-3 rounded-xl bg-black/40 border border-white/[0.08]">
+        <div className="relative z-10 w-full flex flex-col gap-1.5 p-3 rounded-xl bg-background border border-border">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <span
@@ -425,7 +425,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         <button
           type="button"
           onClick={onNewTaskClick}
-          className="obsidian-card sunday-press flex flex-col items-center justify-center gap-1.5 p-2.5 rounded-2xl text-foreground hover:bg-white/[0.06] transition-[background-color,transform] duration-150 ease-sunday"
+          className="rounded-2xl border border-border bg-card sunday-press flex flex-col items-center justify-center gap-1.5 p-2.5 min-h-[68px] text-foreground hover:bg-secondary transition-colors"
         >
           <div className="size-9 rounded-xl bg-primary text-primary-foreground flex items-center justify-center">
             <Plus size={18} strokeWidth={1.75} />
@@ -438,9 +438,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         <button
           type="button"
           onClick={() => onNavigateTab('sunday')}
-          className="obsidian-card sunday-press flex flex-col items-center justify-center gap-1.5 p-2.5 rounded-2xl text-foreground hover:bg-white/[0.06] transition-[background-color,transform] duration-150 ease-sunday"
+          className="rounded-2xl border border-border bg-card sunday-press flex flex-col items-center justify-center gap-1.5 p-2.5 min-h-[68px] text-foreground hover:bg-secondary transition-colors"
         >
-          <div className="size-9 rounded-xl bg-white/[0.06] border border-white/[0.08] text-foreground flex items-center justify-center">
+          <div className="size-9 rounded-xl bg-secondary border border-border text-foreground flex items-center justify-center">
             <MessageSquare size={17} strokeWidth={1.5} />
           </div>
           <span className="font-mono text-[11px] text-foreground">Chat</span>
@@ -449,16 +449,16 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         <button
           type="button"
           onClick={() => onOpenSubView('approvals')}
-          className="obsidian-card sunday-press flex flex-col items-center justify-center gap-1.5 p-2.5 rounded-2xl text-foreground hover:bg-white/[0.06] transition-[background-color,transform] duration-150 ease-sunday relative"
+          className="rounded-2xl border border-border bg-card sunday-press flex flex-col items-center justify-center gap-1.5 p-2.5 min-h-[68px] text-foreground hover:bg-secondary transition-colors relative"
         >
-          <div className="size-9 rounded-xl bg-white/[0.06] border border-white/[0.08] text-foreground flex items-center justify-center relative">
+          <div className="size-9 rounded-xl bg-secondary border border-border text-foreground flex items-center justify-center relative">
             <ShieldCheck
               size={17}
               strokeWidth={1.5}
-              className={pendingApprovals.length > 0 ? 'text-[#f5a623]' : 'text-foreground'}
+              className={pendingApprovals.length > 0 ? 'text-accent' : 'text-foreground'}
             />
             {pendingApprovals.length > 0 && (
-              <span className="absolute -top-1 -right-1 size-4 rounded-md bg-[#f5a623] text-[#141415] font-mono text-[10px] tabular-nums flex items-center justify-center font-semibold">
+              <span className="absolute -top-1 -right-1 size-4 rounded-md bg-accent text-accent-foreground font-mono text-[10px] tabular-nums flex items-center justify-center font-semibold">
                 {pendingApprovals.length}
               </span>
             )}
@@ -469,9 +469,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         <button
           type="button"
           onClick={() => onOpenSubView('memory')}
-          className="obsidian-card sunday-press flex flex-col items-center justify-center gap-1.5 p-2.5 rounded-2xl text-foreground hover:bg-white/[0.06] transition-[background-color,transform] duration-150 ease-sunday"
+          className="rounded-2xl border border-border bg-card sunday-press flex flex-col items-center justify-center gap-1.5 p-2.5 min-h-[68px] text-foreground hover:bg-secondary transition-colors"
         >
-          <div className="size-9 rounded-xl bg-white/[0.06] border border-white/[0.08] text-foreground flex items-center justify-center">
+          <div className="size-9 rounded-xl bg-secondary border border-border text-foreground flex items-center justify-center">
             <Database size={17} strokeWidth={1.5} />
           </div>
           <span className="font-mono text-[11px] text-foreground">Memory</span>
@@ -483,20 +483,20 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         <button
           type="button"
           onClick={() => onNavigateTab('tasks')}
-          className="obsidian-card sunday-press flex flex-col justify-between p-3.5 rounded-2xl hover:bg-white/[0.06] transition-colors text-left"
+          className="rounded-2xl border border-border bg-card sunday-press flex flex-col justify-between p-3.5 hover:bg-secondary transition-colors text-left"
         >
           <div className="flex items-start justify-between w-full">
-            <div className="size-8 rounded-xl bg-[#f5a623]/12 border border-[#f5a623]/25 flex items-center justify-center text-[#f5a623]">
+            <div className="size-8 rounded-xl bg-accent/12 border border-accent/25 flex items-center justify-center text-accent">
               <Layers size={16} strokeWidth={1.5} />
             </div>
             <ArrowUpRight size={15} strokeWidth={1.5} className="text-muted-foreground" />
           </div>
           <div className="flex flex-col gap-0.5 mt-3 min-w-0 w-full">
             <div className="flex items-baseline gap-1.5">
-              <span className="font-display text-[20px] text-foreground font-medium tabular-nums">
+              <span className="text-[20px] text-foreground font-medium tabular-nums">
                 {runningCount}
               </span>
-              <span className="font-mono text-[11px] text-[#f5a623]">
+              <span className="font-mono text-[11px] text-accent">
                 running
               </span>
             </div>
@@ -509,19 +509,19 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         <button
           type="button"
           onClick={() => onNavigateTab('devices')}
-          className="obsidian-card sunday-press flex flex-col justify-between p-3.5 rounded-2xl hover:bg-white/[0.06] transition-colors text-left"
+          className="rounded-2xl border border-border bg-card sunday-press flex flex-col justify-between p-3.5 hover:bg-secondary transition-colors text-left"
         >
           <div className="flex items-start justify-between w-full gap-1">
-            <div className="size-8 rounded-xl bg-sky-500/12 border border-sky-400/25 flex items-center justify-center text-sky-400">
+            <div className="size-8 rounded-xl bg-online/12 border border-online/25 flex items-center justify-center text-online">
               <Monitor size={16} strokeWidth={1.5} />
             </div>
-            <div className="flex items-center gap-1 bg-black/45 px-2 py-0.5 rounded-full border border-white/[0.08]">
+            <div className="flex items-center gap-1 bg-background px-2 py-0.5 rounded-full border border-border">
               <span
-                className={`size-1.5 rounded-full ${pcOnline ? 'bg-[#4cc38a]' : 'bg-[#f5a623]'
+                className={`size-1.5 rounded-full ${pcOnline ? 'bg-positive' : 'bg-accent'
                   }`}
               />
               <span
-                className={`font-mono text-[10.5px] font-medium ${pcOnline ? 'text-[#4cc38a]' : 'text-[#f5a623]'
+                className={`font-mono text-[10.5px] font-medium ${pcOnline ? 'text-positive' : 'text-accent'
                   }`}
               >
                 {pcStatusLabel}
@@ -540,10 +540,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       </section>
 
       {/* Synthesized Runtime Context Card */}
-      <section className="obsidian-card rounded-2xl p-3.5 flex flex-col gap-1.5">
+      <section className="rounded-2xl border border-border bg-card p-3.5 flex flex-col gap-1.5">
         <div className="flex items-center justify-between text-muted-foreground font-mono text-[11px]">
           <span>Synthesized runtime context</span>
-          <span className="text-[#f5a623]">Mode: {mode}</span>
+          <span className="text-accent">Mode: {mode}</span>
         </div>
         <p className="text-[13px] text-secondary-foreground leading-snug line-clamp-2">
           {latestTask?.result
@@ -556,18 +556,18 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       <section className="flex flex-col gap-2">
         <div className="flex items-center justify-between px-0.5">
           <div className="flex items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 font-display text-[16px] text-[#e3e2e5] font-semibold tracking-tight">
-              <Activity size={14} className="text-[#ffb77f]" />
+            <span className="inline-flex items-center gap-1.5 text-[15px] text-foreground font-medium tracking-tight">
+              <Activity size={14} className="text-accent" />
               Activity
             </span>
-            <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-[#1f2022] text-[#c1c7d2]">
+            <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-card border border-border text-muted-foreground">
               Live
             </span>
           </div>
           <button
             type="button"
             onClick={() => onNavigateTab('tasks')}
-            className="flex items-center gap-0.5 text-[#ffb77f] hover:text-[#ffdcc4] transition-colors font-mono text-[11px] font-medium"
+            className="flex items-center gap-0.5 text-accent hover:text-foreground transition-colors font-mono text-[11px] font-medium min-h-[36px] px-1"
           >
             <span>View all</span>
             <ArrowRight size={13} />
@@ -575,9 +575,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         </div>
 
         {currentSessionTasks.length === 0 ? (
-          <div className="obsidian-card rounded-2xl px-3.5 py-3 flex items-center justify-between text-[12px] text-[#94a3b8]">
+          <div className="rounded-2xl border border-border bg-card px-3.5 py-3 flex items-center justify-between text-[12px] text-muted-foreground">
             <span>No recent activity</span>
-            <span className="font-mono text-[10px] text-[#64748b]">Tasks appear here</span>
+            <span className="font-mono text-[10px] text-muted-foreground">Tasks appear here</span>
           </div>
         ) : (
           <div className="flex flex-col gap-1.5">
@@ -585,20 +585,20 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               const st = t.status.toLowerCase()
               const dotClass =
                 st === 'completed'
-                  ? 'bg-[#4edea3]'
+                  ? 'bg-positive'
                   : st === 'failed' || st === 'cancelled'
-                    ? 'bg-[#ffb4ab]'
+                    ? 'bg-destructive'
                     : st === 'waiting_approval'
-                      ? 'bg-[#ff8a00]'
-                      : 'bg-[#87ceff]'
+                      ? 'bg-accent'
+                      : 'bg-online'
               const badgeTextClass =
                 st === 'completed'
-                  ? 'text-[#4edea3]'
+                  ? 'text-positive'
                   : st === 'failed' || st === 'cancelled'
-                    ? 'text-[#ffb4ab]'
+                    ? 'text-destructive'
                     : st === 'waiting_approval'
-                      ? 'text-[#ffb77f]'
-                      : 'text-[#87ceff]'
+                      ? 'text-accent'
+                      : 'text-online'
               const timeStr = parseUtcDate(t.updated_at).toLocaleTimeString([], {
                 hour: '2-digit',
                 minute: '2-digit',
@@ -609,17 +609,17 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   key={t.id}
                   type="button"
                   onClick={() => onNavigateTab('tasks')}
-                  className="obsidian-card sunday-press flex items-start gap-2.5 p-3 rounded-2xl hover:bg-white/[0.06] transition-colors text-left"
+                  className="rounded-2xl border border-border bg-card sunday-press flex items-start gap-2.5 p-3 hover:bg-secondary transition-colors text-left"
                 >
                   <div className="flex flex-col items-center shrink-0 mt-1">
                     <span className={`w-2 h-2 rounded-full ${dotClass}`} />
                     {index < Math.min(currentSessionTasks.length, 4) - 1 && (
-                      <span className="w-px h-5 bg-[#343537] mt-1" />
+                      <span className="w-px h-5 bg-border mt-1" />
                     )}
                   </div>
                   <div className="flex-1 min-w-0 flex flex-col gap-0.5">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-[10px] text-[#94a3b8] truncate">
+                      <span className="font-mono text-[10.5px] text-muted-foreground truncate">
                         {timeStr} · {t.task_type}
                       </span>
                       <span
