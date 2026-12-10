@@ -88,7 +88,7 @@ def test_durable_encrypted_cache_tamper_detection_and_crash_recovery(tmp_path: P
         DurableEncryptedResultCache(cache_file, maximum=4, fernet_key=key)
 
 
-def test_session_0_guard_and_dpapi_protection():
+def test_session_0_guard_and_dpapi_protection(monkeypatch):
     with pytest.raises(PermissionError, match="Session 0 isolation"):
         ensure_user_session_for_interactive_tool("ui.click", session_id=0)
     # Non-interactive diagnostic fixture stays permitted
@@ -97,6 +97,12 @@ def test_session_0_guard_and_dpapi_protection():
         blob = dpapi_protect(b"sunday-secret-cache-key")
         assert blob != b"sunday-secret-cache-key"
         assert dpapi_unprotect(blob) == b"sunday-secret-cache-key"
+
+    # Verify Linux behavior: explicit session_id=0 still fails closed, None is permitted
+    monkeypatch.setattr("sunday_worker.security.sys.platform", "linux")
+    with pytest.raises(PermissionError, match="Session 0 isolation"):
+        ensure_user_session_for_interactive_tool("ui.click", session_id=0)
+    ensure_user_session_for_interactive_tool("ui.click", session_id=None)
 
 
 def test_expired_deadline_rejected_by_worker_lease_validator():

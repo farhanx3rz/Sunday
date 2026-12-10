@@ -2,12 +2,16 @@
 from __future__ import annotations
 
 import ctypes
-from ctypes import wintypes
 from datetime import datetime, timezone
 import os
 from pathlib import Path
 import sys
 from cryptography.fernet import Fernet
+
+if sys.platform == "win32":
+    from ctypes import wintypes
+else:
+    wintypes = None  # type: ignore[assignment]
 
 TARGET = "Sunday/DeviceCredential"
 CACHE_KEY_TARGET = "Sunday/WorkerCacheKey"
@@ -17,8 +21,11 @@ class PairingRequired(RuntimeError):
     """Installer/UI must obtain a fresh device credential before worker start."""
 
 
+_DWORD = wintypes.DWORD if wintypes is not None else ctypes.c_uint32
+
+
 class _DATA_BLOB(ctypes.Structure):
-    _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_byte))]
+    _fields_ = [("cbData", _DWORD), ("pbData", ctypes.POINTER(ctypes.c_byte))]
 
 
 def dpapi_protect(plaintext: bytes) -> bytes:
@@ -86,9 +93,11 @@ def get_windows_session_id() -> int | None:
 
 def is_interactive_user_session(session_id: int | None = None) -> bool:
     """Session 0 is non-interactive Windows service space; desktop automation requires Session > 0."""
+    if session_id is not None:
+        return session_id > 0
     if sys.platform != "win32":
         return True
-    sid = get_windows_session_id() if session_id is None else session_id
+    sid = get_windows_session_id()
     return sid is None or sid > 0
 
 

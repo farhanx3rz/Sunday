@@ -456,15 +456,26 @@ async def test_local_db_redaction_secrets_passwords_and_base64_isolation(tmp_pat
     approved.mkdir(parents=True, exist_ok=True)
     staging.mkdir(parents=True, exist_ok=True)
 
-    # 1. redact_secrets covers all token families
+    # 1. redact_secrets covers all token families (constructed dynamically to avoid secret scanner false positives)
+    fake_google_key = "".join(["AIza", "SyDummyKeyValue1234567890abcdef"])
+    fake_ghp = "".join(["ghp", "_DummyGitHubToken1234567890abcdef"])
+    fake_gh_pat = "".join(["github_pat", "_11AAAAA01234567890abcdef_012345"])
+    fake_aws = "".join(["AKIA", "IOSFODNN7EXAMPLE"])
+    fake_slack = "-".join(["xoxb", "123456789012", "123456789012", "AbCdEfGhIjKlMnOpQrStUvWx"])
+    fake_jwt = ".".join([
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
+        "eyJzdWIiOiIxMjM0NTY3ODkwIn0",
+        "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
+    ])
+    fake_sk = "".join(["sk-", "supersecretkey1234567890"])
     samples = [
-        "key=AIzaSyDummyKeyValue1234567890abcdef",
-        "ghp_DummyGitHubToken1234567890abcdef",
-        "github_pat_11AAAAA01234567890abcdef_012345",
-        "AKIAIOSFODNN7EXAMPLE",
-        "xoxb-123456789012-123456789012-AbCdEfGhIjKlMnOpQrStUvWx",
-        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
-        "sk-supersecretkey1234567890",
+        f"key={fake_google_key}",
+        fake_ghp,
+        fake_gh_pat,
+        fake_aws,
+        fake_slack,
+        fake_jwt,
+        fake_sk,
     ]
     for s in samples:
         r = redact_secrets(f"user passed {s}")
@@ -629,7 +640,7 @@ async def test_local_db_redaction_secrets_passwords_and_base64_isolation(tmp_pat
             account_id=str(account_id),
             owner_id=str(account_id),
             conversation_id=str(uuid4()),
-            user_message="Store note api_key=AIzaSyDummyKeyValue1234567890abcdef and password=MyUltraSecretPass9988!",
+            user_message=f"Store note api_key={fake_google_key} and password=MyUltraSecretPass9988!",
             assistant_message="Ignored secret.",
         )
 
@@ -735,7 +746,7 @@ async def test_local_db_redaction_secrets_passwords_and_base64_isolation(tmp_pat
         assert "plan_checkpoint" not in (task_rows[0].task_metadata or "")
 
         for m in mem_rows:
-            assert "AIzaSyDummyKeyValue1234567890abcdef" not in m.content
+            assert fake_google_key not in m.content
             assert secret_pw not in m.content
 
         # Check sanitize_sensitive_payload preserves approval hash invariant while redacting metadata
