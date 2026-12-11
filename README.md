@@ -11,7 +11,11 @@
 
 ## Showcase
 
-### 1. Operating Modes & 3D HoloCore Visualizer (`Local` · `Online` · `Auto`)
+### 1. Full Feature Tour
+
+![Sunday Feature Tour — HoloCore, Approvals, Memory, Routing, Security & 3D Studio Canvas](./docs/assets/features-tour.gif)
+
+### 2. Operating Modes & 3D HoloCore Visualizer (`Local` · `Online` · `Auto`)
 
 ![Sunday Operating Modes — Local Amber, Online Blue, and Auto Tri-Color](./docs/assets/mode-change.gif)
 
@@ -19,9 +23,27 @@
 - **Online Mode (Electric Blue):** Routes through configured cloud LLM APIs (`Grok / xAI`, `DeepSeek`, `Google Gemini`, `OpenAI`, `Anthropic`, `vLLM`, `SGLang`).
 - **Auto Mode (Tri-Color Mix — Warm Orange + Electric Blue + White):** Dynamically evaluates and routes every prompt across local and frontier models using task complexity, tool-calling / structured-output / vision capabilities, privacy sensitivity, and latency telemetry.
 
-### 2. Memory Graph, Atlas & Hermes Working Memory
+### 3. Memory Graph, Atlas & Hermes Working Memory
 
 ![Sunday Memory Graph & Atlas](./docs/assets/memory-atlas.jpg)
+
+### 4. Product Screenshots
+
+| Desktop Studio & 3D HoloCore | Floating 2D/3D Studio Canvas (`<<<DRAW>>>` + `<<<FIGURE3D>>>`) |
+|---|---|
+| ![Desktop Studio & 3D HoloCore](./docs/assets/dashboard-holocore.png) | ![Floating 2D/3D Studio Canvas](./docs/assets/canvas-3d-studio.png) |
+
+| Tasks & SHA-256 Approvals | Models & Multi-Provider Routing |
+|---|---|
+| ![Tasks & SHA-256 Approvals](./docs/assets/tasks-approvals.png) | ![Models & Multi-Provider Routing](./docs/assets/models-routing.png) |
+
+| System Security & Paired PC Worker | Dynamic Top-Screen Notch Companion |
+|---|---|
+| ![System Security & Paired PC Worker](./docs/assets/security-autonomy.png) | ![Dynamic Top-Screen Notch Companion](./docs/assets/notch-companion.png) |
+
+**Mobile Companion (`React 18` + `Capacitor Android`):**
+
+![Sunday Mobile Companion](./docs/assets/mobile-companion.png)
 
 ---
 
@@ -29,7 +51,7 @@
 
 | Domain | Technologies & Standards |
 |---|---|
-| **Backend & API** | Python 3.12, FastAPI, Uvicorn, Pydantic v2, SQLAlchemy (Async), Alembic (`145` REST, SSE & WebSocket routes) |
+| **Backend & API** | Python 3.12, FastAPI, Uvicorn, Pydantic v2, SQLAlchemy (Async), Alembic (`197` REST, SSE & WebSocket routes across `app.py` and 10 routers) |
 | **Agentic AI & LLM Orchestration** | 9-stage Cognitive Execution Cycle, Context Window Paging, Multi-Provider ModelGateway, Tool Calling, Autonomous Replanning & Verification (`OutcomeVerifier`) |
 | **RAG & Memory Architecture** | Hybrid Retrieval (`BM25` lexical + `pgvector` dense embeddings), PostgreSQL, SQLite WAL, Graph Entity Synthesis, Privacy-Scoped Context Filtering |
 | **Security & Zero-Trust Boundaries** | SHA-256 Approval Hash Binding, `OfflineLock` Kill-Switch, Windows Firewall Rule Enforcement, PBKDF2/Fernet Encrypted Vault, Rate Limiting, `PathSafetyGuard` |
@@ -55,7 +77,7 @@ flowchart LR
         Orb["Wake Word Orb<br/>Overlay + Alt+S PTT"]
     end
 
-    subgraph Core["Sunday Core (FastAPI Control Plane · 145 Routes)"]
+    subgraph Core["Sunday Core (FastAPI Control Plane · 197 Routes)"]
         API["API & Auth<br/>Bearer + Password/PIN + CORS"]
         Cog["9-Stage Cognitive Cycle<br/>Planner · Replanner · Verifier"]
         Router["ModelGateway & Router<br/>Auto Ollama Discovery + B1 Calibration"]
@@ -64,7 +86,7 @@ flowchart LR
         Research["Research & Skills & Cron<br/>GitHub · Reddit · Web · Scheduler"]
     end
 
-    subgraph Worker["Paired Windows PC Worker (Separate Process · 47 Capabilities)"]
+    subgraph Worker["Paired Windows PC Worker (Separate Process · 48 Capabilities)"]
         WS["WSS /devices/connect<br/>Bounded Task Lease + Env Isolation"]
         Tools["Files · Playwright Browser · Windows UIA · Vision OCR"]
     end
@@ -85,8 +107,8 @@ flowchart LR
 | **Cognitive Engine** | `backend/sunday/cognition/` | Modular 9-stage adaptive execution cycle (`cycle.py`, `cycle_helpers.py`, `cycle_planning.py`, `cycle_replanning.py`, `cycle_synthesis.py`), context paging (`ContextWindowManager`), checkpointed resume, bounded replanning, and `OutcomeVerifier`. |
 | **Intelligence & Routing** | `backend/sunday/intelligence/` | Modular `ModelGateway` (`model_gateway.py`, `embeddings.py`, `provider_sync.py`, `policy_access.py`, `escalation.py`), automatic local Ollama discovery, per-mode preferences (`local` / `online` / `auto`), cooldown tracking, and calibration feedback. |
 | **Earned Autonomy (`A1–B2`)** | `backend/sunday/autonomy/` | **A1:** `L0–L3` Trust Ledger with SHA-256 hash chain & kill-switch. **A2:** Multi-surface execution chains. **B1:** Brier competence calibration. **B2:** Shadow dry-runs with auto-disablement. |
-| **Paired PC Worker** | `apps/pc-worker/` | Out-of-process Windows agent communicating over authenticated `WSS` with secret-scrubbed subprocess execution (`_scrubbed_worker_env`), `PathSafetyGuard`, and local OS tool adapters. |
-| **Desktop Studio** | `apps/desktop/` | Modular Tauri v2 Rust shell (`src-tauri/src/{main,state,supervisor,auth,backend_api,overlays,win32}.rs`) + React 18 + Base UI + Geist Variable + Three.js WebGL2 HDR HoloCore, **Dynamic Top-Screen Notch**, **Floating 2D/3D Canvas Overlay**, **Arc Dock**, consolidated `components/charts/` telemetry, Wake Word Orb, and Command Palette (`Ctrl+K`). |
+| **Paired PC Worker** | `apps/pc-worker/` | Out-of-process Windows agent communicating over authenticated `WSS` with secret-scrubbed subprocess execution (`_scrubbed_worker_env`), `PathSafetyGuard`, and **48** local OS capabilities (`15` Filesystem, `14` Browser, `13` Desktop UIA, `4` Vision + `worker.diagnostics` & `system.run_command`). |
+| **Desktop Studio** | `apps/desktop/` | Modular Tauri v2 Rust shell (`src-tauri/src/{main,state,supervisor,auth,backend_api,overlays,win32}.rs`) managing **6 desktop windows** (`main`, `orb`, `ring`, `notch`, `canvas`, `dock`) + React 18 + Base UI + Geist Variable + Three.js WebGL2 HDR HoloCore, **Dynamic Top-Screen Notch**, **Floating 2D/3D Canvas Overlay**, **Arc Dock**, consolidated `components/charts/` telemetry, Wake Word Orb, and Command Palette (`Ctrl+K`). |
 | **Mobile Companion** | `apps/mobile/` | React 18 + Base UI + Geist Variable + Capacitor Android companion with live WebSocket sync, shared conversations, hash-bound task approvals, Tri-Color `CoreSphere`, live host STT/TTS controls, and OTA bundle updates. |
 
 ---
@@ -116,9 +138,13 @@ flowchart LR
 
 ### Dynamic Notch, Floating Canvas & Studio 3D Companion
 - **Dynamic Top-Screen Notch (`apps/desktop/src/notch/NotchApp.tsx`):** Compact, always-on-top desktop pill that expands for quick chat, voice companion mode, active-screen/selection context capture, visual drawing toggles, proactive Morning Deck cards, one-click approvals, and live background task status.
-- **Floating Screen Canvas & Studio 3D (`apps/desktop/src/canvas/`, `backend/sunday/voice/draw_dsl.py`):** Fullscreen transparent overlay driven by the `<<<DRAW ... >>>` and `<<<FIGURE3D ... >>>` DSL. Supports live screen spotlights, rings, arrows, progressive multi-board 2D whiteboards (`board`, `graph`, `timeline`, `reference_card`), and interactive Three.js Studio 3D models (`lathe`, `extrude`, `pipe`, `gear`, `spring`, `blob` SDFs) with `f.tick` kinematics, `f.beat` voice-synced teaching, and subtle Web Audio foley (`foleyAudio.ts`).
+- **Floating Screen Canvas & Studio 3D (`apps/desktop/src/canvas/`, `backend/sunday/voice/draw_dsl.py`):** Fullscreen transparent overlay driven by the `<<<DRAW ... >>>` and `<<<FIGURE3D ... >>>` DSL. Includes a **zero-`eval` CSP-safe `<<<FIGURE3D>>>` JS sandbox interpreter** (`apps/desktop/src/canvas/figure3dInterpreter.ts`) running under Tauri's strict `script-src 'self'` CSP, live screen spotlights, rings, arrows, progressive multi-board 2D whiteboards (`board`, `graph`, `timeline`, `reference_card`), and interactive Three.js Studio 3D models (`lathe`, `extrude`, `pipe`, `gear`, `spring`, `blob` SDFs) with `f.tick` kinematics, `f.beat` voice-synced teaching, and subtle Web Audio foley (`foleyAudio.ts`).
 - **Guided Screen Walkthroughs & Arc Dock (`backend/sunday/api/routers/companion.py`, `apps/desktop/src/dock/`):** Captures foreground window, OCR, and selection context (`context_harvester.py`), steps through multi-section pages with explicit user permission before auto-scrolling (`guided_walkthrough.py`, `scroll_and_stale_tracker.py`, `take_back_guard.py`), and surfaces background task handoffs in a slide-in **Arc Dock**.
 - **Proactive Morning Deck & Standing Context (`backend/sunday/proactive/`, `standing_context.py`):** Foreground-aware nudges, meeting countdowns, standing context ledger, and learned how-tos (`/proactive/*`, `/memory/how-tos`).
+
+### Coding Workspace Orchestrator & Messaging Channels
+- **Multi-Pane Coding Workspace Orchestrator (`backend/sunday/coding_orchestrator/`):** Isolated Git worktree workspaces with secret redaction and optional Docker coding-sandbox isolation.
+- **Messaging Channels Gateway (`backend/sunday/channels/`):** Unified inbound/outbound channel adapters for **Telegram**, **Discord**, **Slack**, **WhatsApp**, and generic webhooks.
 
 ### Security, Network & Prompt-Injection Model
 - **Localhost Default + TLS for Mobile ([docs/SECURITY.md](./docs/SECURITY.md)):** Sunday Core binds to **`127.0.0.1:8000`** by default (`--host 127.0.0.1`). Never expose plain `http://` over LAN (`0.0.0.0`) because bearer tokens and passwords would travel in cleartext. For the Mobile companion, terminate HTTPS using [deploy/cloud/Caddyfile](./deploy/cloud/Caddyfile) or use an encrypted WireGuard / Tailscale / `adb reverse` tunnel.
