@@ -8,8 +8,6 @@ use std::time::Duration;
 use std::os::windows::process::CommandExt;
 
 use crate::state::{CREATE_NO_WINDOW, DevicePairingResult};
-#[cfg(windows)]
-use crate::win32::win_hotkey;
 
 pub fn find_repo_root() -> PathBuf {
     if let Ok(mut dir) = std::env::current_exe() {
@@ -212,128 +210,36 @@ pub fn ensure_prism_llama_running(repo_root: &Path) {
     }
 }
 
-pub fn ensure_gemini_web2api_running(repo_root: &Path, pids_container: Arc<StdMutex<Vec<u32>>>) {
-    if is_port_open(8081) {
-        log_supervisor(repo_root, "Gemini Web2API proxy is already running on port 8081.");
-        return;
-    }
-    let gemini_dir = repo_root.join("third_party").join("gemini-web2api");
-    let gemini_exe = gemini_dir.join("gemini-web2api.exe");
-    let gemini_cfg = gemini_dir.join("config.json");
-    if !gemini_exe.exists() || !gemini_cfg.exists() {
-        return;
-    }
-    log_supervisor(repo_root, &format!("Starting Gemini Web2API proxy on port 8081: {}", gemini_exe.display()));
-    let mut cmd = std::process::Command::new(&gemini_exe);
-    cmd.args(["--config", &gemini_cfg.to_string_lossy()]);
-    cmd.current_dir(&gemini_dir);
-    #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    match cmd.spawn() {
-        Ok(mut child) => {
-            let pid = child.id();
-            if let Ok(mut pids) = pids_container.lock() {
-                pids.push(pid);
-            }
-            let mut attempts = 0;
-            while !is_port_open(8081) && attempts < 16 {
-                if let Ok(Some(status)) = child.try_wait() {
-                    log_supervisor(repo_root, &format!("Gemini Web2API exited prematurely with status: {}", status));
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(200));
-                attempts += 1;
-            }
-            if is_port_open(8081) {
-                log_supervisor(repo_root, &format!("Gemini Web2API proxy is listening on port 8081 (PID: {}).", pid));
-            } else {
-                log_supervisor(repo_root, "Timed out waiting for Gemini Web2API proxy on port 8081.");
-            }
-        }
-        Err(e) => {
-            log_supervisor(repo_root, &format!("Failed to spawn Gemini Web2API proxy: {}", e));
-        }
-    }
-}
-
 #[cfg(target_os = "windows")]
-pub fn check_or_replace_blind_backend(repo_root: &Path) {
-    let mut pt = win_hotkey::Point { x: 0, y: 0 };
-    let interactive = unsafe { win_hotkey::GetCursorPos(&mut pt) != 0 };
-    if !interactive {
-        return;
-    }
+pub fn check_existing_backend_health(repo_root: &Path) {
     let addr: SocketAddr = ([127, 0, 0, 1], 8000).into();
     let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(400)) else {
         return;
     };
     let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(400)));
-    let req = "GET /companion/desktop-health HTTP/1.1\r\nHost: 127.0.0.1:8000\r\nConnection: close\r\n\r\n";
+    let req = "GET /health HTTP/1.1\r\nHost: 127.0.0.1:8000\r\nConnection: close\r\n\r\n";
     if stream.write_all(req.as_bytes()).is_err() {
         return;
     }
     let mut resp = String::new();
     let _ = stream.read_to_string(&mut resp);
-    if resp.contains("\"has_desktop\":true") || resp.contains("\"has_desktop\": true") {
-        return;
-    }
-
-    log_supervisor(repo_root, "Existing port-8000 backend lacks interactive desktop access or desktop-health; replacing it.");
-    let mut target_pid: Option<u32> = None;
-    if let Some(pos) = resp.find("\"pid\"") {
-        let after = &resp[pos + 5..];
-        let digits: String = after
-            .chars()
-            .skip_while(|c| !c.is_ascii_digit())
-            .take_while(|c| c.is_ascii_digit())
-            .collect();
-        if let Ok(pid) = digits.parse::<u32>() {
-            if pid > 0 {
-                target_pid = Some(pid);
-            }
-        }
-    }
-    if target_pid.is_none() {
-        let mut ns = std::process::Command::new("netstat");
-        ns.args(["-ano", "-p", "tcp"]);
-        ns.creation_flags(CREATE_NO_WINDOW);
-        if let Ok(out) = ns.output() {
-            let text = String::from_utf8_lossy(&out.stdout);
-            for line in text.lines() {
-                if (line.contains("127.0.0.1:8000") || line.contains("0.0.0.0:8000"))
-                    && line.to_ascii_uppercase().contains("LISTENING")
-                {
-                    if let Some(last) = line.split_whitespace().last() {
-                        if let Ok(pid) = last.parse::<u32>() {
-                            if pid > 0 {
-                                target_pid = Some(pid);
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    if let Some(pid) = target_pid {
-        let mut tk = std::process::Command::new("taskkill");
-        tk.args(["/F", "/PID", &pid.to_string()]);
-        tk.creation_flags(CREATE_NO_WINDOW);
-        let _ = tk.status();
-        for _ in 0..15 {
-            if !is_port_open(8000) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-    }
+    log_supervisor(
+        repo_root,
+        &format!(
+            "External backend already listening on 127.0.0.1:8000 (healthy={}).",
+            resp.contains("200 OK")
+        ),
+    );
 }
 
-pub fn spawn_background_services(repo_root: &Path, pids_container: Arc<StdMutex<Vec<u32>>>) {
+pub fn spawn_background_services(
+    repo_root: &Path,
+    pids_container: Arc<StdMutex<Vec<u32>>>,
+    ipc_secret: &str,
+) {
     ensure_ollama_running(repo_root);
     ensure_prism_llama_running(repo_root);
-    ensure_gemini_web2api_running(repo_root, pids_container.clone());
     let py = find_python_executable(repo_root);
     log_supervisor(repo_root, &format!("Detected Python: {}", py.display()));
 
@@ -347,14 +253,19 @@ pub fn spawn_background_services(repo_root: &Path, pids_container: Arc<StdMutex<
 
     #[cfg(target_os = "windows")]
     if is_port_open(8000) {
-        check_or_replace_blind_backend(repo_root);
+        check_existing_backend_health(repo_root);
     }
 
     if !is_port_open(8000) {
         log_supervisor(repo_root, &format!("Starting background backend with DB: {}", db_url));
 
+        let bind_host = if std::env::var("SUNDAY_BIND_ALL_INTERFACES").as_deref() == Ok("1") {
+            "0.0.0.0"
+        } else {
+            "127.0.0.1"
+        };
         let mut backend_cmd = std::process::Command::new(&py);
-        backend_cmd.args(["-m", "uvicorn", "sunday.api.app:app", "--host", "0.0.0.0", "--port", "8000"]);
+        backend_cmd.args(["-m", "uvicorn", "sunday.api.app:app", "--host", bind_host, "--port", "8000"]);
         backend_cmd.current_dir(repo_root);
         backend_cmd.env(
             "PYTHONPATH",
@@ -370,6 +281,7 @@ pub fn spawn_background_services(repo_root: &Path, pids_container: Arc<StdMutex<
         backend_cmd.env("SUNDAY_SECURITY_STATE_FILE", repo_root.join("sunday_security_state.json"));
         backend_cmd.env("SUNDAY_ROUTING_STATE_FILE", repo_root.join("sunday_routing_state.json"));
         backend_cmd.env("SUNDAY_RESTRICTED_ROOTS", repo_root);
+        backend_cmd.env("SUNDAY_DESKTOP_IPC_SECRET", ipc_secret);
 
         let log_out = std::fs::OpenOptions::new()
             .create(true)

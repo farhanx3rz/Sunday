@@ -20,7 +20,7 @@ import {
   ArrowRight,
   KeyRound,
 } from 'lucide-react'
-import { storeToken, getStoredToken, getUserDisplayName } from './credentialService'
+import { storeToken, getStoredToken, getUserDisplayName, isTauriEnvironment } from './credentialService'
 import { apiClient } from './services/apiClient'
 import { cn } from './lib/utils'
 import { SundayBrandMark } from './components/Sidebar'
@@ -650,6 +650,20 @@ function GetTokenForm({
     setError(null)
     setGeneratedCode(null)
     try {
+      if (isTauriEnvironment()) {
+        try {
+          const { invoke } = await import('@tauri-apps/api/core')
+          const data = await invoke<{ pairing_code?: string; expires_in_seconds?: number }>('generate_pairing_code_ipc')
+          if (data?.pairing_code) {
+            setGeneratedCode(data.pairing_code)
+            setExpiresIn(data.expires_in_seconds ?? 300)
+            setPairingCode(data.pairing_code)
+            return
+          }
+        } catch {
+          // fall through to HTTP check
+        }
+      }
       let res: Response
       try {
         res = await apiPost(backendUrl, '/auth/generate-pairing-code', {})
@@ -660,9 +674,14 @@ function GetTokenForm({
 
       if (res.ok) {
         const data = await res.json()
-        setGeneratedCode(data.pairing_code)
-        setExpiresIn(data.expires_in_seconds)
-        setPairingCode(data.pairing_code)
+        if (data.pairing_code) {
+          setGeneratedCode(data.pairing_code)
+          setExpiresIn(data.expires_in_seconds)
+          setPairingCode(data.pairing_code)
+        } else {
+          setExpiresIn(data.expires_in_seconds)
+          setError('Pairing code printed to Sunday server console. Paste it below.')
+        }
       } else if (res.status === 403) {
         setError('Pairing codes can only be generated from the local machine.')
       } else {
@@ -682,8 +701,8 @@ function GetTokenForm({
     const code = pairingCode.trim()
     const cleanPassword = setupPassword.trim()
     if (!code || loading || generating) return
-    if (cleanPassword.length > 0 && cleanPassword.length < 4) {
-      setError('Password must be at least 4 characters long.')
+    if (cleanPassword.length > 0 && cleanPassword.length < 8) {
+      setError('Password must be at least 8 characters long.')
       return
     }
 

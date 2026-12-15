@@ -43,10 +43,7 @@ class LocalBrowserWorkerAdapter:
         headless: Optional[bool] = None,
         dns_resolver: Optional[Any] = None,
     ) -> None:
-        try:
-            resolved_roots = _resolve_approved_roots(approved_roots, autonomy_mode=autonomy_mode)
-        except Exception:
-            resolved_roots = [os.getcwd()]
+        resolved_roots = _resolve_approved_roots(approved_roots, autonomy_mode=autonomy_mode)
         self.approved_roots = [str(r) for r in resolved_roots]
         self.staging_dir = Path(staging_dir) if staging_dir else _default_staging_dir()
         self.staging_dir.mkdir(parents=True, exist_ok=True)
@@ -64,12 +61,9 @@ class LocalBrowserWorkerAdapter:
         staging_dir: Optional[str | Path] = None,
         autonomy_mode: str = "restricted",
     ) -> None:
-        try:
-            resolved = _resolve_approved_roots(approved_roots, autonomy_mode=autonomy_mode)
-            self.approved_roots = [str(r) for r in resolved]
-            self.sessions.approved_roots = list(self.approved_roots)
-        except Exception:
-            pass
+        resolved = _resolve_approved_roots(approved_roots, autonomy_mode=autonomy_mode)
+        self.approved_roots = [str(r) for r in resolved]
+        self.sessions.update_approved_roots(self.approved_roots)
         if staging_dir is not None:
             self.staging_dir = Path(staging_dir)
             self.staging_dir.mkdir(parents=True, exist_ok=True)

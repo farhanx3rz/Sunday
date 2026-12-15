@@ -418,7 +418,7 @@ async def test_phase4_full_playwright_workflow_approvals_quarantine_and_isolatio
             "browser.click",
             tampered_args,
             task_id=task_id,
-            step_id="b_submit_tamper",
+            step_id="b_submit",
             account_id=str(account_id),
             device_id=dev.id,
             approval_id=rec.approval_id,

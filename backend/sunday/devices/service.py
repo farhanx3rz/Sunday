@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import secrets
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -60,6 +61,7 @@ class Dispatch:
     cancellation_version: int = 1
     state: str = "queued"
     result: dict[str, Any] | None = None
+    payload_hash: str | None = None
 
 
 class DeviceService:
@@ -209,11 +211,29 @@ class DeviceService:
         if not device or device.account_id != account_id or device.revoked:
             raise ValueError("device unavailable")
         req_cap = required_capability or tool_id
-        if device.capabilities and req_cap not in device.capabilities:
+        if req_cap not in device.capabilities:
             raise ValueError(f"device missing required capability '{req_cap}'")
+        payload_hash = hashlib.sha256(
+            json.dumps(
+                {
+                    "tool_id": tool_id,
+                    "tool_version": tool_version,
+                    "arguments": arguments,
+                    "proposal_hash": proposal_hash,
+                    "target_binding": target_binding,
+                    "autonomy_mode": autonomy_mode,
+                },
+                sort_keys=True,
+                default=str,
+            ).encode("utf-8")
+        ).hexdigest()
         prior = self._idempotency.get((device_id, idempotency_key))
         if prior:
             dispatch = self.dispatches[prior]
+            if (dispatch.payload_hash and dispatch.payload_hash != payload_hash) or (
+                dispatch.proposal_hash != proposal_hash
+            ):
+                raise ValueError("idempotency_key_payload_mismatch")
         else:
             inv_id = invocation_id or uuid4()
             dispatch = Dispatch(
@@ -226,6 +246,7 @@ class DeviceService:
                 _now() + self.LEASE_TTL,
                 proposal_hash,
                 idempotency_key,
+                payload_hash=payload_hash,
             )
             self.dispatches[dispatch.id] = dispatch
             self._idempotency[(device_id, idempotency_key)] = dispatch.id

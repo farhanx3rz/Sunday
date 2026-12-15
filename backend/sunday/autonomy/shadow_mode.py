@@ -52,6 +52,8 @@ def _snapshot_tree(root: Path) -> Dict[str, Dict[str, Any]]:
         except (ValueError, OSError):
             continue
         rel = p.relative_to(root).as_posix()
+        if rel.startswith(".sunday_staging/"):
+            continue
         data = p.read_bytes()
         text = ""
         try:
@@ -270,7 +272,14 @@ class ShadowModeRunner:
                         "predicted_path": str(substituted_args.get("path") or ""),
                     })
                     break
-                res = execute_pc_tool(t_name, substituted_args, dry_run=False, context=ctx, base_dir=str(sandbox_root))
+                res = execute_pc_tool(
+                    t_name,
+                    substituted_args,
+                    dry_run=False,
+                    context=ctx,
+                    base_dir=str(sandbox_root),
+                    approved_roots=[str(sandbox_root)],
+                )
                 if res.get("path"):
                     ctx["last_path"] = str(res["path"])
                 if res.get("output") is not None and str(res.get("output")) != "":

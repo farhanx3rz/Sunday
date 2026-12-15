@@ -7,12 +7,49 @@
  * and 401 session expiration handling.
  */
 
-const CLOUD_BACKEND_URL = ((import.meta as unknown as { env?: Record<string, string> }).env?.VITE_CLOUD_BACKEND_URL || 'http://10.0.2.2:8000').trim()
+import { Capacitor, registerPlugin } from '@capacitor/core'
+
+interface SecureStoragePlugin {
+  set(options: { key: string; value: string }): Promise<void>
+  get(options: { key: string }): Promise<{ value: string | null }>
+  remove(options: { key: string }): Promise<void>
+}
+
+const SecureStorage = registerPlugin<SecureStoragePlugin>('SecureStorage')
+
+function isNativeAndroid(): boolean {
+  try {
+    return Capacitor.isNativePlatform()
+  } catch {
+    return false
+  }
+}
+
+const CLOUD_BACKEND_URL = ((import.meta as unknown as { env?: Record<string, string> }).env?.VITE_CLOUD_BACKEND_URL || '').trim()
 const SESSION_TOKEN_KEY = 'sunday_mobile_token'
 const SESSION_TOKEN_NAME_KEY = 'sunday_mobile_token_name'
 const SESSION_BACKEND_URL_KEY = 'sunday_mobile_backend_url'
 const REMEMBERED_SESSION_KEY = 'sunday_mobile_remembered_session'
 const CHAT_STATE_PREFIX = 'sunday_mobile_chat_state_'
+
+export function isValidMobileBackendUrl(raw: string): boolean {
+  const clean = (raw || '').trim()
+  if (!clean) return false
+  if (clean.startsWith('/')) return true
+  try {
+    const parsed = new URL(clean)
+    if (parsed.username || parsed.password) return false
+    const host = parsed.hostname.toLowerCase()
+    const isLoopback = host === '127.0.0.1' || host === 'localhost' || host === '::1'
+    if (parsed.protocol === 'https:') return true
+    if (parsed.protocol === 'http:' && (isLoopback || Boolean((import.meta as unknown as { env?: Record<string, unknown> }).env?.DEV))) {
+      return true
+    }
+    return false
+  } catch {
+    return false
+  }
+}
 
 interface RememberedSessionPayload {
   token?: string
@@ -78,10 +115,10 @@ function defaultDevBaseUrl(): string {
       return envUrl.trim().replace(/\/+$/, '')
     }
     if ((import.meta.env as Record<string, unknown>).DEV) {
-      return '/api'
+      return CLOUD_BACKEND_URL || 'http://10.0.2.2:8000'
     }
   }
-  return CLOUD_BACKEND_URL
+  return CLOUD_BACKEND_URL || ''
 }
 
 let _defaultBaseUrl = defaultDevBaseUrl()
@@ -137,7 +174,16 @@ export function storeSessionToken(
     // sessionStorage restricted
   }
   try {
-    if (rememberDevice && typeof window.localStorage?.setItem === 'function') {
+    if (rememberDevice && isNativeAndroid()) {
+      void SecureStorage.set({
+        key: REMEMBERED_SESSION_KEY,
+        value: JSON.stringify({
+          token: clean,
+          tokenName,
+          backendUrl: getStoredBackendUrl(),
+        }),
+      }).catch(() => {})
+    } else if (rememberDevice && typeof window.localStorage?.setItem === 'function') {
       window.localStorage.setItem(
         REMEMBERED_SESSION_KEY,
         JSON.stringify({
@@ -152,8 +198,11 @@ export function storeSessionToken(
     ) {
       window.localStorage.removeItem(REMEMBERED_SESSION_KEY)
     }
+    if (!rememberDevice && isNativeAndroid()) {
+      void SecureStorage.remove({ key: REMEMBERED_SESSION_KEY }).catch(() => {})
+    }
   } catch {
-    // localStorage restricted
+    // storage restricted
   }
 }
 
@@ -178,6 +227,9 @@ export function clearSessionToken(): void {
     // ignore
   }
   try {
+    if (isNativeAndroid()) {
+      void SecureStorage.remove({ key: REMEMBERED_SESSION_KEY }).catch(() => {})
+    }
     if (
       typeof window.localStorage?.getItem === 'function' &&
       window.localStorage.getItem(REMEMBERED_SESSION_KEY) !== null
@@ -209,7 +261,7 @@ export function getStoredBackendUrl(): string {
 
 export function setApiBaseUrl(url: string): void {
   const clean = url.trim().replace(/\/+$/, '')
-  if (!clean) return
+  if (!clean || !isValidMobileBackendUrl(clean)) return
   _defaultBaseUrl = clean
   if (typeof window !== 'undefined' && window.sessionStorage) {
     try {
@@ -257,8 +309,18 @@ function buildHeaders(options: ApiRequestOptions, isJsonBody: boolean): Record<s
 export async function apiRequest(path: string, options: ApiRequestOptions = {}): Promise<Response> {
   const baseUrl = (options.baseUrl && options.baseUrl.trim().replace(/\/+$/, '')) || getStoredBackendUrl()
   const targetUrl = path.startsWith('http://') || path.startsWith('https://') ? path : `${baseUrl}${path}`
+  let sameOrigin = !path.startsWith('http://') && !path.startsWith('https://')
+  if (!sameOrigin) {
+    try {
+      const targetOrigin = new URL(targetUrl).origin
+      const baseOrigin = baseUrl.startsWith('http') ? new URL(baseUrl).origin : (typeof window !== 'undefined' ? window.location.origin : '')
+      sameOrigin = Boolean(baseOrigin && targetOrigin === baseOrigin)
+    } catch {
+      sameOrigin = false
+    }
+  }
   const isJsonBody = typeof options.body === 'string' && !options.headers?.['Content-Type']
-  const headers = buildHeaders(options, isJsonBody)
+  const headers = buildHeaders(sameOrigin ? options : { ...options, skipAuth: true }, isJsonBody)
 
   let timeoutId: ReturnType<typeof setTimeout> | null = null
   let timedOut = false

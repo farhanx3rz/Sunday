@@ -43,8 +43,8 @@ def test_dialectic_user_model_and_nudges() -> None:
     assert {n["category"] for n in nudges} == {"preferences", "active_projects"}
 
 
-def test_skill_learning_loop_and_agentskills_roundtrip() -> None:
-    loop = SkillLearningLoop()
+def test_skill_learning_loop_and_agentskills_roundtrip(tmp_path) -> None:
+    loop = SkillLearningLoop(tmp_path / "learning.db")
     skill = SkillDefinition(
         skill_id="learned.repo_check",
         name="Repo Check",

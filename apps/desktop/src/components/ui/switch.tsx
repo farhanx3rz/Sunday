@@ -3,7 +3,7 @@ import { Switch as BaseSwitch } from '@base-ui/react/switch'
 import { cn } from '../../lib/utils'
 
 export interface SwitchProps extends React.ComponentPropsWithoutRef<typeof BaseSwitch.Root> {
-  tone?: 'accent' | 'positive' | 'online'
+  tone?: 'accent' | 'positive' | 'online' | 'amber' | 'sky'
 }
 
 export const Switch = React.forwardRef<HTMLButtonElement, SwitchProps>(
@@ -11,7 +11,7 @@ export const Switch = React.forwardRef<HTMLButtonElement, SwitchProps>(
     const checkedColor =
       tone === 'positive'
         ? 'data-[checked]:bg-positive data-[checked]:border-positive'
-        : tone === 'online'
+        : tone === 'online' || tone === 'sky'
           ? 'data-[checked]:bg-online data-[checked]:border-online'
           : 'data-[checked]:bg-accent data-[checked]:border-accent'
 

@@ -31,7 +31,7 @@ export const ArcDockApp: React.FC = () => {
           {
             id: tid,
             title: ev.payload?.user_request || 'Background Job',
-            status: 'running',
+            status: 'running' as const,
             steps: ['Queued in Sunday Cognitive Core…'],
           },
           ...prev,

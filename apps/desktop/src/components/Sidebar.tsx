@@ -49,7 +49,7 @@ function formatProviderLabel(provider?: string | null): string {
 const NAV_ITEMS: Array<{
   id: NavSection
   label: string
-  icon: React.FC<{ size?: number; strokeWidth?: number; className?: string }>
+  icon: React.FC<{ size?: number | string; strokeWidth?: number | string; className?: string }>
 }> = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { id: 'tasks', label: 'Tasks', icon: ListChecks },

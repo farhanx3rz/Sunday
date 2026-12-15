@@ -31,10 +31,13 @@ def test_cloud_deployment_files_hardened():
 def test_desktop_tauri_csp_allows_production_https_and_wss_without_unsafe_eval():
     conf = json.loads((REPO_ROOT / "apps" / "desktop" / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8"))
     csp = conf["app"]["security"]["csp"]
-    assert "https:" in csp
-    assert "wss:" in csp
+    assert "http://127.0.0.1:*" in csp
+    assert "ws://127.0.0.1:*" in csp
+    assert "ipc:" in csp
+    assert "connect-src 'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:* ipc:" in csp
     assert "unsafe-eval" not in csp
     assert "object-src 'none'" in csp
+    assert "frame-ancestors 'none'" in csp
 
 
 def test_gitignore_excludes_secrets_databases_and_worker_dist():

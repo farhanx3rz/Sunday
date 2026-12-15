@@ -25,6 +25,7 @@ def run_s14_cross_verified(
     *,
     work_dir: Optional[str] = None,
     db_path: Optional[str] = None,
+    account_id: str = "default",
 ) -> Dict[str, Any]:
     """Reproducible A2 scenario: mobile submit -> cloud dispatch -> PC worker -> OutcomeVerifier -> memory -> mobile read."""
     cleanup_dir = None
@@ -54,6 +55,7 @@ def run_s14_cross_verified(
         surface="mobile_submit",
         payload={"origin": "mobile_client", "prompt": "Generate verified report on paired PC"},
         timestamp=_ts(10),
+        account_id=account_id,
     )
 
     # Surface 2a: Cloud Core creates task & device lease
@@ -63,6 +65,7 @@ def run_s14_cross_verified(
         surface="cloud_dispatch",
         payload={"invocation_id": invocation_id, "tool_id": "files.write", "lease_ttl_s": 30},
         timestamp=_ts(30),
+        account_id=account_id,
     )
 
     # Surface 3: Paired PC Worker executes file creation cleanly
@@ -72,6 +75,7 @@ def run_s14_cross_verified(
             "path": deliverable_path,
             "content": f"# Verified Cross-Device Report\n\ntask_id: {task_id}\ncorrelation_id: {correlation_id}\n",
         },
+        approved_roots=[str(target_dir)],
     )
     chain_ledger.record_surface_event(
         task_id=task_id,
@@ -79,6 +83,7 @@ def run_s14_cross_verified(
         surface="pc_worker_execute",
         payload={"invocation_id": invocation_id, "ok": bool(pc_res.get("ok")), "path": deliverable_path},
         timestamp=_ts(65),
+        account_id=account_id,
     )
 
     # Surface 4: Independent external OutcomeVerifier checks deliverable on disk
@@ -109,6 +114,7 @@ def run_s14_cross_verified(
         surface="external_verify",
         payload={"passed": ver.passed, "checks": ver.checks, "failures": ver.failures},
         timestamp=_ts(90),
+        account_id=account_id,
     )
 
     # Record into A1 Earned Autonomy ledger too
@@ -132,6 +138,7 @@ def run_s14_cross_verified(
         surface="memory_write",
         payload={"memory_id": f"mem_{task_id[:8]}", "summary": f"Completed verified task {task_id}"},
         timestamp=_ts(115),
+        account_id=account_id,
     )
 
     # Surface 1b: Visible back on mobile client
@@ -141,9 +148,10 @@ def run_s14_cross_verified(
         surface="mobile_read",
         payload={"visible_on_mobile": True, "root_verified_task": task_id},
         timestamp=_ts(140),
+        account_id=account_id,
     )
 
-    export_doc = chain_ledger.export_chain(task_id)
+    export_doc = chain_ledger.export_chain(task_id, account_id=account_id)
     verification = verify_chain_export(export_doc)
     return {
         "scenario": "S14_CROSS_VERIFIED",

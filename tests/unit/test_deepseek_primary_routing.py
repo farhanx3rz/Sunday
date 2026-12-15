@@ -113,9 +113,22 @@ async def test_voice_desktop_session_issues_local_token_only_on_allowed_loopback
     from sunday.api.routers.intelligence import set_voice_desktop_session
     from sunday.core.security import token_store
 
-    ok_req = SimpleNamespace(
+    unauth_req = SimpleNamespace(
         client=SimpleNamespace(host="127.0.0.1"),
         headers={"host": "127.0.0.1:8000", "origin": "http://tauri.localhost"},
+    )
+    with pytest.raises(HTTPException) as unauth_exc:
+        await set_voice_desktop_session(unauth_req, {"authenticated": True, "issue_local_token": True})
+    assert unauth_exc.value.status_code == 401
+
+    desktop_tok = token_store.generate_token("desktop-voice-test", scope="desktop")
+    ok_req = SimpleNamespace(
+        client=SimpleNamespace(host="127.0.0.1"),
+        headers={
+            "host": "127.0.0.1:8000",
+            "origin": "http://tauri.localhost",
+            "authorization": f"Bearer {desktop_tok}",
+        },
     )
     res = await set_voice_desktop_session(ok_req, {"authenticated": True, "issue_local_token": True})
     assert res["desktop_authenticated"] is True
@@ -124,7 +137,11 @@ async def test_voice_desktop_session_issues_local_token_only_on_allowed_loopback
 
     bad_req = SimpleNamespace(
         client=SimpleNamespace(host="127.0.0.1"),
-        headers={"host": "127.0.0.1:8000", "origin": "https://evil.example"},
+        headers={
+            "host": "127.0.0.1:8000",
+            "origin": "https://evil.example",
+            "authorization": f"Bearer {desktop_tok}",
+        },
     )
     with pytest.raises(HTTPException) as exc_info:
         await set_voice_desktop_session(bad_req, {"authenticated": True, "issue_local_token": True})

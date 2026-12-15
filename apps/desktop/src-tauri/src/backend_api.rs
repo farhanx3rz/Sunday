@@ -76,6 +76,57 @@ pub async fn get_system_status(state: State<'_, AppState>) -> Result<serde_json:
 }
 
 #[command]
+pub async fn overlay_backend_request(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    method: String,
+    path: String,
+    body: Option<serde_json::Value>,
+) -> Result<serde_json::Value, String> {
+    if !matches!(window.label(), "main" | "orb" | "notch" | "canvas" | "ring" | "dock") {
+        return Err("Forbidden window".to_string());
+    }
+    let clean_path = path.trim();
+    if !(clean_path.starts_with("/voice/") || clean_path.starts_with("/companion/"))
+        || clean_path.contains("..")
+        || clean_path.contains("://")
+    {
+        return Err("Forbidden overlay endpoint path".to_string());
+    }
+    let (backend_url, token) = {
+        let cfg = state.auth_config.lock().await;
+        (
+            cfg.as_ref()
+                .map(|c| c.backend_url.clone())
+                .unwrap_or_else(|| "http://127.0.0.1:8000".to_string()),
+            cfg.as_ref().map(|c| c.token.clone()).unwrap_or_default(),
+        )
+    };
+    let url = format!("{}{}", backend_url.trim_end_matches('/'), clean_path);
+    let mut req = match method.trim().to_ascii_uppercase().as_str() {
+        "GET" => state.http_client.get(&url),
+        "POST" => state.http_client.post(&url),
+        _ => return Err("Unsupported HTTP method".to_string()),
+    };
+    if !token.trim().is_empty() {
+        req = req.header("Authorization", format!("Bearer {}", token.trim()));
+    }
+    if let Some(json_body) = body {
+        req = req.json(&json_body);
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("Overlay request failed: {}", e))?;
+    if !resp.status().is_success() {
+        return Err(format!("Backend error: {}", resp.status()));
+    }
+    resp.json::<serde_json::Value>()
+        .await
+        .map_err(|e| format!("Failed to parse backend JSON: {}", e))
+}
+
+#[command]
 pub async fn create_task(state: State<'_, AppState>, user_request: String, task_type: String) -> Result<serde_json::Value, String> {
     let config = state.auth_config.lock().await;
     let backend_url = config.as_ref().map(|c| c.backend_url.clone()).unwrap_or_else(|| "http://127.0.0.1:8000".to_string());

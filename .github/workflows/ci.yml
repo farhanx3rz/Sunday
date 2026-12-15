@@ -6,14 +6,17 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   backend-tests:
     name: Backend Security & Core Unit Tests
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4
+      - uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b # v5
         with:
           python-version: '3.12'
           cache: pip
@@ -36,8 +39,8 @@ jobs:
     env:
       PYTHONPATH: backend:apps/pc-worker
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4
+      - uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b # v5
         with:
           python-version: '3.12'
           cache: pip
@@ -59,8 +62,8 @@ jobs:
       PYTHONPATH: backend:apps/pc-worker
       SUNDAY_DATABASE_URL: sqlite+aiosqlite:////tmp/ci_security_test.db
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4
+      - uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b # v5
         with:
           python-version: '3.12'
           cache: pip
@@ -95,8 +98,8 @@ jobs:
     env:
       PYTHONPATH: backend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4
+      - uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b # v5
         with:
           python-version: '3.12'
           cache: pip
@@ -130,8 +133,8 @@ jobs:
       PYTHONPATH: backend:apps/pc-worker
       SUNDAY_DATABASE_URL: sqlite+aiosqlite:////tmp/ci_persistence_test.db
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4
+      - uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b # v5
         with:
           python-version: '3.12'
           cache: pip
@@ -153,8 +156,8 @@ jobs:
       PYTHONPATH: backend:apps/pc-worker
       SUNDAY_DOCKER_SANDBOX_IMAGE: python:3.12-slim
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4
+      - uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b # v5
         with:
           python-version: '3.12'
           cache: pip
@@ -176,8 +179,8 @@ jobs:
     env:
       PYTHONPATH: backend:apps/pc-worker
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4
+      - uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b # v5
         with:
           python-version: '3.12'
           cache: pip
@@ -196,8 +199,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
           cache: npm
@@ -206,6 +209,7 @@ jobs:
         working-directory: apps/desktop
         run: |
           npm ci
+          npm run typecheck
           npm test
           npm run build
 
@@ -214,9 +218,9 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4
       - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@779680da715d629ac1d338a641029a2f4372abb5 # v2
         with:
           workspaces: apps/desktop/src-tauri
       - name: Ensure frontendDist directory exists for tauri-build
@@ -231,13 +235,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
           cache: npm
           cache-dependency-path: apps/mobile/package-lock.json
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b1f521c00 # v4
         with:
           distribution: 'temurin'
           java-version: '21'
@@ -245,6 +249,7 @@ jobs:
         working-directory: apps/mobile
         run: |
           npm ci
+          npm run typecheck
           npm test
           npm run build
           npx cap sync android
@@ -255,6 +260,51 @@ jobs:
           chmod +x gradlew
           ./gradlew :app:compileDebugJavaWithJavac --no-daemon
 
+  backend-full-discovery:
+    name: Full Backend Test Discovery
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      PYTHONPATH: backend:apps/pc-worker
+      SUNDAY_DATABASE_URL: sqlite+aiosqlite:////tmp/ci_full_test.db
+    steps:
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4
+      - uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b # v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest pytest-asyncio pytest-timeout httpx
+          pip install -r backend/requirements.txt
+      - name: Run full backend test discovery
+        run: |
+          pytest --timeout=60 --timeout-method=thread tests --ignore=tests/gauntlet -q -rs
+
+  backend-windows-tests:
+    name: Windows Host Security & Desktop Actor Tests
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      PYTHONPATH: backend;apps/pc-worker
+    steps:
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4
+      - uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b # v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest pytest-asyncio pytest-timeout httpx
+          pip install -r backend/requirements.txt
+      - name: Run Windows security & voice tests
+        run: |
+          pytest --timeout=60 --timeout-method=thread tests/security tests/files tests/voice/test_wake_full_assistant.py -q -rs
+
   rsi-release-gate:
     name: RSI Readiness Release Gate
     needs:
@@ -264,6 +314,8 @@ jobs:
       - backend-migrations-and-postgres
       - backend-persistence-memory-gauntlet
       - backend-docker-sandbox-live
+      - backend-full-discovery
+      - backend-windows-tests
       - pc-worker-tests
       - desktop-tests
       - desktop-tauri-check

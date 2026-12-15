@@ -12,7 +12,15 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, W
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
-from sunday.core.security import AuthenticationError, get_api_token, require_auth, verify_token
+from sunday.core.security import (
+    AuthenticationError,
+    desktop_session_challenges,
+    get_api_token,
+    require_auth,
+    require_scope,
+    verify_token,
+    verify_ws_token,
+)
 
 router = APIRouter(tags=["intelligence"])
 voice_logger = logging.getLogger("sunday.voice.assist")
@@ -701,20 +709,56 @@ async def get_voice_io_providers(auth: Any = Depends(_optional_loopback_wake_aut
     return list_voice_io_providers()
 
 
+@router.post("/voice/desktop-session/challenge")
+async def create_voice_desktop_session_challenge(
+    request: Request,
+    payload: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Issue a short-lived, single-use challenge for desktop-session HMAC verification."""
+    from sunday.core.security import validate_provisioning_request
+
+    validate_provisioning_request(request)
+    session_id = str((payload or {}).get("session_id") or "desktop").strip() or "desktop"
+    return desktop_session_challenges.issue(session_id=session_id)
+
+
 @router.post("/voice/desktop-session")
 async def set_voice_desktop_session(
     request: Request,
     payload: Dict[str, Any],
 ) -> Dict[str, Any]:
-    """Allow loopback desktop app (local or Cloud-Core signed-in) to sync desktop auth state to local voice."""
+    """Sync desktop auth state using an authenticated desktop token or single-use HMAC challenge proof."""
     from sunday.core.security import validate_provisioning_request
     from sunday.voice import voice_session_manager
 
     validate_provisioning_request(request)
-    authed = bool((payload or {}).get("authenticated", False))
-    issue_local = bool((payload or {}).get("issue_local_token", False))
+    body = payload or {}
+    authed = bool(body.get("authenticated", False))
+    issue_local = bool(body.get("issue_local_token", False))
     local_token: Optional[str] = None
     if authed:
+        verified = False
+        auth_header = request.headers.get("authorization") or ""
+        if auth_header or request.headers.get("x-api-key"):
+            tok = await get_api_token(request, auth_header or None)
+            rec = await verify_token(request=request, token=tok)
+            rec_scope = str(getattr(rec, "scope", "") or "").lower()
+            if rec_scope not in {"desktop", "admin"}:
+                raise HTTPException(status_code=403, detail="desktop_or_admin_scope_required")
+            verified = True
+        else:
+            challenge_id = str(body.get("challenge_id") or "").strip()
+            proof_hmac = str(body.get("proof_hmac") or "").strip()
+            session_id = str(body.get("session_id") or "desktop").strip() or "desktop"
+            if challenge_id and proof_hmac:
+                verified = desktop_session_challenges.verify_and_consume(
+                    challenge_id, proof_hmac, session_id=session_id
+                )
+        if not verified:
+            raise HTTPException(
+                status_code=401,
+                detail="Desktop session requires valid bearer token or signed challenge proof",
+            )
         voice_session_manager.mark_desktop_authenticated()
         if issue_local:
             from sunday.core.config import secret_settings
@@ -815,23 +859,17 @@ async def voice_wake_ws(websocket: WebSocket) -> None:
     """Real-time server push for host wake/utterance/speaking/audio-level updates."""
     import asyncio
     import time
-    from sunday.core.security import token_store
     from sunday.desktop.fast_actor import get_host_wake_monitor
     from sunday.voice import voice_session_manager
 
-    client_host = websocket.client.host if websocket.client else ""
-    is_loopback = client_host in {"127.0.0.1", "::1", "localhost", "testclient"}
-    if not is_loopback:
-        token = websocket.query_params.get("token")
-        if not token:
-            await websocket.close(code=1008)
-            return
-        rec = await token_store.validate_token_async(token, client_ip=client_host)
-        if rec is None:
-            await websocket.close(code=1008)
-            return
+    try:
+        await verify_ws_token(websocket, required_scopes={"desktop", "admin", "voice"})
+    except HTTPException:
+        return
 
-    await websocket.accept()
+    protocol = websocket.headers.get("Sec-WebSocket-Protocol", "")
+    subproto = protocol if protocol.startswith("bearer.") else None
+    await websocket.accept(subprotocol=subproto)
     always_on = bool(voice_session_manager.get_wake_config().get("enabled", True))
     if not always_on:
         await websocket.send_json(
@@ -1001,21 +1039,24 @@ async def list_voice_shortcuts(auth: Any = Depends(require_auth)) -> Dict[str, A
 
 
 @router.post("/voice/shortcuts")
-async def create_voice_shortcut(payload: Dict[str, Any], auth: Any = Depends(require_auth)) -> Dict[str, Any]:
+async def create_voice_shortcut(payload: Dict[str, Any], auth: Any = Depends(require_scope("desktop", "admin"))) -> Dict[str, Any]:
     """Create or update a user-defined voice shortcut macro."""
-    from sunday.desktop.learned_shortcuts import get_learned_shortcuts
+    from sunday.desktop.learned_shortcuts import get_learned_shortcuts, parse_and_validate_shortcut_command
 
     body = payload or {}
     trigger = str(body.get("trigger") or "").strip()
     command = str(body.get("command") or "").strip()
-    summary = str(body.get("summary") or f"Ran {command}.").strip()
+    parsed_cmd = parse_and_validate_shortcut_command(command) if command else None
+    if not trigger or not command or parsed_cmd is None:
+        return {"saved": False, "error": "unsafe_or_unsupported_shortcut_command", "shortcuts": get_learned_shortcuts().list_entries()}
+    summary = str(body.get("summary") or parsed_cmd.get("summary") or f"Ran {command}.").strip()
     store = get_learned_shortcuts()
-    saved = bool(trigger and command and store.learn(trigger, [command], summary, user_defined=True))
+    saved = bool(store.learn(trigger, [command], summary, user_defined=True))
     return {"saved": saved, "shortcuts": store.list_entries()}
 
 
 @router.post("/voice/shortcuts/delete")
-async def delete_voice_shortcut(payload: Dict[str, Any], auth: Any = Depends(require_auth)) -> Dict[str, Any]:
+async def delete_voice_shortcut(payload: Dict[str, Any], auth: Any = Depends(require_scope("desktop", "admin"))) -> Dict[str, Any]:
     """Remove a learned shortcut or voice macro by trigger phrase."""
     from sunday.desktop.learned_shortcuts import get_learned_shortcuts
 
@@ -2062,44 +2103,82 @@ async def voice_fast_assist(payload: Dict[str, Any], auth: Any = Depends(_option
         # User-defined voice macro: "When I say focus mode, open VS Code"
         named_macro = parse_named_shortcut(cmd)
         if named_macro and not bool((payload or {}).get("read_only")):
+            from sunday.desktop.learned_shortcuts import parse_and_validate_shortcut_command
+
             macro_name, macro_action = named_macro
-            macro_probe = execute_fast_screen_command(macro_action, dry_run=True)
-            _BLOCKED_MACRO_ACTIONS = {
-                "lock_screen",
-                "close_window",
-                "delete_path",
-                "write_file",
-                "append_file",
-                "move_file",
-                "rename_path",
-                "copy_file",
-                "unzip_path",
-                "run_command",
-                "git_command",
-                "chained_actions",
-            }
-            m_act = str(macro_probe.get("action") or "")
-            if macro_probe.get("handled_fast") and m_act not in _BLOCKED_MACRO_ACTIONS:
-                host_mon.push_step(f"Learning '{macro_name}'…")
-                # Validate shortcut safety before running any side effects
-                learned = get_learned_shortcuts().learn(macro_name, [macro_action], str(macro_probe.get("summary") or "Done."), user_defined=True)
-                if learned is None:
-                    return _finish(
-                        {
-                            "wake_detected": parsed["wake_detected"],
-                            "open_app": False,
-                            "dismiss_orb": False,
-                            "handled_fast": False,
-                            "current_mode": current_mode,
-                            "action": "macro_rejected",
-                            "reply": "That macro action is blocked for safety.",
-                        },
-                        conversation_turn=True,
-                    )
-                macro_exec = execute_fast_screen_command(macro_action, dry_run=not execute_actions)
-                if macro_exec.get("handled_fast"):
-                    summary = str(macro_exec.get("summary") or "Done.")
-                    reply_msg = f"Learned: say '{macro_name}' any time. {summary}"
+            parsed_macro = parse_and_validate_shortcut_command(macro_action)
+            if parsed_macro is None:
+                return _finish(
+                    {
+                        "wake_detected": parsed["wake_detected"],
+                        "open_app": False,
+                        "dismiss_orb": False,
+                        "handled_fast": False,
+                        "current_mode": current_mode,
+                        "action": "macro_rejected",
+                        "reply": "That macro action is blocked for safety.",
+                    },
+                    conversation_turn=True,
+                )
+            host_mon.push_step(f"Learning '{macro_name}'…")
+            learned = get_learned_shortcuts().learn(macro_name, [macro_action], str(parsed_macro.get("summary") or "Done."), user_defined=True)
+            if not learned:
+                return _finish(
+                    {
+                        "wake_detected": parsed["wake_detected"],
+                        "open_app": False,
+                        "dismiss_orb": False,
+                        "handled_fast": False,
+                        "current_mode": current_mode,
+                        "action": "macro_rejected",
+                        "reply": "That macro action is blocked for safety.",
+                    },
+                    conversation_turn=True,
+                )
+            macro_exec = execute_fast_screen_command(macro_action, dry_run=not execute_actions)
+            if macro_exec.get("handled_fast"):
+                summary = str(macro_exec.get("summary") or "Done.")
+                reply_msg = f"Learned: say '{macro_name}' any time. {summary}"
+                return _finish(
+                    {
+                        "wake_detected": parsed["wake_detected"],
+                        "open_app": False,
+                        "dismiss_orb": False,
+                        "handled_fast": True,
+                        "current_mode": current_mode,
+                        "action": "learned_shortcut_saved",
+                        "execution": macro_exec,
+                        "spoken_status": f"Learned '{macro_name}'",
+                        "reply": reply_msg,
+                    },
+                    conversation_turn=True,
+                )
+
+        # Zero-LLM replay of previously learned shortcuts (always re-authorized via PermissionBroker)
+        wake_cfg_now = voice_session_manager.get_wake_config()
+        shortcut_hit = get_learned_shortcuts().match(cmd) if wake_cfg_now.get("learned_shortcuts_enabled", True) else None
+        if shortcut_hit and not bool((payload or {}).get("read_only")):
+            from sunday.desktop.learned_shortcuts import parse_and_validate_shortcut_command
+
+            host_mon.push_step("Replaying shortcut…")
+            replayed_ok = True
+            last_exec: Dict[str, Any] = {}
+            for sc_cmd in shortcut_hit["commands"]:
+                parsed_sc = parse_and_validate_shortcut_command(sc_cmd)
+                if parsed_sc is None:
+                    replayed_ok = False
+                    break
+                sc_action = str(parsed_sc.get("action") or "")
+                gate = evaluate_voice_action_permission(
+                    app_mod,
+                    auth,
+                    action_name=sc_action,
+                    arguments={"arg": str(parsed_sc.get("target") or sc_cmd), "command": sc_cmd},
+                    payload=payload,
+                    session_id=session_id,
+                    deferred_handler={"kind": "fast_screen_command", "arguments": {"command": sc_cmd, "dry_run": not execute_actions}},
+                )
+                if not gate.get("allowed"):
                     return _finish(
                         {
                             "wake_detected": parsed["wake_detected"],
@@ -2107,26 +2186,11 @@ async def voice_fast_assist(payload: Dict[str, Any], auth: Any = Depends(_option
                             "dismiss_orb": False,
                             "handled_fast": True,
                             "current_mode": current_mode,
-                            "action": "learned_shortcut_saved",
-                            "execution": macro_exec,
-                            "spoken_status": f"Learned '{macro_name}'",
-                            "reply": reply_msg,
+                            "action": "permission_gated",
+                            **gate,
                         },
                         conversation_turn=True,
                     )
-
-        # Zero-LLM replay of previously learned shortcuts (exact, bag-of-words, or app-name swap)
-        wake_cfg_now = voice_session_manager.get_wake_config()
-        shortcut_hit = get_learned_shortcuts().match(cmd) if wake_cfg_now.get("learned_shortcuts_enabled", True) else None
-        if shortcut_hit and not bool((payload or {}).get("read_only")):
-            host_mon.push_step("Replaying shortcut…")
-            replayed_ok = True
-            last_exec: Dict[str, Any] = {}
-            for sc_cmd in shortcut_hit["commands"]:
-                sc_probe = execute_fast_screen_command(sc_cmd, dry_run=True)
-                if not sc_probe.get("handled_fast") or str(sc_probe.get("action") or "") in {"lock_screen", "close_window"}:
-                    replayed_ok = False
-                    break
                 last_exec = execute_fast_screen_command(sc_cmd, dry_run=not execute_actions)
                 if not last_exec.get("handled_fast"):
                     replayed_ok = False
@@ -2281,28 +2345,43 @@ async def voice_fast_assist(payload: Dict[str, Any], auth: Any = Depends(_option
             probe_action = str(probe_res.get("action") or "")
             _GATED_FAST_ACTIONS = {
                 "lock_screen",
+                "close_app",
                 "delete_path",
                 "write_file",
                 "append_file",
                 "move_file",
                 "rename_path",
                 "copy_file",
+                "create_dir",
+                "zip_path",
                 "unzip_path",
+                "read_file",
+                "list_dir",
+                "find_files",
+                "grep_code",
+                "file_info",
                 "run_command",
                 "git_command",
                 "chained_actions",
+                "hotkey",
+                "type_text",
+                "click_ui",
+                "visual_click",
             }
             if probe_action in _GATED_FAST_ACTIONS or bool((payload or {}).get("read_only")):
                 gate_action = (
-                    "close_app"
-                    if probe_action == "close_window"
-                    else (probe_action if probe_action not in {"lock_screen", "chained_actions"} else "run_command" if probe_action == "chained_actions" else "send_message")
+                    probe_action
+                    if probe_action not in {"lock_screen", "chained_actions"}
+                    else "run_command" if probe_action == "chained_actions" else "send_message"
                 )
+                probe_args = dict(probe_res.get("args") or {})
+                probe_args.setdefault("arg", str(probe_res.get("target") or probe_action))
+                probe_args.setdefault("path", str(probe_res.get("path") or probe_res.get("target") or ""))
                 gate = evaluate_voice_action_permission(
                     app_mod,
                     auth,
                     action_name=gate_action,
-                    arguments={"arg": str(probe_res.get("target") or probe_action), "path": str(probe_res.get("target") or "")},
+                    arguments=probe_args,
                     payload=payload,
                     session_id=session_id,
                     deferred_handler={"kind": "fast_screen_command", "arguments": {"command": resolved_cmd, "dry_run": not execute_actions}},
@@ -2653,7 +2732,10 @@ async def voice_fast_assist(payload: Dict[str, Any], auth: Any = Depends(_option
                             step_list = parsed_tool["steps"][:12]
                             _MUTATING_C3_TOOLS = {
                                 "delete_path", "write_file", "append_file", "move_file",
-                                "rename_path", "copy_file", "unzip_path", "run_command", "git_command",
+                                "rename_path", "copy_file", "create_dir", "zip_path", "unzip_path",
+                                "read_file", "list_dir", "find_files", "grep_code", "file_info",
+                                "run_command", "git_command", "close_app", "hotkey", "type_text",
+                                "click_ui", "visual_click",
                             }
                             if execute_actions:
                                 for st in step_list:
@@ -2810,7 +2892,10 @@ async def voice_fast_assist(payload: Dict[str, Any], auth: Any = Depends(_option
                         elif t_name and t_name != "none":
                             _MUTATING_SINGLE_C3 = {
                                 "delete_path", "write_file", "append_file", "move_file",
-                                "rename_path", "copy_file", "unzip_path", "run_command", "git_command",
+                                "rename_path", "copy_file", "create_dir", "zip_path", "unzip_path",
+                                "read_file", "list_dir", "find_files", "grep_code", "file_info",
+                                "run_command", "git_command", "close_app", "hotkey", "type_text",
+                                "click_ui", "visual_click",
                             }
                             if execute_actions and t_name in _MUTATING_SINGLE_C3:
                                 gate = evaluate_voice_action_permission(

@@ -11,6 +11,7 @@ export const badgeVariants = cva(
         secondary: 'bg-secondary text-secondary-foreground border-border',
         outline: 'bg-transparent text-muted-foreground border-border',
         positive: 'bg-positive/12 text-positive border-positive/25',
+        accent: 'bg-accent/12 text-accent border-accent/25',
         warning: 'bg-accent/12 text-accent border-accent/25',
         online: 'bg-online/12 text-online border-online/25',
         destructive: 'bg-destructive/12 text-[#f28b8f] border-destructive/25',

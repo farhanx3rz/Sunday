@@ -1125,8 +1125,10 @@ def test_companion_debug_render_saves_files_and_respects_disable_flag(monkeypatc
     from pathlib import Path
     from fastapi.testclient import TestClient
     from sunday.api.app import app
+    from sunday.core.security import token_store
 
-    client = TestClient(app)
+    tok = token_store.generate_token("draw-dsl-debug", scope="desktop")
+    client = TestClient(app, headers={"Authorization": f"Bearer {tok}"})
     png_b64 = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32).decode("ascii")
     debug_dir = Path(__file__).resolve().parents[2] / "debug_renders"
     created_files: list[Path] = []
@@ -1258,7 +1260,9 @@ def test_refine_figure3d_endpoint_critique_and_toggle(monkeypatch) -> None:
     monkeypatch.setattr(app_mod, "get_model_gateway", lambda: _FakeGateway())
     monkeypatch.delenv("SUNDAY_3D_VISUAL_CRITIQUE", raising=False)
 
-    client = TestClient(app_mod.app)
+    from sunday.core.security import token_store
+    tok = token_store.generate_token("draw-dsl-refine", scope="desktop")
+    client = TestClient(app_mod.app, headers={"Authorization": f"Bearer {tok}"})
     dummy_png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
     base_payload = {
         "id": "arc1",
@@ -1337,7 +1341,9 @@ def test_hybrid_draw_figure3d_and_unclosed_stream_recovery(monkeypatch) -> None:
 
     app_mod = importlib.import_module("sunday.api.app")
     monkeypatch.setattr(app_mod, "_resolve_visual_gemini_model", lambda gw: None)
-    client = TestClient(app_mod.app)
+    from sunday.core.security import token_store
+    tok = token_store.generate_token("draw-dsl-hybrid", scope="desktop")
+    client = TestClient(app_mod.app, headers={"Authorization": f"Bearer {tok}"})
     dummy_png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
     r_disabled = client.post(
         "/companion/refine-figure3d",

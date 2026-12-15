@@ -1343,8 +1343,9 @@ async def run_rv24(work_dir: Path) -> ValidationTaskResult:
         return ValidationTaskResult("RV-24", "Packaged sunday-pc-worker.exe manifest, health & restart drill", "crash_restart", "skipped", 0.0, notes="Windows only")
     exe_path = repo_root / "apps" / "pc-worker" / "dist" / "sunday-pc-worker.exe"
     manifest_path = repo_root / "apps" / "pc-worker" / "dist" / "sunday-pc-worker.manifest.json"
+    if not exe_path.is_file() or not manifest_path.is_file():
+        return ValidationTaskResult("RV-24", "Packaged sunday-pc-worker.exe manifest, health & restart drill", "crash_restart", "skipped", 0.0, notes="Packaged sunday-pc-worker.exe not present")
     try:
-        assert exe_path.is_file() and manifest_path.is_file()
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         assert len(manifest.get("supported_capabilities", [])) >= 46
         from scripts.build_pc_worker_exe import _compute_worker_source_sha256  # type: ignore

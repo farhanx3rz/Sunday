@@ -23,7 +23,7 @@ use overlays::{
     hide_orb_window_inner, position_canvas_fullscreen, position_dock_right_edge,
     position_notch_window, show_orb_window_inner, update_notch_rect,
 };
-use state::{AppState, NOTCH_COLLAPSED_RECT};
+use state::{generate_ipc_secret, AppState, NOTCH_COLLAPSED_RECT};
 use supervisor::{find_repo_root, kill_child_pids, log_supervisor, spawn_background_services};
 use win32::exclude_orb_from_capture;
 #[cfg(windows)]
@@ -65,9 +65,11 @@ pub fn run() {
     let supervisor_pids = child_pids.clone();
 
     let supervisor_root = repo_root.clone();
+    let ipc_secret = generate_ipc_secret();
+    let supervisor_ipc_secret = ipc_secret.clone();
     // Start background services in supervisor thread
     std::thread::spawn(move || {
-        spawn_background_services(&supervisor_root, supervisor_pids);
+        spawn_background_services(&supervisor_root, supervisor_pids, &supervisor_ipc_secret);
     });
 
     let close_pids = child_pids.clone();
@@ -86,6 +88,7 @@ pub fn run() {
         .manage(AppState {
             auth_config: Mutex::new(None),
             http_client: reqwest::Client::new(),
+            ipc_secret,
             child_pids: child_pids.clone(),
             orb_close_rect,
             orb_interactive_rects,
@@ -522,11 +525,13 @@ pub fn run() {
             auth::clear_token,
             auth::get_backend_url,
             auth::set_backend_url,
+            auth::generate_pairing_code_ipc,
             backend_api::check_backend_health,
             backend_api::get_system_status,
             backend_api::create_task,
             backend_api::list_tasks,
             backend_api::cancel_task,
+            backend_api::overlay_backend_request,
             overlays::show_main_window,
             overlays::hide_main_window,
             overlays::show_orb_window,

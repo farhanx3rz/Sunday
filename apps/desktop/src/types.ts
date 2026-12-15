@@ -142,6 +142,7 @@ export interface StackedProviderKey {
 export interface OnlineProviderInfo {
   id: string
   name: string
+  label?: string
   description: string
   implemented: boolean
   configured: boolean
@@ -173,6 +174,7 @@ export interface AuthStatus {
 export interface ModelRoutingInfo {
   eligible: boolean
   provider: string
+  selected_provider?: string
   model: string
   is_local: boolean
   reason: string
@@ -211,6 +213,8 @@ export interface CatalogModel {
   capabilities?: string[]
   context_length?: number
   estimated_vram_mb?: number
+  health?: string
+  health_status?: string
 }
 
 export interface ProviderHealthEntry {

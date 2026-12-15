@@ -4,14 +4,135 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import fnmatch
+import logging
 import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 import zipfile
+
+from sunday.core.audit import redact_secrets
+from sunday.files.path_safety import (
+    DEFAULT_DENIED_SYSTEM_PATHS,
+    PathSafetyError,
+    PathSafetyGuard,
+    _is_reparse_point,
+    _is_sensitive_system_path,
+    check_raw_path_syntax,
+)
+from sunday.files.untrusted import enforce_archive_bounds
+from sunday.tools.contracts import ToolError
+
+logger = logging.getLogger("sunday.desktop.pc_actions")
+
+_MAX_READ_BYTES = 2 * 1024 * 1024
+_MAX_SCAN_DEPTH = 12
+_MAX_SCAN_FILES = 5000
+_MAX_SCAN_SECONDS = 10.0
+_MAX_ZIP_ENTRIES = 1024
+_MAX_ZIP_BYTES = 50 * 1024 * 1024
+_MAX_CMD_OUTPUT_BYTES = 65536
+
+_ALLOWED_SUBPROCESS_ENV_KEYS = frozenset({
+    "PATH",
+    "PATHEXT",
+    "SYSTEMROOT",
+    "WINDIR",
+    "COMSPEC",
+    "TEMP",
+    "TMP",
+    "TMPDIR",
+    "HOME",
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "SYSTEMDRIVE",
+    "COMPUTERNAME",
+    "USERNAME",
+    "OS",
+    "PROCESSOR_ARCHITECTURE",
+    "NUMBER_OF_PROCESSORS",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TERM",
+    "TZ",
+    "PYTHONIOENCODING",
+    "PYTHONUTF8",
+    "VIRTUAL_ENV",
+    "CONDA_PREFIX",
+    "PYTHONPATH",
+})
+
+
+def _build_safe_subprocess_env() -> Dict[str, str]:
+    """Build a strict allowlist environment for subprocesses (never inherit backend secrets)."""
+    return {k: v for k, v in os.environ.items() if k.upper() in _ALLOWED_SUBPROCESS_ENV_KEYS}
+
+
+def _resolve_pc_approved_roots(
+    *,
+    approved_roots: Optional[Sequence[str | Path]] = None,
+    base_dir: Optional[str] = None,
+) -> List[str]:
+    if approved_roots is not None:
+        roots = [str(r) for r in approved_roots if str(r).strip()]
+        if not roots:
+            raise PathSafetyError("At least one approved root must be configured", code="permission_denied")
+        return roots
+
+    roots: List[str] = []
+    try:
+        from sunday.core.config import settings
+
+        roots.extend(str(r) for r in (getattr(settings, "restricted_roots", None) or []) if str(r).strip())
+    except Exception as exc:
+        logger.debug("Could not read settings.restricted_roots: %r", exc)
+
+    raw_env = os.environ.get("SUNDAY_RESTRICTED_ROOTS", "").strip()
+    if raw_env:
+        roots.extend(p.strip() for p in raw_env.split(os.pathsep) if p.strip())
+
+    if not roots:
+        home = Path(os.path.expanduser("~")).resolve()
+        roots.extend([
+            str(_REPO_ROOT),
+            str(home / "Desktop"),
+            str(home / "Documents"),
+            str(home / "Downloads"),
+        ])
+
+    if base_dir:
+        base_p = Path(base_dir).resolve(strict=False)
+        if not _is_protected_root(base_p) and not _is_sensitive_system_path(base_p, DEFAULT_DENIED_SYSTEM_PATHS):
+            base_s = str(base_p)
+            if base_s not in roots:
+                roots.append(base_s)
+
+    return roots
+
+
+def _guard_pc_path(
+    path_expr: str,
+    *,
+    base_dir: Optional[str] = None,
+    approved_roots: Optional[Sequence[str | Path]] = None,
+    must_exist: Optional[bool] = None,
+) -> Path:
+    raw = str(path_expr or "").strip().strip('"').strip("'")
+    if not raw:
+        raise PathSafetyError("Empty filesystem path rejected", code="validation_error")
+    resolved_candidate = resolve_user_path(raw, base_dir=base_dir)
+    roots = _resolve_pc_approved_roots(approved_roots=approved_roots, base_dir=base_dir)
+    guard = PathSafetyGuard(roots)
+    # Check raw syntax on original non-alias input if it looks like a raw path, then validate resolved candidate
+    if raw.startswith(("\\\\", "//")) or ":" in raw[2:]:
+        check_raw_path_syntax(raw)
+    return guard.resolve_and_validate(str(resolved_candidate), must_exist=must_exist)
 
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -108,8 +229,13 @@ def _is_protected_root(target: Path) -> bool:
     return any(res.is_relative_to(sd) for sd in sys_dirs)
 
 
-def create_dir(path: str, base_dir: Optional[str] = None) -> Dict[str, Any]:
-    target = resolve_user_path(path, base_dir=base_dir)
+def create_dir(
+    path: str,
+    base_dir: Optional[str] = None,
+    *,
+    approved_roots: Optional[Sequence[str]] = None,
+) -> Dict[str, Any]:
+    target = _guard_pc_path(path, base_dir=base_dir, approved_roots=approved_roots, must_exist=None)
     target.mkdir(parents=True, exist_ok=True)
     ok = target.is_dir()
     return {"ok": ok, "verified": ok, "path": str(target), "summary": f"Created folder {target.name}."}
@@ -121,17 +247,21 @@ def write_file(
     *,
     append: bool = False,
     base_dir: Optional[str] = None,
+    approved_roots: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
-    target = resolve_user_path(path, base_dir=base_dir)
+    roots = _resolve_pc_approved_roots(approved_roots=approved_roots, base_dir=base_dir)
+    guard = PathSafetyGuard(roots)
+    target = _guard_pc_path(path, base_dir=base_dir, approved_roots=roots, must_exist=None)
     target.parent.mkdir(parents=True, exist_ok=True)
     if append and target.exists():
-        existing = target.read_text(encoding="utf-8", errors="replace")
+        raw_bytes = target.read_bytes()[:_MAX_READ_BYTES]
+        existing = raw_bytes.decode("utf-8", errors="replace")
         sep = "\n" if existing and not existing.endswith("\n") and content else ""
-        target.write_text(existing + sep + content, encoding="utf-8")
+        guard.stage_and_atomic_write(target, (existing + sep + content).encode("utf-8"), overwrite=True)
     else:
-        target.write_text(content, encoding="utf-8")
-    actual = target.read_text(encoding="utf-8", errors="replace")
-    verified = target.is_file() and (content in actual if content else True)
+        guard.stage_and_atomic_write(target, content.encode("utf-8"), overwrite=True)
+    actual = target.read_bytes()[:_MAX_READ_BYTES].decode("utf-8", errors="replace")
+    verified = target.is_file() and (content in actual if (content and len(content) <= _MAX_READ_BYTES) else True)
     return {
         "ok": verified,
         "verified": verified,
@@ -141,11 +271,23 @@ def write_file(
     }
 
 
-def read_file(path: str, *, max_chars: int = 4000, base_dir: Optional[str] = None) -> Dict[str, Any]:
-    target = resolve_user_path(path, base_dir=base_dir)
+def read_file(
+    path: str,
+    *,
+    max_chars: int = 4000,
+    base_dir: Optional[str] = None,
+    approved_roots: Optional[Sequence[str]] = None,
+) -> Dict[str, Any]:
+    target = _guard_pc_path(path, base_dir=base_dir, approved_roots=approved_roots, must_exist=None)
     if not target.is_file():
         return {"ok": False, "verified": False, "path": str(target), "output": "", "summary": f"File not found: {target.name}."}
-    txt = target.read_text(encoding="utf-8", errors="replace")
+    max_bytes = min(_MAX_READ_BYTES, max(1024, int(max_chars) * 4))
+    with target.open("rb") as fh:
+        raw = fh.read(max_bytes + 1)
+    truncated = len(raw) > max_bytes
+    if truncated:
+        raw = raw[:max_bytes]
+    txt = raw.decode("utf-8", errors="replace")
     clipped = txt[:max_chars]
     return {
         "ok": True,
@@ -153,13 +295,21 @@ def read_file(path: str, *, max_chars: int = 4000, base_dir: Optional[str] = Non
         "path": str(target),
         "output": clipped,
         "total_chars": len(txt),
+        "truncated": truncated or len(txt) > max_chars,
         "line_count": txt.count("\n") + (1 if txt else 0),
-        "summary": f"Read {target.name} ({len(txt)} chars).",
+        "summary": f"Read {target.name} ({len(clipped)} chars).",
     }
 
 
-def list_dir(path: str = ".", *, pattern: str = "*", limit: int = 100, base_dir: Optional[str] = None) -> Dict[str, Any]:
-    target = resolve_user_path(path, base_dir=base_dir)
+def list_dir(
+    path: str = ".",
+    *,
+    pattern: str = "*",
+    limit: int = 100,
+    base_dir: Optional[str] = None,
+    approved_roots: Optional[Sequence[str]] = None,
+) -> Dict[str, Any]:
+    target = _guard_pc_path(path, base_dir=base_dir, approved_roots=approved_roots, must_exist=None)
     if not target.is_dir():
         return {"ok": False, "verified": False, "path": str(target), "items": [], "output": "", "summary": f"Directory not found: {target.name}."}
     items: List[Dict[str, Any]] = []
@@ -193,16 +343,32 @@ def find_files(
     ext: Optional[str] = None,
     max_results: int = 25,
     base_dir: Optional[str] = None,
+    approved_roots: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
-    root_path = resolve_user_path(root, base_dir=base_dir)
+    root_path = _guard_pc_path(root, base_dir=base_dir, approved_roots=approved_roots, must_exist=None)
     if not root_path.is_dir():
         return {"ok": False, "verified": False, "path": str(root_path), "matches": [], "output": "", "summary": f"Search root not found: {root_path}."}
     q_low = (query or "").strip().lower()
     ext_norm = (ext or "").strip().lower().lstrip(".")
     matches: List[str] = []
-    for cur_root, dirs, files in os.walk(root_path):
-        dirs[:] = [d for d in dirs if d not in _SKIP_SCAN_DIRS]
+    scanned_files = 0
+    deadline = time.monotonic() + _MAX_SCAN_SECONDS
+    for cur_root, dirs, files in os.walk(root_path, followlinks=False):
+        try:
+            rel_depth = len(Path(cur_root).relative_to(root_path).parts)
+        except ValueError:
+            rel_depth = _MAX_SCAN_DEPTH
+        if rel_depth >= _MAX_SCAN_DEPTH or time.monotonic() > deadline:
+            dirs[:] = []
+            continue
+        dirs[:] = [
+            d for d in dirs
+            if d not in _SKIP_SCAN_DIRS and not _is_reparse_point(Path(cur_root) / d)
+        ]
         for fname in files:
+            scanned_files += 1
+            if scanned_files > _MAX_SCAN_FILES or time.monotonic() > deadline:
+                break
             if ext_norm and not fname.lower().endswith(f".{ext_norm}"):
                 continue
             if q_low and q_low not in fname.lower() and not fnmatch.fnmatch(fname.lower(), q_low):
@@ -210,7 +376,7 @@ def find_files(
             matches.append(str(Path(cur_root) / fname))
             if len(matches) >= max_results:
                 break
-        if len(matches) >= max_results:
+        if len(matches) >= max_results or scanned_files > _MAX_SCAN_FILES or time.monotonic() > deadline:
             break
     return {
         "ok": True,
@@ -223,53 +389,76 @@ def find_files(
     }
 
 
-def copy_file(src: str, dst: str, *, base_dir: Optional[str] = None) -> Dict[str, Any]:
-    src_p = resolve_user_path(src, base_dir=base_dir)
-    dst_p = resolve_user_path(dst, base_dir=base_dir)
+def copy_file(
+    src: str,
+    dst: str,
+    *,
+    base_dir: Optional[str] = None,
+    approved_roots: Optional[Sequence[str]] = None,
+) -> Dict[str, Any]:
+    src_p = _guard_pc_path(src, base_dir=base_dir, approved_roots=approved_roots, must_exist=None)
+    dst_p = _guard_pc_path(dst, base_dir=base_dir, approved_roots=approved_roots, must_exist=None)
     if not src_p.exists():
         return {"ok": False, "verified": False, "path": str(src_p), "summary": f"Source not found: {src_p.name}."}
     if src_p.is_dir():
         if dst_p.exists():
-            dst_p = dst_p / src_p.name
+            dst_p = _guard_pc_path(str(dst_p / src_p.name), base_dir=base_dir, approved_roots=approved_roots, must_exist=None)
         shutil.copytree(src_p, dst_p, dirs_exist_ok=True)
         verified = dst_p.is_dir()
     else:
         if dst_p.is_dir():
-            dst_p = dst_p / src_p.name
+            dst_p = _guard_pc_path(str(dst_p / src_p.name), base_dir=base_dir, approved_roots=approved_roots, must_exist=None)
         dst_p.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src_p, dst_p)
         verified = dst_p.is_file()
     return {"ok": verified, "verified": verified, "path": str(dst_p), "summary": f"Copied {src_p.name} to {dst_p}."}
 
 
-def move_file(src: str, dst: str, *, base_dir: Optional[str] = None) -> Dict[str, Any]:
-    src_p = resolve_user_path(src, base_dir=base_dir)
-    dst_p = resolve_user_path(dst, base_dir=base_dir)
+def move_file(
+    src: str,
+    dst: str,
+    *,
+    base_dir: Optional[str] = None,
+    approved_roots: Optional[Sequence[str]] = None,
+) -> Dict[str, Any]:
+    src_p = _guard_pc_path(src, base_dir=base_dir, approved_roots=approved_roots, must_exist=None)
+    dst_p = _guard_pc_path(dst, base_dir=base_dir, approved_roots=approved_roots, must_exist=None)
     if not src_p.exists():
         return {"ok": False, "verified": False, "path": str(src_p), "summary": f"Source not found: {src_p.name}."}
     if dst_p.is_dir():
-        dst_p = dst_p / src_p.name
+        dst_p = _guard_pc_path(str(dst_p / src_p.name), base_dir=base_dir, approved_roots=approved_roots, must_exist=None)
     dst_p.parent.mkdir(parents=True, exist_ok=True)
     final_path = Path(shutil.move(str(src_p), str(dst_p)))
     verified = final_path.exists() and not src_p.exists()
     return {"ok": verified, "verified": verified, "path": str(final_path), "summary": f"Moved {src_p.name} to {final_path}."}
 
 
-def rename_path(src: str, new_name: str, *, base_dir: Optional[str] = None) -> Dict[str, Any]:
-    src_p = resolve_user_path(src, base_dir=base_dir)
+def rename_path(
+    src: str,
+    new_name: str,
+    *,
+    base_dir: Optional[str] = None,
+    approved_roots: Optional[Sequence[str]] = None,
+) -> Dict[str, Any]:
+    src_p = _guard_pc_path(src, base_dir=base_dir, approved_roots=approved_roots, must_exist=None)
     if not src_p.exists():
         return {"ok": False, "verified": False, "path": str(src_p), "summary": f"Not found: {src_p.name}."}
     clean_name = Path(str(new_name or "").strip()).name
-    if not clean_name:
-        return {"ok": False, "verified": False, "path": str(src_p), "summary": "Missing new name."}
-    dst_p = src_p.parent / clean_name
+    if not clean_name or any(ch in str(new_name or "") for ch in ("/", "\\", ":", "\x00")) or clean_name in {".", ".."}:
+        return {"ok": False, "verified": False, "path": str(src_p), "summary": "Invalid new name."}
+    dst_p = _guard_pc_path(str(src_p.parent / clean_name), base_dir=base_dir, approved_roots=approved_roots, must_exist=None)
     src_p.rename(dst_p)
     verified = dst_p.exists() and (src_p == dst_p or not src_p.exists())
     return {"ok": verified, "verified": verified, "path": str(dst_p), "summary": f"Renamed {src_p.name} to {clean_name}."}
 
 
-def delete_path(path: str, *, base_dir: Optional[str] = None) -> Dict[str, Any]:
-    target = resolve_user_path(path, base_dir=base_dir)
+def delete_path(
+    path: str,
+    *,
+    base_dir: Optional[str] = None,
+    approved_roots: Optional[Sequence[str]] = None,
+) -> Dict[str, Any]:
+    target = _guard_pc_path(path, base_dir=base_dir, approved_roots=approved_roots, must_exist=None)
     if _is_protected_root(target):
         return {"ok": False, "verified": False, "path": str(target), "summary": f"Refused deleting protected path {target}."}
     if not target.exists():
@@ -282,49 +471,97 @@ def delete_path(path: str, *, base_dir: Optional[str] = None) -> Dict[str, Any]:
     return {"ok": verified, "verified": verified, "path": str(target), "summary": f"Deleted {target.name}."}
 
 
-def zip_path(src: str, dst_zip: Optional[str] = None, *, base_dir: Optional[str] = None) -> Dict[str, Any]:
-    src_p = resolve_user_path(src, base_dir=base_dir)
+def zip_path(
+    src: str,
+    dst_zip: Optional[str] = None,
+    *,
+    base_dir: Optional[str] = None,
+    approved_roots: Optional[Sequence[str]] = None,
+) -> Dict[str, Any]:
+    src_p = _guard_pc_path(src, base_dir=base_dir, approved_roots=approved_roots, must_exist=None)
     if not src_p.exists():
         return {"ok": False, "verified": False, "path": str(src_p), "summary": f"Not found: {src_p.name}."}
-    zip_p = resolve_user_path(dst_zip, base_dir=base_dir) if dst_zip else src_p.with_suffix(".zip")
+    zip_p = _guard_pc_path(dst_zip, base_dir=base_dir, approved_roots=approved_roots, must_exist=None) if dst_zip else _guard_pc_path(str(src_p.with_suffix(".zip")), base_dir=base_dir, approved_roots=approved_roots, must_exist=None)
     if zip_p.suffix.lower() != ".zip":
         zip_p = zip_p.with_suffix(".zip")
     zip_p.parent.mkdir(parents=True, exist_ok=True)
+    entry_count = 0
+    total_bytes = 0
     with zipfile.ZipFile(zip_p, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         if src_p.is_file():
+            if src_p.stat().st_size > _MAX_ZIP_BYTES:
+                return {"ok": False, "verified": False, "path": str(zip_p), "summary": "Source exceeds max archive size."}
             zf.write(src_p, arcname=src_p.name)
         else:
             for item in src_p.rglob("*"):
-                if item.is_file():
+                if item.is_file() and not _is_reparse_point(item):
+                    entry_count += 1
+                    total_bytes += item.stat().st_size
+                    if entry_count > _MAX_ZIP_ENTRIES or total_bytes > _MAX_ZIP_BYTES:
+                        return {"ok": False, "verified": False, "path": str(zip_p), "summary": "Archive bounds exceeded."}
                     zf.write(item, arcname=str(item.relative_to(src_p.parent)))
     verified = zip_p.is_file() and zipfile.is_zipfile(zip_p)
     return {"ok": verified, "verified": verified, "path": str(zip_p), "summary": f"Created archive {zip_p.name}."}
 
 
-def unzip_path(src_zip: str, dst_dir: Optional[str] = None, *, base_dir: Optional[str] = None) -> Dict[str, Any]:
-    import stat
-
-    zip_p = resolve_user_path(src_zip, base_dir=base_dir)
+def unzip_path(
+    src_zip: str,
+    dst_dir: Optional[str] = None,
+    *,
+    base_dir: Optional[str] = None,
+    approved_roots: Optional[Sequence[str]] = None,
+) -> Dict[str, Any]:
+    zip_p = _guard_pc_path(src_zip, base_dir=base_dir, approved_roots=approved_roots, must_exist=None)
     if not zip_p.is_file():
         return {"ok": False, "verified": False, "path": str(zip_p), "summary": f"Archive not found: {zip_p.name}."}
-    out_dir = resolve_user_path(dst_dir, base_dir=base_dir) if dst_dir else zip_p.parent / zip_p.stem
+    out_dir = _guard_pc_path(dst_dir, base_dir=base_dir, approved_roots=approved_roots, must_exist=None) if dst_dir else _guard_pc_path(str(zip_p.parent / zip_p.stem), base_dir=base_dir, approved_roots=approved_roots, must_exist=None)
     out_dir.mkdir(parents=True, exist_ok=True)
     out_root = out_dir.resolve()
+    total_uncompressed = 0
     with zipfile.ZipFile(zip_p, "r") as zf:
-        for info in zf.infolist():
+        infos = zf.infolist()
+        if len(infos) > _MAX_ZIP_ENTRIES:
+            return {"ok": False, "verified": False, "path": str(out_dir), "summary": "Archive exceeds max entry count."}
+        for info in infos:
             mode = info.external_attr >> 16
             if stat.S_ISLNK(mode):
                 return {"ok": False, "verified": False, "path": str(out_dir), "summary": f"Refused symlink entry in zip: {info.filename}"}
             dest = (out_root / info.filename).resolve()
             if not dest.is_relative_to(out_root):
                 return {"ok": False, "verified": False, "path": str(out_dir), "summary": f"Refused unsafe zip entry path: {info.filename}"}
-        zf.extractall(out_root)
+            total_uncompressed += max(0, int(info.file_size))
+        enforce_archive_bounds(
+            zf,
+            max_entries=_MAX_ZIP_ENTRIES,
+            max_uncompressed_bytes=_MAX_ZIP_BYTES,
+        )
+        for info in infos:
+            dest = (out_root / info.filename).resolve()
+            if info.is_dir():
+                dest.mkdir(parents=True, exist_ok=True)
+                continue
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            written = 0
+            with zf.open(info, "r") as src_f, open(dest, "wb") as dst_f:
+                while True:
+                    chunk = src_f.read(65536)
+                    if not chunk:
+                        break
+                    written += len(chunk)
+                    if written > _MAX_ZIP_BYTES:
+                        raise ValueError("Archive entry exceeds maximum uncompressed size")
+                    dst_f.write(chunk)
     verified = out_dir.is_dir() and any(out_dir.iterdir())
     return {"ok": verified, "verified": verified, "path": str(out_dir), "summary": f"Extracted {zip_p.name} to {out_dir.name}."}
 
 
-def file_info(path: str, *, base_dir: Optional[str] = None) -> Dict[str, Any]:
-    target = resolve_user_path(path, base_dir=base_dir)
+def file_info(
+    path: str,
+    *,
+    base_dir: Optional[str] = None,
+    approved_roots: Optional[Sequence[str]] = None,
+) -> Dict[str, Any]:
+    target = _guard_pc_path(path, base_dir=base_dir, approved_roots=approved_roots, must_exist=None)
     if not target.exists():
         return {"ok": False, "verified": False, "path": str(target), "summary": f"Not found: {target.name}."}
     st = target.stat()
@@ -357,16 +594,19 @@ def grep_code(
     glob_pattern: Optional[str] = None,
     max_matches: int = 30,
     base_dir: Optional[str] = None,
+    approved_roots: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     needle = str(query or "").strip()
     if not needle:
         return {"ok": False, "verified": False, "matches": [], "output": "", "summary": "Empty search query."}
-    root_path = resolve_user_path(root or ".", base_dir=base_dir)
+    root_path = _guard_pc_path(root or ".", base_dir=base_dir, approved_roots=approved_roots, must_exist=None)
     if not root_path.exists():
         return {"ok": False, "verified": False, "matches": [], "output": "", "summary": f"Codebase path not found: {root_path}."}
 
     matches: List[Dict[str, Any]] = []
     needle_low = needle.lower()
+    scanned_files = 0
+    deadline = time.monotonic() + _MAX_SCAN_SECONDS
 
     def _scan_file(fpath: Path) -> None:
         if len(matches) >= max_matches or fpath.stat().st_size > 1_500_000:
@@ -390,13 +630,26 @@ def grep_code(
     if root_path.is_file():
         _scan_file(root_path)
     else:
-        for cur_root, dirs, files in os.walk(root_path):
-            dirs[:] = [d for d in dirs if d not in _SKIP_SCAN_DIRS]
+        for cur_root, dirs, files in os.walk(root_path, followlinks=False):
+            try:
+                rel_depth = len(Path(cur_root).relative_to(root_path).parts)
+            except ValueError:
+                rel_depth = _MAX_SCAN_DEPTH
+            if rel_depth >= _MAX_SCAN_DEPTH or time.monotonic() > deadline:
+                dirs[:] = []
+                continue
+            dirs[:] = [
+                d for d in dirs
+                if d not in _SKIP_SCAN_DIRS and not _is_reparse_point(Path(cur_root) / d)
+            ]
             for fname in files:
+                scanned_files += 1
+                if scanned_files > _MAX_SCAN_FILES or time.monotonic() > deadline:
+                    break
                 _scan_file(Path(cur_root) / fname)
                 if len(matches) >= max_matches:
                     break
-            if len(matches) >= max_matches:
+            if len(matches) >= max_matches or scanned_files > _MAX_SCAN_FILES or time.monotonic() > deadline:
                 break
 
     formatted = "\n".join(f"{m['file']}:{m['line']}: {m['text']}" for m in matches)
@@ -411,7 +664,13 @@ def grep_code(
     }
 
 
-def git_command(subcommand: str = "status", repo_path: Optional[str] = None, *, base_dir: Optional[str] = None) -> Dict[str, Any]:
+def git_command(
+    subcommand: str = "status",
+    repo_path: Optional[str] = None,
+    *,
+    base_dir: Optional[str] = None,
+    approved_roots: Optional[Sequence[str]] = None,
+) -> Dict[str, Any]:
     raw = str(subcommand or "status").strip()
     parts = [p for p in raw.split() if p]
     if not parts:
@@ -419,7 +678,7 @@ def git_command(subcommand: str = "status", repo_path: Optional[str] = None, *, 
     verb = parts[0].lower()
     if verb not in _SAFE_GIT_SUBCOMMANDS:
         return {"ok": False, "verified": False, "output": "", "summary": f"Git subcommand '{verb}' is not allowed."}
-    cwd = resolve_user_path(repo_path or ".", base_dir=base_dir or str(_REPO_ROOT))
+    cwd = _guard_pc_path(repo_path or ".", base_dir=base_dir or str(_REPO_ROOT), approved_roots=approved_roots, must_exist=None)
     if verb == "status" and len(parts) == 1:
         parts.append("--short")
     elif verb == "log" and not any(p.startswith("-n") for p in parts):
@@ -430,6 +689,7 @@ def git_command(subcommand: str = "status", repo_path: Optional[str] = None, *, 
     proc = subprocess.run(
         ["git", *parts],
         cwd=str(cwd),
+        env=_build_safe_subprocess_env(),
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -437,7 +697,7 @@ def git_command(subcommand: str = "status", repo_path: Optional[str] = None, *, 
         timeout=10,
         creationflags=creation,
     )
-    out = (proc.stdout or proc.stderr or "").strip()
+    out = redact_secrets(((proc.stdout or proc.stderr or "").strip())[:_MAX_CMD_OUTPUT_BYTES])
     ok = proc.returncode == 0
     first_line = out.splitlines()[0] if out else "clean"
     return {
@@ -456,18 +716,24 @@ def run_safe_command(
     *,
     timeout: int = 15,
     base_dir: Optional[str] = None,
+    approved_roots: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     cmd = str(command or "").strip()
     if not cmd:
         return {"ok": False, "verified": False, "output": "", "summary": "Empty command."}
     if _DANGEROUS_SHELL_RE.search(cmd):
         return {"ok": False, "verified": False, "output": "", "summary": "Blocked potentially destructive command."}
-    work_dir = resolve_user_path(cwd or ".", base_dir=base_dir or str(_REPO_ROOT))
+    from sunday.core.config import is_production_env
+
+    if is_production_env() and os.environ.get("SUNDAY_ALLOW_LOCAL_PC_COMMANDS", "0") != "1":
+        return {"ok": False, "verified": False, "output": "", "summary": "Blocked local command execution in production."}
+    work_dir = _guard_pc_path(cwd or ".", base_dir=base_dir or str(_REPO_ROOT), approved_roots=approved_roots, must_exist=None)
     shell_exe = ["powershell", "-NoProfile", "-Command", cmd] if os.name == "nt" else ["sh", "-c", cmd]
     creation = 0x08000000 if os.name == "nt" else 0
     proc = subprocess.run(
         shell_exe,
         cwd=str(work_dir),
+        env=_build_safe_subprocess_env(),
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -475,7 +741,7 @@ def run_safe_command(
         timeout=max(1, min(30, int(timeout))),
         creationflags=creation,
     )
-    combined = ((proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")).strip()
+    combined = redact_secrets(((proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")).strip()[:_MAX_CMD_OUTPUT_BYTES])
     ok = proc.returncode == 0
     return {
         "ok": ok,
@@ -505,6 +771,7 @@ def execute_pc_tool(
     dry_run: bool = False,
     context: Optional[Dict[str, Any]] = None,
     base_dir: Optional[str] = None,
+    approved_roots: Optional[Sequence[str | Path]] = None,
 ) -> Dict[str, Any]:
     """Execute one structured PC/File/Codebase/Git/Browser/UIA tool call with verification."""
     t0 = time.perf_counter()
@@ -512,6 +779,7 @@ def execute_pc_tool(
     t_name = re.sub(r"\s+", "_", (tool or "").strip().lower())
     raw_args = {k: _subst_context(v, ctx) for k, v in dict(args or {}).items()}
     base_dir = base_dir or raw_args.get("base_dir") or ctx.get("base_dir")
+    eff_roots = approved_roots if approved_roots is not None else ctx.get("approved_roots")
 
     def _ret(payload: Dict[str, Any]) -> Dict[str, Any]:
         payload.setdefault("handled_fast", True)
@@ -519,28 +787,84 @@ def execute_pc_tool(
         payload.setdefault("latency_ms", round((time.perf_counter() - t0) * 1000.0, 2))
         return payload
 
-    if dry_run and t_name in {"create_dir", "write_file", "copy_file", "move_file", "rename_path", "delete_path", "zip_path", "unzip_path", "run_command"}:
-        return _ret({
-            "ok": True,
-            "verified": True,
-            "path": str(raw_args.get("path") or raw_args.get("src") or ""),
-            "summary": f"Dry-run validated {t_name}.",
-        })
+    if dry_run and t_name in {"create_dir", "write_file", "append_file", "copy_file", "move_file", "rename_path", "delete_path", "zip_path", "unzip_path", "run_command", "git_command"}:
+        validated: List[str] = ["arguments"]
+        try:
+            if t_name in {"create_dir", "write_file", "append_file", "delete_path"}:
+                p_arg = str(raw_args.get("path") or raw_args.get("arg") or "").strip()
+                target_p = _guard_pc_path(p_arg, base_dir=base_dir, approved_roots=eff_roots, must_exist=(True if t_name == "delete_path" else None))
+                if t_name == "delete_path" and _is_protected_root(target_p):
+                    return _ret({"ok": False, "verified": False, "executed": False, "dry_run": True, "path": str(target_p), "summary": f"Refused deleting protected path {target_p}."})
+                validated.append("path_safety")
+                return _ret({"ok": True, "verified": False, "executed": False, "dry_run": True, "validated": validated, "path": str(target_p), "summary": f"Dry-run validated {t_name} (not executed)."})
+            if t_name in {"copy_file", "move_file"}:
+                src_p = _guard_pc_path(str(raw_args.get("src") or raw_args.get("source_path") or raw_args.get("arg") or ""), base_dir=base_dir, approved_roots=eff_roots, must_exist=True)
+                dst_p = _guard_pc_path(str(raw_args.get("dst") or raw_args.get("destination_path") or raw_args.get("extra") or ""), base_dir=base_dir, approved_roots=eff_roots, must_exist=None)
+                validated.extend(["source_path_safety", "destination_path_safety"])
+                return _ret({"ok": True, "verified": False, "executed": False, "dry_run": True, "validated": validated, "path": str(dst_p), "source_path": str(src_p), "summary": f"Dry-run validated {t_name} (not executed)."})
+            if t_name == "rename_path":
+                src_p = _guard_pc_path(str(raw_args.get("src") or raw_args.get("path") or raw_args.get("arg") or ""), base_dir=base_dir, approved_roots=eff_roots, must_exist=True)
+                new_n = str(raw_args.get("new_name") or raw_args.get("extra") or "").strip()
+                if not new_n or any(ch in new_n for ch in ("/", "\\", ":", "\x00")) or new_n in {".", ".."}:
+                    return _ret({"ok": False, "verified": False, "executed": False, "dry_run": True, "path": str(src_p), "summary": "Invalid or unsafe new_name."})
+                dst_p = _guard_pc_path(str(src_p.parent / new_n), base_dir=base_dir, approved_roots=eff_roots, must_exist=None)
+                validated.extend(["source_path_safety", "destination_path_safety"])
+                return _ret({"ok": True, "verified": False, "executed": False, "dry_run": True, "validated": validated, "path": str(dst_p), "summary": "Dry-run validated rename_path (not executed)."})
+            if t_name == "zip_path":
+                src_p = _guard_pc_path(str(raw_args.get("src") or raw_args.get("path") or raw_args.get("arg") or ""), base_dir=base_dir, approved_roots=eff_roots, must_exist=True)
+                dst_raw = raw_args.get("dst_zip") or raw_args.get("extra")
+                zip_p = _guard_pc_path(str(dst_raw), base_dir=base_dir, approved_roots=eff_roots, must_exist=None) if dst_raw else _guard_pc_path(str(src_p.with_suffix(".zip")), base_dir=base_dir, approved_roots=eff_roots, must_exist=None)
+                validated.extend(["source_path_safety", "archive_path_safety"])
+                return _ret({"ok": True, "verified": False, "executed": False, "dry_run": True, "validated": validated, "path": str(zip_p), "summary": "Dry-run validated zip_path (not executed)."})
+            if t_name == "unzip_path":
+                zip_p = _guard_pc_path(str(raw_args.get("src_zip") or raw_args.get("path") or raw_args.get("arg") or ""), base_dir=base_dir, approved_roots=eff_roots, must_exist=True)
+                dst_raw = raw_args.get("dst_dir") or raw_args.get("extra")
+                out_p = _guard_pc_path(str(dst_raw), base_dir=base_dir, approved_roots=eff_roots, must_exist=None) if dst_raw else _guard_pc_path(str(zip_p.parent / zip_p.stem), base_dir=base_dir, approved_roots=eff_roots, must_exist=None)
+                with zipfile.ZipFile(zip_p, "r") as zf:
+                    enforce_archive_bounds(zf, max_entries=_MAX_ZIP_ENTRIES, max_uncompressed_bytes=_MAX_ZIP_BYTES)
+                    for info in zf.infolist():
+                        if stat.S_ISLNK(info.external_attr >> 16):
+                            return _ret({"ok": False, "verified": False, "executed": False, "dry_run": True, "path": str(out_p), "summary": f"Refused symlink entry in zip: {info.filename}"})
+                validated.extend(["archive_path_safety", "destination_path_safety", "archive_bounds"])
+                return _ret({"ok": True, "verified": False, "executed": False, "dry_run": True, "validated": validated, "path": str(out_p), "summary": "Dry-run validated unzip_path (not executed)."})
+            if t_name == "run_command":
+                cmd_s = str(raw_args.get("command") or raw_args.get("arg") or "").strip()
+                if not cmd_s:
+                    return _ret({"ok": False, "verified": False, "executed": False, "dry_run": True, "summary": "Empty command."})
+                if _DANGEROUS_SHELL_RE.search(cmd_s):
+                    return _ret({"ok": False, "verified": False, "executed": False, "dry_run": True, "summary": "Blocked potentially destructive command."})
+                cwd_p = _guard_pc_path(str(raw_args.get("cwd") or "."), base_dir=base_dir or str(_REPO_ROOT), approved_roots=eff_roots, must_exist=True)
+                validated.extend(["command_safety", "cwd_path_safety"])
+                return _ret({"ok": True, "verified": False, "executed": False, "dry_run": True, "validated": validated, "path": str(cwd_p), "summary": "Dry-run validated run_command (not executed)."})
+            if t_name == "git_command":
+                sub_s = str(raw_args.get("subcommand") or raw_args.get("arg") or "status").strip()
+                verb = (sub_s.split() or ["status"])[0].lower()
+                if verb not in _SAFE_GIT_SUBCOMMANDS:
+                    return _ret({"ok": False, "verified": False, "executed": False, "dry_run": True, "summary": f"Git subcommand '{verb}' is not allowed."})
+                cwd_p = _guard_pc_path(str(raw_args.get("repo_path") or "."), base_dir=base_dir or str(_REPO_ROOT), approved_roots=eff_roots, must_exist=True)
+                validated.extend(["git_subcommand", "repo_path_safety"])
+                return _ret({"ok": True, "verified": False, "executed": False, "dry_run": True, "validated": validated, "path": str(cwd_p), "summary": "Dry-run validated git_command (not executed)."})
+        except (PathSafetyError, ToolError) as exc:
+            return _ret({"ok": False, "verified": False, "executed": False, "dry_run": True, "error_code": exc.detail.code, "summary": exc.detail.message})
+        except zipfile.BadZipFile:
+            return _ret({"ok": False, "verified": False, "executed": False, "dry_run": True, "error_code": "malformed_document", "summary": "Invalid or corrupted zip archive."})
 
     if t_name == "create_dir":
-        return _ret(create_dir(str(raw_args.get("path") or raw_args.get("arg") or ""), base_dir=base_dir))
+        return _ret(create_dir(str(raw_args.get("path") or raw_args.get("arg") or ""), base_dir=base_dir, approved_roots=eff_roots))
     if t_name in {"write_file", "append_file"}:
         return _ret(write_file(
             str(raw_args.get("path") or raw_args.get("arg") or ""),
             str(raw_args.get("content") if "content" in raw_args else raw_args.get("extra") or ""),
             append=(t_name == "append_file" or bool(raw_args.get("append", False))),
             base_dir=base_dir,
+            approved_roots=eff_roots,
         ))
     if t_name == "read_file":
         return _ret(read_file(
             str(raw_args.get("path") or raw_args.get("arg") or ""),
             max_chars=int(raw_args.get("max_chars", 4000)),
             base_dir=base_dir,
+            approved_roots=eff_roots,
         ))
     if t_name == "list_dir":
         return _ret(list_dir(
@@ -548,6 +872,7 @@ def execute_pc_tool(
             pattern=str(raw_args.get("pattern") or "*"),
             limit=int(raw_args.get("limit", 100)),
             base_dir=base_dir,
+            approved_roots=eff_roots,
         ))
     if t_name == "find_files":
         return _ret(find_files(
@@ -556,41 +881,47 @@ def execute_pc_tool(
             ext=raw_args.get("ext"),
             max_results=int(raw_args.get("max_results", 25)),
             base_dir=base_dir,
+            approved_roots=eff_roots,
         ))
     if t_name == "copy_file":
         return _ret(copy_file(
-            str(raw_args.get("src") or raw_args.get("arg") or ""),
-            str(raw_args.get("dst") or raw_args.get("extra") or ""),
+            str(raw_args.get("src") or raw_args.get("source_path") or raw_args.get("arg") or ""),
+            str(raw_args.get("dst") or raw_args.get("destination_path") or raw_args.get("extra") or ""),
             base_dir=base_dir,
+            approved_roots=eff_roots,
         ))
     if t_name == "move_file":
         return _ret(move_file(
-            str(raw_args.get("src") or raw_args.get("arg") or ""),
-            str(raw_args.get("dst") or raw_args.get("extra") or ""),
+            str(raw_args.get("src") or raw_args.get("source_path") or raw_args.get("arg") or ""),
+            str(raw_args.get("dst") or raw_args.get("destination_path") or raw_args.get("extra") or ""),
             base_dir=base_dir,
+            approved_roots=eff_roots,
         ))
     if t_name == "rename_path":
         return _ret(rename_path(
             str(raw_args.get("src") or raw_args.get("path") or raw_args.get("arg") or ""),
             str(raw_args.get("new_name") or raw_args.get("extra") or ""),
             base_dir=base_dir,
+            approved_roots=eff_roots,
         ))
     if t_name == "delete_path":
-        return _ret(delete_path(str(raw_args.get("path") or raw_args.get("arg") or ""), base_dir=base_dir))
+        return _ret(delete_path(str(raw_args.get("path") or raw_args.get("arg") or ""), base_dir=base_dir, approved_roots=eff_roots))
     if t_name == "zip_path":
         return _ret(zip_path(
             str(raw_args.get("src") or raw_args.get("path") or raw_args.get("arg") or ""),
             raw_args.get("dst_zip") or raw_args.get("extra") or None,
             base_dir=base_dir,
+            approved_roots=eff_roots,
         ))
     if t_name == "unzip_path":
         return _ret(unzip_path(
             str(raw_args.get("src_zip") or raw_args.get("path") or raw_args.get("arg") or ""),
             raw_args.get("dst_dir") or raw_args.get("extra") or None,
             base_dir=base_dir,
+            approved_roots=eff_roots,
         ))
     if t_name == "file_info":
-        return _ret(file_info(str(raw_args.get("path") or raw_args.get("arg") or ""), base_dir=base_dir))
+        return _ret(file_info(str(raw_args.get("path") or raw_args.get("arg") or ""), base_dir=base_dir, approved_roots=eff_roots))
     if t_name == "grep_code":
         return _ret(grep_code(
             str(raw_args.get("query") or raw_args.get("arg") or ""),
@@ -598,12 +929,14 @@ def execute_pc_tool(
             glob_pattern=raw_args.get("glob") or raw_args.get("extra") or None,
             max_matches=int(raw_args.get("max_matches", 30)),
             base_dir=base_dir,
+            approved_roots=eff_roots,
         ))
     if t_name == "git_command":
         return _ret(git_command(
             str(raw_args.get("subcommand") or raw_args.get("arg") or "status"),
             raw_args.get("repo_path") or None,
             base_dir=base_dir,
+            approved_roots=eff_roots,
         ))
     if t_name == "run_command":
         return _ret(run_safe_command(
@@ -611,6 +944,7 @@ def execute_pc_tool(
             cwd=raw_args.get("cwd") or None,
             timeout=int(raw_args.get("timeout", 15)),
             base_dir=base_dir,
+            approved_roots=eff_roots,
         ))
 
     # Delegate GUI / Browser / Clipboard / OS commands back through fast_actor

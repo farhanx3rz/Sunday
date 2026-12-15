@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import threading
@@ -12,6 +13,7 @@ from typing import Any, Sequence
 from uuid import uuid4
 
 from sunday.browser.registry import PHASE4_BROWSER_TOOL_IDS
+from sunday.core.audit import redact_secrets
 from sunday.desktop.registry import PHASE5_DESKTOP_TOOL_IDS
 from sunday.files.path_safety import PathSafetyGuard
 from sunday.tools.contracts import ToolError
@@ -30,32 +32,36 @@ _BROWSER_TOOL_SET = set(PHASE4_BROWSER_TOOL_IDS)
 _DESKTOP_TOOL_SET = set(PHASE5_DESKTOP_TOOL_IDS)
 _VISION_TOOL_SET = set(PHASE6_VISION_WORKER_TOOL_IDS)
 
-_SENSITIVE_ENV_PREFIXES = (
-    "SUNDAY_DATABASE",
-    "SUNDAY_TOKEN_DB",
-    "SUNDAY_SECRET",
-    "SUNDAY_WORKER_CREDENTIAL",
-    "SUNDAY_API_TOKEN",
-    "SUNDAY_MASTER_KEY",
-    "SUNDAY_ADMIN_TOKEN",
-    "SUNDAY_AUTH_TOKEN",
-    "SUNDAY_PASSWORD",
-    "GROK_API_KEY",
-    "OPENAI_API_KEY",
-    "ANTHROPIC_API_KEY",
-    "GEMINI_API_KEY",
-    "DEEPSEEK_API_KEY",
-    "ELEVENLABS_API_KEY",
-    "OMNIROUTE_API_KEY",
-    "XAI_API_KEY",
-)
-
-_SENSITIVE_ENV_EXACT = {
-    "DATABASE_URL",
-    "SQLALCHEMY_DATABASE_URI",
-    "SUNDAY_ENCRYPTION_KEY",
-    "GITHUB_TOKEN",
-}
+_ALLOWED_WORKER_ENV_KEYS = frozenset({
+    "PATH",
+    "PATHEXT",
+    "SYSTEMROOT",
+    "WINDIR",
+    "COMSPEC",
+    "TEMP",
+    "TMP",
+    "TMPDIR",
+    "HOME",
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "SYSTEMDRIVE",
+    "COMPUTERNAME",
+    "USERNAME",
+    "OS",
+    "PROCESSOR_ARCHITECTURE",
+    "NUMBER_OF_PROCESSORS",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TERM",
+    "TZ",
+    "PYTHONIOENCODING",
+    "PYTHONUTF8",
+    "VIRTUAL_ENV",
+    "CONDA_PREFIX",
+    "PYTHONPATH",
+})
 
 
 def _truncate_output(text: str, limit: int = 8000) -> str:
@@ -70,14 +76,8 @@ def _truncate_output(text: str, limit: int = 8000) -> str:
 
 
 def _scrubbed_worker_env() -> dict[str, str]:
-    """Strip Cloud Core database/API secret environment variables before subprocess execution."""
-    clean: dict[str, str] = {}
-    for k, v in os.environ.items():
-        upper = k.upper()
-        if upper in _SENSITIVE_ENV_EXACT or any(upper.startswith(p) for p in _SENSITIVE_ENV_PREFIXES):
-            continue
-        clean[k] = v
-    return clean
+    """Build a strict allowlist environment for worker subprocesses (drops all secrets/tokens/keys)."""
+    return {k: v for k, v in os.environ.items() if k.upper() in _ALLOWED_WORKER_ENV_KEYS}
 
 
 _GUI_LAUNCH_BINARIES = (
@@ -90,10 +90,43 @@ _GUI_LAUNCH_BINARIES = (
 )
 
 
+_SHELL_META_RE = re.compile(r"(?:&&|\|\||[;|&><`\r\n]|\$\(|%[A-Za-z_][A-Za-z0-9_]*%)")
+
+
+def _has_unquoted_shell_meta(command: str) -> bool:
+    """Return True if command contains shell chaining, redirection, or expansion outside quotes."""
+    if not command:
+        return False
+    in_single = False
+    in_double = False
+    i = 0
+    n = len(command)
+    while i < n:
+        ch = command[i]
+        if ch == "\\" and in_double and i + 1 < n:
+            i += 2
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+        elif ch in ("\r", "\n"):
+            return True
+        elif not in_single and not in_double:
+            if ch in (";", "|", "&", ">", "<", "`"):
+                return True
+            if ch == "$" and i + 1 < n and command[i + 1] == "(":
+                return True
+            if ch == "%" and re.match(r"^%[A-Za-z_][A-Za-z0-9_]*%", command[i:]):
+                return True
+        i += 1
+    return in_single or in_double
+
+
 def _is_detached_gui_command(command: str) -> bool:
-    """Return True when `command` spawns a Windows GUI process that should not block on stdio pipes."""
+    """Return True when `command` spawns a single Windows GUI process without shell chaining."""
     low = " ".join((command or "").strip().lower().split())
-    if not low:
+    if not low or _has_unquoted_shell_meta(command or ""):
         return False
     if re.search(r"\bstart-process\b", low) and " -wait" not in low:
         return True
@@ -157,9 +190,10 @@ def _execute_run_command(
 
     if sys.platform == "win32" and _is_detached_gui_command(command):
         try:
+            gui_argv = shlex.split(command, posix=False)
             proc = subprocess.Popen(
-                command,
-                shell=True,
+                gui_argv,
+                shell=False,
                 cwd=resolved_cwd,
                 env=env,
                 stdin=subprocess.DEVNULL,
@@ -177,6 +211,61 @@ def _execute_run_command(
         except OSError as exc:
             raise ToolError("execution_failed", f"Failed to launch GUI command: {exc}", retryable=False) from exc
 
+    raw_argv = arguments.get("argv")
+    use_docker = os.environ.get("SUNDAY_WORKER_USE_DOCKER_SANDBOX", "").strip() == "1"
+    if use_docker:
+        from sunday.cognition.coding_sandbox import DockerCodingSandbox
+
+        sandbox = DockerCodingSandbox()
+        ok_docker, reason = sandbox.check_available()
+        if not ok_docker:
+            raise ToolError("sandbox_unavailable", f"Docker sandbox unavailable: {reason}", retryable=False)
+        cmd_list = [str(a) for a in raw_argv] if isinstance(raw_argv, list) and raw_argv else (["sh", "-c", command] if os.name != "nt" else ["python", "-c", command])
+        built = sandbox.build_run_command(
+            workspace_root=resolved_cwd,
+            command=cmd_list,
+            approved_roots=roots or [resolved_cwd],
+            require_approved_roots=True,
+        )
+        try:
+            proc = subprocess.run(
+                built["argv"],
+                cwd=resolved_cwd,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+            return {
+                "command": command,
+                "return_code": int(proc.returncode),
+                "stdout": redact_secrets(_truncate_output(proc.stdout or "")),
+                "stderr": redact_secrets(_truncate_output(proc.stderr or "")),
+            }
+        except subprocess.TimeoutExpired as exc:
+            raise ToolError("timeout", f"Command timed out after {timeout:.1f}s", retryable=False) from exc
+
+    parsed_restricted_argv: list[str] | None = None
+    if eff_autonomy != "full_autonomy" and not isinstance(raw_argv, list):
+        if _has_unquoted_shell_meta(command):
+            raise ToolError(
+                "permission_denied",
+                "Shell chaining, redirection, or variable expansion is blocked in restricted mode without sandbox or explicit argv",
+                retryable=False,
+            )
+        try:
+            tokens = shlex.split(command, posix=(os.name != "nt"))
+            if os.name == "nt":
+                tokens = [
+                    t[1:-1] if len(t) >= 2 and t[0] == t[-1] and t[0] in {"'", '"'} else t
+                    for t in tokens
+                ]
+        except ValueError as exc:
+            raise ToolError("validation_error", f"Malformed command quoting: {exc}", retryable=False) from exc
+        if not tokens:
+            raise ToolError("validation_error", "system.run_command requires a non-empty 'command'", retryable=False)
+        parsed_restricted_argv = tokens
+
     heredoc_match = (
         re.match(
             r"^\s*(?:python3?|py)\s+-\s*<<\s*['\"]?([A-Za-z0-9_]+)['\"]?\s*\r?\n(.*?)\r?\n\1\s*$",
@@ -187,7 +276,27 @@ def _execute_run_command(
         else None
     )
     try:
-        if heredoc_match is not None:
+        if isinstance(raw_argv, list) and raw_argv:
+            proc = subprocess.run(
+                [str(a) for a in raw_argv],
+                shell=False,
+                cwd=resolved_cwd,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+        elif parsed_restricted_argv is not None:
+            proc = subprocess.run(
+                parsed_restricted_argv,
+                shell=False,
+                cwd=resolved_cwd,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+        elif heredoc_match is not None:
             proc = subprocess.run(
                 [sys.executable, "-"],
                 input=heredoc_match.group(2),
@@ -213,8 +322,8 @@ def _execute_run_command(
     return {
         "command": command,
         "return_code": int(proc.returncode),
-        "stdout": _truncate_output(proc.stdout or ""),
-        "stderr": _truncate_output(proc.stderr or ""),
+        "stdout": redact_secrets(_truncate_output(proc.stdout or "")),
+        "stderr": redact_secrets(_truncate_output(proc.stderr or "")),
     }
 
 

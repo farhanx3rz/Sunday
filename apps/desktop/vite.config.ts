@@ -9,6 +9,17 @@ export default defineConfig({
       '@': path.resolve(__dirname, './src'),
     },
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          three: ['three'],
+          'react-vendor': ['react', 'react-dom'],
+          'ui-vendor': ['lucide-react', 'motion'],
+        },
+      },
+    },
+  },
   server: {
     port: 5173,
     watch: {

@@ -109,26 +109,6 @@ if (Test-Path "$senseNovaPath\start-sensenova.ps1") {
     }
 }
 
-# Gemini Web2API Proxy Check & Start
-$geminiWeb2ApiDir = Join-Path $RepoRoot "third_party\gemini-web2api"
-$geminiWeb2ApiExe = Join-Path $geminiWeb2ApiDir "gemini-web2api.exe"
-$geminiWeb2ApiConfig = Join-Path $geminiWeb2ApiDir "config.json"
-$geminiWeb2ApiProcess = $null
-if ((Test-Path $geminiWeb2ApiExe) -and (Test-Path $geminiWeb2ApiConfig)) {
-    $geminiCheck = Test-NetConnection -ComputerName 127.0.0.1 -Port 8081 -WarningAction SilentlyContinue
-    if (-not $geminiCheck.TcpTestSucceeded) {
-        Write-Host "      Starting Gemini Web2API proxy on port 8081..." -ForegroundColor Gray
-        $geminiWeb2ApiProcess = Start-Process -FilePath $geminiWeb2ApiExe -ArgumentList "--config", $geminiWeb2ApiConfig -WorkingDirectory $geminiWeb2ApiDir -WindowStyle Hidden -PassThru
-        Start-Sleep -Milliseconds 800
-    }
-    $geminiReadyCheck = Test-NetConnection -ComputerName 127.0.0.1 -Port 8081 -WarningAction SilentlyContinue
-    if ($geminiReadyCheck.TcpTestSucceeded) {
-        Write-Host "      Gemini Web2API proxy is ready on port 8081." -ForegroundColor Green
-    } else {
-        Write-Host "      Notice: Gemini Web2API proxy did not bind port 8081 yet." -ForegroundColor DarkYellow
-    }
-}
-
 # Stop any orphaned Sunday PC Worker or port 8000 / 5173 listeners from previous runs
 Get-Process -Name "sunday-pc-worker" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 foreach ($cleanupPort in @(8000, 5173)) {
@@ -320,9 +300,6 @@ try {
     if ($senseNovaStartedByLauncher -and (Test-Path "$senseNovaPath\stop-sensenova.ps1")) {
         Write-Host "Stopping SenseNova server..." -ForegroundColor Gray
         & "$senseNovaPath\stop-sensenova.ps1"
-    }
-    if ($geminiWeb2ApiProcess -and -not $geminiWeb2ApiProcess.HasExited) {
-        & taskkill /F /T /PID $geminiWeb2ApiProcess.Id 2>$null | Out-Null
     }
     Write-Host "All Sunday services stopped." -ForegroundColor Green
 }

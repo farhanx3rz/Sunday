@@ -303,6 +303,24 @@ def reset_settings() -> None:
     secret_settings = get_secret_settings()
 
 
+def resolve_environment(current_settings: Settings | None = None) -> str:
+    """Canonical environment resolution checking SUNDAY_ENV, ENVIRONMENT, settings, and SUNDAY_PROFILE."""
+    import os
+
+    s = current_settings or settings
+    env = (os.environ.get("SUNDAY_ENV") or os.environ.get("ENVIRONMENT") or s.environment or "development").strip().lower()
+    return env or "development"
+
+
+def is_production_env(current_settings: Settings | None = None) -> bool:
+    """Return True when running in production or Cloud Core profile."""
+    import os
+
+    env = resolve_environment(current_settings)
+    profile = os.environ.get("SUNDAY_PROFILE", "").strip().lower()
+    return env in {"prod", "production"} or profile == "cloud"
+
+
 def validate_production_config(
     current_settings: Settings | None = None,
     current_secrets: SecretSettings | None = None,
@@ -310,14 +328,10 @@ def validate_production_config(
     strict: bool = False,
 ) -> list[str]:
     """Validate Cloud Core production security invariants without mutating state."""
-    import os
-
     s = current_settings or settings
     sec = current_secrets or secret_settings
     issues: list[str] = []
-    env = os.environ.get("SUNDAY_ENV", s.environment).lower()
-    profile = os.environ.get("SUNDAY_PROFILE", "").lower()
-    if env in {"prod", "production"} or profile == "cloud":
+    if is_production_env(s):
         if sec.secret_key == "dev-secret-change-in-production" or len(sec.secret_key) < 32:
             issues.append("SUNDAY_SECRET_KEY must be replaced with a >=32-character secret in production")
         if any(origin.strip() == "*" for origin in s.cors_allowed_origins):

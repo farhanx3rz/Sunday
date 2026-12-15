@@ -43,9 +43,53 @@ pub const NOTCH_FRAME_WIDTH: f64 = 420.0;
 pub const NOTCH_FRAME_HEIGHT: f64 = 480.0;
 pub const NOTCH_COLLAPSED_RECT: (f64, f64, f64, f64) = ((NOTCH_FRAME_WIDTH - 116.0) / 2.0, 0.0, 116.0, 22.0);
 
+pub fn generate_ipc_secret() -> String {
+    let mut buf = [0u8; 32];
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "bcrypt")]
+        extern "system" {
+            fn BCryptGenRandom(
+                h_algorithm: *mut core::ffi::c_void,
+                pb_buffer: *mut u8,
+                cb_buffer: u32,
+                dw_flags: u32,
+            ) -> i32;
+        }
+        const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+        let status = unsafe {
+            BCryptGenRandom(
+                std::ptr::null_mut(),
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+            )
+        };
+        if status == 0 {
+            return buf.iter().map(|b| format!("{:02x}", b)).collect();
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+            if f.read_exact(&mut buf).is_ok() {
+                return buf.iter().map(|b| format!("{:02x}", b)).collect();
+            }
+        }
+    }
+    // Fallback entropy if OS RNG call failed
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("{:032x}{:032x}", nanos, std::process::id() as u128)
+}
+
 pub struct AppState {
     pub auth_config: Mutex<Option<AuthConfig>>,
     pub http_client: reqwest::Client,
+    pub ipc_secret: String,
     #[allow(dead_code)]
     pub child_pids: Arc<StdMutex<Vec<u32>>>,
     pub orb_close_rect: Arc<StdMutex<Option<(f64, f64, f64, f64)>>>,
@@ -63,6 +107,7 @@ impl Default for AppState {
         Self {
             auth_config: Mutex::new(None),
             http_client: reqwest::Client::new(),
+            ipc_secret: generate_ipc_secret(),
             child_pids: Arc::new(StdMutex::new(Vec::new())),
             orb_close_rect: Arc::new(StdMutex::new(None)),
             orb_interactive_rects: Arc::new(StdMutex::new(Vec::new())),

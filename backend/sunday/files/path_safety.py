@@ -31,13 +31,78 @@ DEFAULT_SENSITIVE_DIR_NAMES = {
     ".aws",
     ".azure",
     ".kube",
+    ".sunday",
+    ".config",
+    ".docker",
+    ".gcloud",
+    ".terraform.d",
+    ".npm",
 }
 
 DEFAULT_SENSITIVE_FILE_NAMES = {
     "sunday_provider_credentials.enc",
+    "provider_credentials.enc",
     "sunday_tokens.db",
     "sunday_security_state.json",
+    "secret_key",
+    "auth_password.json",
+    "desktop_auth.json",
+    ".env",
+    ".env.local",
+    ".env.production",
+    ".env.development",
+    ".env.staging",
+    ".git-credentials",
+    ".netrc",
+    "_netrc",
+    ".npmrc",
+    ".pypirc",
+    "id_rsa",
+    "id_ed25519",
+    "id_ecdsa",
+    "id_dsa",
+    "authorized_keys",
+    "login data",
+    "local state",
+    "key4.db",
+    "logins.json",
+    "cookies",
+    "web data",
+    "cert9.db",
+    "credentials",
+    "credentials.json",
 }
+
+DEFAULT_SENSITIVE_EXTENSIONS = {
+    ".pem",
+    ".key",
+    ".p12",
+    ".pfx",
+    ".jks",
+    ".kdbx",
+}
+
+DEFAULT_SENSITIVE_PATH_SEQUENCES = (
+    ("google", "chrome", "user data"),
+    ("microsoft", "edge", "user data"),
+    ("bravesoftware", "brave-browser", "user data"),
+    ("mozilla", "firefox", "profiles"),
+    ("appdata", "roaming", "mozilla"),
+    ("appdata", "local", "google", "chrome"),
+    ("appdata", "local", "microsoft", "edge"),
+    ("appdata", "local", "bravesoftware", "brave-browser"),
+    ("microsoft", "credentials"),
+    ("microsoft", "vault"),
+    ("microsoft", "protect"),
+    ("library", "keychains"),
+    ("library", "application support", "google", "chrome"),
+    ("library", "application support", "firefox"),
+)
+
+_WINDOWS_SYSTEM_PATH_RE = re.compile(
+    r"^[A-Za-z]:[\\/]+(?:windows|program files|program files \(x86\))(?:[\\/]|$)",
+    re.IGNORECASE,
+)
 
 DEFAULT_DENIED_SYSTEM_PATHS = (
     Path("C:/Windows"),
@@ -97,6 +162,8 @@ def check_raw_path_syntax(raw_path: str) -> None:
 
     # Reject NTFS Alternate Data Streams (e.g. file.txt:stream, file::$DATA) and drive-relative colons
     has_drive = bool(_WINDOWS_DRIVE_PREFIX.match(raw_path))
+    if re.match(r"^[A-Za-z]:[^\\/]", raw_path):
+        raise PathSafetyError("Drive-relative path syntax rejected")
     check_str = raw_path[2:] if has_drive else raw_path
     if ":" in check_str:
         raise PathSafetyError("Colon / NTFS Alternate Data Stream syntax rejected")
@@ -111,6 +178,10 @@ def check_raw_path_syntax(raw_path: str) -> None:
 
 
 def _is_sensitive_system_path(resolved_path: Path, denied_paths: Sequence[Path]) -> bool:
+    raw_posix = str(resolved_path).replace("\\", "/")
+    if _WINDOWS_SYSTEM_PATH_RE.match(raw_posix):
+        return True
+
     for denied in denied_paths:
         try:
             denied_resolved = denied.resolve(strict=False)
@@ -123,7 +194,17 @@ def _is_sensitive_system_path(resolved_path: Path, denied_paths: Sequence[Path])
     for dname in DEFAULT_SENSITIVE_DIR_NAMES:
         if dname in parts_lower:
             return True
-    if resolved_path.name.lower() in DEFAULT_SENSITIVE_FILE_NAMES:
+    for seq in DEFAULT_SENSITIVE_PATH_SEQUENCES:
+        seq_len = len(seq)
+        for i in range(len(parts_lower) - seq_len + 1):
+            if tuple(parts_lower[i : i + seq_len]) == seq:
+                return True
+    leaf_lower = resolved_path.name.lower()
+    if leaf_lower in DEFAULT_SENSITIVE_FILE_NAMES:
+        return True
+    if leaf_lower.startswith(".env.") and leaf_lower not in {".env.example", ".env.sample", ".env.template"}:
+        return True
+    if resolved_path.suffix.lower() in DEFAULT_SENSITIVE_EXTENSIONS:
         return True
     return False
 

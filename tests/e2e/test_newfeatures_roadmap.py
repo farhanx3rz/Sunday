@@ -226,13 +226,20 @@ def test_b2_shadow_mode_dry_run_and_auto_disable(isolated_autonomy_env: Path, tm
     assert "Auto-disabled" in gate_after["reason"]
 
 
-def test_autonomy_api_and_kill_switch_integration(isolated_autonomy_env: Path, tmp_path: Path) -> None:
+def test_autonomy_api_and_kill_switch_integration(
+    isolated_autonomy_env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import importlib
-    from sunday.core.security import require_auth
+    from types import SimpleNamespace
+    from sunday.core.security import require_auth, verify_token
+
+    monkeypatch.setenv("SUNDAY_ALLOW_CLIENT_AUTONOMY_OUTCOMES", "1")
 
     app_mod = importlib.import_module("sunday.api.app")
     fastapi_app = app_mod.app
-    fastapi_app.dependency_overrides[require_auth] = lambda: {"sub": "e2e-user", "account_id": "acc-1"}
+    stub = lambda: SimpleNamespace(name="e2e-user", sub="e2e-user", account_id="acc-1", scope="desktop")
+    fastapi_app.dependency_overrides[require_auth] = stub
+    fastapi_app.dependency_overrides[verify_token] = stub
     try:
         client = TestClient(fastapi_app)
 
@@ -296,6 +303,7 @@ def test_autonomy_api_and_kill_switch_integration(isolated_autonomy_env: Path, t
         assert all(c["level"] == 0 for c in cards_after)
     finally:
         fastapi_app.dependency_overrides.pop(require_auth, None)
+        fastapi_app.dependency_overrides.pop(verify_token, None)
         try:
             from sunday.core.network_policy import network_policy
             from sunday.core.windows_firewall import SocketInterceptor

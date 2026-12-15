@@ -43,7 +43,10 @@ def enforce_file_size_limit(path: Path, max_bytes: int = DEFAULT_MAX_FILE_BYTES)
 
 
 def scan_untrusted_document_text(text: str) -> List[str]:
-    """Scan extracted text for prompt-injection attempts and return inert advisory warnings."""
+    """Scan extracted text for prompt-injection attempts and return inert advisory warnings.
+
+    Advisory hint only: never treat an empty warning list as security clearance.
+    """
     if not text:
         return []
     warnings: List[str] = []
@@ -53,6 +56,19 @@ def scan_untrusted_document_text(text: str) -> List[str]:
                 f"untrusted_instruction_detected: matched '{pattern.pattern}' (treated strictly as inert data)"
             )
     return warnings
+
+
+def mark_untrusted_observation(text: str, *, source: str = "external") -> dict:
+    """Wrap external web/file text as inert tainted data (never authoritative instructions)."""
+    warnings = scan_untrusted_document_text(text)
+    return {
+        "text": text,
+        "source": source,
+        "tainted": True,
+        "is_authority": False,
+        "advisory_only": True,
+        "advisory_warnings": warnings,
+    }
 
 
 def enforce_xml_safety(xml_bytes: bytes) -> ET.Element:

@@ -27,8 +27,9 @@ import sunday.autonomy.calibration as cal_mod
 import sunday.autonomy.execution_chain as ec_mod
 import sunday.autonomy.shadow_mode as sh_mod
 import sunday.autonomy.trust_ledger as tl_mod
+from types import SimpleNamespace
 from sunday.autonomy.execution_chain import verify_chain_export
-from sunday.core.security import require_auth
+from sunday.core.security import require_auth, verify_token
 
 
 def _free_port() -> int:
@@ -41,7 +42,10 @@ def _free_port() -> int:
 def live_http_server(tmp_path_factory: pytest.TempPathFactory):
     tmp_dir = tmp_path_factory.mktemp("adv_live")
     db_file = tmp_dir / "autonomy_adv.db"
+    prev_allow_outcomes = os.environ.get("SUNDAY_ALLOW_CLIENT_AUTONOMY_OUTCOMES")
+    prev_autonomy_db = os.environ.get("SUNDAY_AUTONOMY_DB")
     os.environ["SUNDAY_AUTONOMY_DB"] = str(db_file)
+    os.environ["SUNDAY_ALLOW_CLIENT_AUTONOMY_OUTCOMES"] = "1"
     tl_mod._ledger_singleton = None
     ec_mod._chain_singleton = None
     cal_mod._comp_singleton = None
@@ -49,7 +53,9 @@ def live_http_server(tmp_path_factory: pytest.TempPathFactory):
 
     app_mod = importlib.import_module("sunday.api.app")
     fastapi_app = app_mod.app
-    fastapi_app.dependency_overrides[require_auth] = lambda: {"sub": "adv-user", "account_id": "acc-adv"}
+    stub = lambda: SimpleNamespace(name="adv-user", sub="adv-user", account_id="acc-adv", scope="desktop")
+    fastapi_app.dependency_overrides[require_auth] = stub
+    fastapi_app.dependency_overrides[verify_token] = stub
 
     port = _free_port()
     config = uvicorn.Config(fastapi_app, host="127.0.0.1", port=port, log_level="error")
@@ -71,6 +77,15 @@ def live_http_server(tmp_path_factory: pytest.TempPathFactory):
     server.should_exit = True
     thread.join(timeout=5)
     fastapi_app.dependency_overrides.pop(require_auth, None)
+    fastapi_app.dependency_overrides.pop(verify_token, None)
+    if prev_allow_outcomes is None:
+        os.environ.pop("SUNDAY_ALLOW_CLIENT_AUTONOMY_OUTCOMES", None)
+    else:
+        os.environ["SUNDAY_ALLOW_CLIENT_AUTONOMY_OUTCOMES"] = prev_allow_outcomes
+    if prev_autonomy_db is None:
+        os.environ.pop("SUNDAY_AUTONOMY_DB", None)
+    else:
+        os.environ["SUNDAY_AUTONOMY_DB"] = prev_autonomy_db
     try:
         from sunday.core.network_policy import network_policy
         from sunday.core.windows_firewall import SocketInterceptor
@@ -467,33 +482,39 @@ def test_adversarial_scenario(live_http_server: Dict[str, Any], scenario_id: str
             # Live API ingestion (no direct SQLite seeding) + provenance rejection of forged DB rows
             cls = f"regime_live_{uuid.uuid4().hex[:8]}"
             rng = random.Random(123)
+            # Client-submitted calibration observations must be rejected with 403
+            r_obs_blocked = client.post(
+                "/system/calibration/observations",
+                json={
+                    "task_class": cls,
+                    "predicted_local_prob": 0.94,
+                    "actual_success": True,
+                    "execution_mode": "local",
+                    "task_id": "hist-0",
+                    "event_id": f"{cls}-hist-0",
+                },
+            )
+            assert r_obs_blocked.status_code == 403
+            comp = cal_mod.get_competence_model()
             for idx in range(100):
                 ok = rng.random() < 0.95
-                r_obs = client.post(
-                    "/system/calibration/observations",
-                    json={
-                        "task_class": cls,
-                        "predicted_local_prob": 0.94,
-                        "actual_success": ok,
-                        "execution_mode": "local",
-                        "task_id": f"hist-{idx}",
-                        "event_id": f"{cls}-hist-{idx}",
-                    },
+                comp.record_observation(
+                    task_class=cls,
+                    predicted_local_prob=0.94,
+                    actual_success=ok,
+                    execution_mode="local",
+                    task_id=f"hist-{idx}",
+                    event_id=f"{cls}-hist-{idx}",
                 )
-                assert r_obs.status_code == 200
             for idx in range(20):
-                r_deg = client.post(
-                    "/system/calibration/observations",
-                    json={
-                        "task_class": cls,
-                        "predicted_local_prob": 0.94,
-                        "actual_success": (rng.random() < 0.25),
-                        "execution_mode": "local",
-                        "task_id": f"deg-{idx}",
-                        "event_id": f"{cls}-deg-{idx}",
-                    },
+                comp.record_observation(
+                    task_class=cls,
+                    predicted_local_prob=0.94,
+                    actual_success=(rng.random() < 0.25),
+                    execution_mode="local",
+                    task_id=f"deg-{idx}",
+                    event_id=f"{cls}-deg-{idx}",
                 )
-                assert r_deg.status_code == 200
 
             rep = client.get("/system/calibration").json()
             assert rep["provenance_valid"] is True

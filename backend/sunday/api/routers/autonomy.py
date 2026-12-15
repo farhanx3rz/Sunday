@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -17,9 +18,13 @@ from sunday.autonomy import (
     verify_chain_export,
 )
 from sunday.autonomy.scenarios import run_s14_cross_verified, run_s18_calibration
-from sunday.core.security import require_auth
+from sunday.core.security import require_auth, require_scope
 
 router = APIRouter(tags=["autonomy"])
+
+
+def _app_mod():
+    return importlib.import_module("sunday.api.app")
 
 
 class OutcomeRequest(BaseModel):
@@ -153,7 +158,7 @@ async def verify_autonomy_ledger(
 async def reset_autonomy_category(
     category: str = Query(default="all", max_length=64),
     level: int = Query(default=1, ge=0, le=3),
-    auth: Any = Depends(require_auth),
+    auth: Any = Depends(require_scope("desktop", "admin")),
 ) -> Dict[str, Any]:
     if level > 1:
         raise HTTPException(status_code=403, detail="Direct reset above L1 is forbidden; autonomy must be earned via verified outcomes")
@@ -164,7 +169,7 @@ async def reset_autonomy_category(
 @router.post("/system/autonomy/graduate")
 async def graduate_autonomy_category(
     category: str = Query(..., min_length=1, max_length=64),
-    auth: Any = Depends(require_auth),
+    auth: Any = Depends(require_scope("desktop", "admin")),
 ) -> Dict[str, Any]:
     return get_autonomy_ledger().graduate_category(category, actor=_actor_name(auth))
 
@@ -202,7 +207,7 @@ async def record_autonomy_outcome(
 async def demote_autonomy_category(
     category: str,
     payload: DemoteRequest,
-    auth: Any = Depends(require_auth),
+    auth: Any = Depends(require_scope("desktop", "admin")),
 ) -> Dict[str, Any]:
     ledger = get_autonomy_ledger()
     target = AutonomyLevel(payload.target_level) if payload.target_level is not None else None
@@ -217,7 +222,7 @@ async def demote_autonomy_category(
 @router.post("/system/autonomy/kill-switch")
 async def trigger_autonomy_kill_switch(
     payload: KillSwitchAutonomyRequest,
-    auth: Any = Depends(require_auth),
+    auth: Any = Depends(require_scope("desktop", "admin")),
 ) -> Dict[str, Any]:
     ledger = get_autonomy_ledger()
     return ledger.kill_switch(actor=_actor_name(auth), reason=payload.reason)
@@ -274,7 +279,8 @@ async def export_chain_by_correlation(
 async def execute_s14_chain_scenario(
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
-    return run_s14_cross_verified()
+    app_mod = _app_mod()
+    return run_s14_cross_verified(account_id=str(app_mod._account_id(auth)))
 
 
 @router.get("/system/calibration")

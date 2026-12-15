@@ -43,6 +43,9 @@ class BrowserSessionRecord:
     allow_local_files: bool = False
     approved_roots: List[str] = field(default_factory=list)
     blocked_requests: List[dict[str, str]] = field(default_factory=list)
+    policy_version: int = 0
+    account_id: Optional[str] = None
+    task_id: Optional[str] = None
 
 
 class BrowserSessionManager:
@@ -63,7 +66,7 @@ class BrowserSessionManager:
         self._sessions: Dict[str, BrowserSessionRecord] = {}
 
     def build_network_guard(self, session: BrowserSessionRecord) -> BrowserNetworkGuard:
-        roots = session.approved_roots or self.approved_roots
+        roots = session.approved_roots if session.approved_roots is not None else self.approved_roots
         return BrowserNetworkGuard(
             allowed_domains=session.allowed_domains,
             allowed_internal_hosts=session.allowed_internal_hosts,
@@ -71,6 +74,12 @@ class BrowserSessionManager:
             approved_roots=roots,
             dns_resolver=self.dns_resolver,
         )
+
+    def update_approved_roots(self, roots: List[str]) -> None:
+        cleaned = [str(r) for r in roots if str(r).strip()]
+        self.approved_roots = cleaned
+        for rec in self._sessions.values():
+            rec.approved_roots = list(cleaned)
 
     def _register_page(self, session: BrowserSessionRecord, page: Any, *, make_active: bool = True) -> str:
         for tid, existing in session.tabs.items():
@@ -93,15 +102,35 @@ class BrowserSessionManager:
         allowed_domains: Optional[List[str]] = None,
         allowed_internal_hosts: Optional[List[str]] = None,
         allow_local_files: bool = False,
+        approved_roots: Optional[List[str]] = None,
+        policy_version: int = 0,
+        account_id: Optional[str] = None,
+        task_id: Optional[str] = None,
     ) -> BrowserSessionRecord:
         existing = self._sessions.get(session_id)
         if existing is not None:
-            if allowed_domains is not None and allowed_domains:
+            if existing.account_id and account_id and existing.account_id != account_id:
+                raise ToolError(
+                    "session_owner_mismatch",
+                    f"Browser session '{session_id}' belongs to a different account",
+                )
+            if existing.task_id and task_id and existing.task_id != task_id:
+                raise ToolError(
+                    "session_task_mismatch",
+                    f"Browser session '{session_id}' belongs to a different task",
+                )
+            if account_id and not existing.account_id:
+                existing.account_id = account_id
+            if task_id and not existing.task_id:
+                existing.task_id = task_id
+            if allowed_domains is not None:
                 existing.allowed_domains = list(allowed_domains)
-            if allowed_internal_hosts is not None and allowed_internal_hosts:
+            if allowed_internal_hosts is not None:
                 existing.allowed_internal_hosts = list(allowed_internal_hosts)
-            if allow_local_files:
-                existing.allow_local_files = True
+            existing.allow_local_files = bool(allow_local_files)
+            if approved_roots is not None:
+                existing.approved_roots = [str(r) for r in approved_roots if str(r).strip()]
+            existing.policy_version = int(policy_version)
             return existing
 
         profile_dir: Optional[Path] = None
@@ -151,8 +180,15 @@ class BrowserSessionManager:
             profile_dir=profile_dir,
             allowed_domains=list(allowed_domains or []),
             allowed_internal_hosts=list(allowed_internal_hosts or []),
-            allow_local_files=allow_local_files,
-            approved_roots=list(self.approved_roots),
+            allow_local_files=bool(allow_local_files),
+            approved_roots=(
+                [str(r) for r in approved_roots if str(r).strip()]
+                if approved_roots is not None
+                else list(self.approved_roots)
+            ),
+            policy_version=int(policy_version),
+            account_id=account_id,
+            task_id=task_id,
         )
         attach_network_guard(
             context,

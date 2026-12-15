@@ -508,7 +508,7 @@ class TestAdaptiveCycle:
 
         reg = create_default_tool_registry()
         store = ApprovalStore()
-        broker = PermissionBroker(reg, store)
+        broker = PermissionBroker(reg, store, auto_approved_tools={"system.run_command"})
         executor = ToolExecutor(registry=reg, broker=broker, approval_store=store)
         brain = DefaultCognitiveBrain(model_gateway=_TruncatedPlanGw(), execution_policy=broker, tool_executor=executor)
         orch = Orchestrator(
@@ -552,7 +552,7 @@ class TestAdaptiveCycle:
 
         reg = create_default_tool_registry()
         store = ApprovalStore()
-        broker = PermissionBroker(reg, store)
+        broker = PermissionBroker(reg, store, auto_approved_tools={"system.run_command"})
         executor = ToolExecutor(registry=reg, broker=broker, approval_store=store)
         written_files: dict[str, str] = {}
 
@@ -642,7 +642,7 @@ class TestAdaptiveCycle:
         pricing_path = tmp_path / "pricing.py"
         reg = create_default_tool_registry()
         store = ApprovalStore()
-        broker = PermissionBroker(reg, store)
+        broker = PermissionBroker(reg, store, auto_approved_tools={"system.run_command"})
         executor = ToolExecutor(registry=reg, broker=broker, approval_store=store)
 
         call_log: list[str] = []

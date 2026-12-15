@@ -506,7 +506,6 @@ export const NotchApp: React.FC = () => {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ authenticated: true, issue_local_token: true }),
-          skipAuth: true,
           skipUnauthorizedHandler: true,
         })
         if (res.ok) {

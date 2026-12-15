@@ -73,8 +73,37 @@ pub fn clear_desktop_auth_fallback() {
     }
 }
 
+fn require_main_window(window: &tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Forbidden: only main window may access auth state".to_string());
+    }
+    Ok(())
+}
+
+fn validate_backend_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() || trimmed.contains('@') || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("Invalid backend URL".to_string());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let is_loopback = lower.starts_with("http://127.0.0.1:")
+        || lower == "http://127.0.0.1"
+        || lower.starts_with("http://localhost:")
+        || lower == "http://localhost"
+        || lower.starts_with("http://[::1]:")
+        || lower == "http://[::1]";
+    if lower.starts_with("https://") || is_loopback {
+        return Ok(trimmed.to_string());
+    }
+    Err("Remote backend URL must use https:// (http:// is only allowed for loopback)".to_string())
+}
+
 #[command]
-pub async fn get_stored_token(state: State<'_, AppState>) -> Result<Option<String>, String> {
+pub async fn get_stored_token(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<Option<String>, String> {
+    require_main_window(&window)?;
     let config = state.auth_config.lock().await;
     if let Some(ref c) = *config {
         if !c.token.trim().is_empty() {
@@ -85,7 +114,13 @@ pub async fn get_stored_token(state: State<'_, AppState>) -> Result<Option<Strin
 }
 
 #[command]
-pub async fn store_token(state: State<'_, AppState>, token: String, token_name: String) -> Result<(), String> {
+pub async fn store_token(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    token: String,
+    token_name: String,
+) -> Result<(), String> {
+    require_main_window(&window)?;
     // Keep the desktop token strictly in-memory for this process session so a restart always requires password unlock.
     clear_desktop_auth_fallback();
     if let Ok(entry) = get_credential_entry() {
@@ -110,7 +145,11 @@ pub async fn store_token(state: State<'_, AppState>, token: String, token_name: 
 }
 
 #[command]
-pub async fn clear_token(state: State<'_, AppState>) -> Result<(), String> {
+pub async fn clear_token(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    require_main_window(&window)?;
     if let Ok(entry) = get_credential_entry() {
         let _ = entry.delete_credential();
     }
@@ -136,21 +175,64 @@ pub async fn get_backend_url(state: State<'_, AppState>) -> Result<String, Strin
 }
 
 #[command]
-pub async fn set_backend_url(state: State<'_, AppState>, url: String) -> Result<(), String> {
+pub async fn set_backend_url(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    url: String,
+) -> Result<(), String> {
+    require_main_window(&window)?;
+    let validated_url = validate_backend_url(&url)?;
     let entry = get_backend_url_entry()?;
-    entry.set_password(&url).map_err(|e| format!("Failed to store backend URL: {}", e))?;
+    entry
+        .set_password(&validated_url)
+        .map_err(|e| format!("Failed to store backend URL: {}", e))?;
 
     let mut config = state.auth_config.lock().await;
     if let Some(ref mut c) = *config {
-        c.backend_url = url;
+        c.backend_url = validated_url;
     } else {
         *config = Some(AuthConfig {
             token: String::new(),
             token_name: String::new(),
-            backend_url: url,
+            backend_url: validated_url,
         });
     }
     Ok(())
+}
+
+#[command]
+pub async fn generate_pairing_code_ipc(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, String> {
+    require_main_window(&window)?;
+    let (backend_url, token) = {
+        let cfg = state.auth_config.lock().await;
+        (
+            cfg.as_ref()
+                .map(|c| c.backend_url.clone())
+                .unwrap_or_else(|| "http://127.0.0.1:8000".to_string()),
+            cfg.as_ref().map(|c| c.token.clone()).unwrap_or_default(),
+        )
+    };
+    let endpoint = format!("{}/auth/generate-pairing-code", backend_url.trim_end_matches('/'));
+    let mut req = state
+        .http_client
+        .post(&endpoint)
+        .header("X-Sunday-Provisioning-Secret", &state.ipc_secret);
+    if !token.trim().is_empty() {
+        req = req.header("Authorization", format!("Bearer {}", token.trim()));
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("Failed to reach backend: {}", e))?;
+    if !resp.status().is_success() {
+        return Err(format!("Pairing generation failed: {}", resp.status()));
+    }
+    resp.json::<serde_json::Value>()
+        .await
+        .map_err(|e| format!("Invalid pairing response: {}", e))
 }
 
 pub async fn reset_startup_auth_and_load_url(state: &AppState) -> Result<(), String> {

@@ -108,6 +108,7 @@ class AdaptiveCycleController(
 ):
     """Adaptive 9-stage cognitive execution engine with stage fusion and deterministic guards."""
 
+    @classmethod
     def validate_stage_transition(cls, current_stage: str, next_stage: str) -> bool:
         """Validate whether transition from current_stage to next_stage conforms to 9-stage cycle pipeline."""
         valid_transitions = {
@@ -1270,6 +1271,12 @@ class AdaptiveCycleController(
                         task_id=task_id,
                         context=step_ctx,
                     )
+                    if observation.success and (
+                        step_tool_id.startswith(("browser.", "research."))
+                        or step_tool_id in {"files.read_text", "files.parse_document"}
+                        or (isinstance(observation.output, dict) and (observation.output.get("tainted") or observation.output.get("is_authority") is False))
+                    ):
+                        context["untrusted_content_seen"] = True
                     step_duration = time.time() - step_start
                     tool_execution_ms += (time.perf_counter() - step_perf) * 1000.0
                     observation.duration_seconds = step_duration

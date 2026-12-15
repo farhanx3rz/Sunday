@@ -469,10 +469,15 @@ async def test_pairing_redeem_rebinds_verified_local_worker_and_health_monitor_h
         # Simulate active WebSocket connection stored with canonical hyphenated UUID key
         api_module._device_connections[local_dev_id] = AsyncMock()
 
+        monkeypatch.setenv("SUNDAY_DESKTOP_IPC_SECRET", "test-ipc-secret-resilience")
         client = TestClient(api_module.app)
         gen = client.post(
             "/auth/generate-pairing-code",
-            headers={"host": "127.0.0.1:8000", "origin": "http://127.0.0.1:5173"},
+            headers={
+                "host": "127.0.0.1:8000",
+                "origin": "http://127.0.0.1:5173",
+                "X-Sunday-Provisioning-Secret": "test-ipc-secret-resilience",
+            },
         )
         assert gen.status_code == 200
         code = gen.json()["pairing_code"]

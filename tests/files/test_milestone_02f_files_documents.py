@@ -453,6 +453,22 @@ async def test_filesystem_lifecycle_approvals_mutation_invalidation_and_rollback
     assert r_move.success is True
     assert not f2.exists() and f3.exists()
 
+    idem_ren = uuid4()
+    r_rename_wait = await facade.invoke(
+        "files.rename",
+        {"path": str(f3), "new_name": "gamma_renamed.txt"},
+        task_id=task_id,
+        step_id="s_rename",
+        account_id=str(account_id),
+        device_id=dev.id,
+        approved_roots=[str(approved)],
+        idempotency_key=idem_ren,
+    )
+    assert r_rename_wait.success is False
+    assert r_rename_wait.dispatch_state == "waiting_approval"
+    appr_ren = UUID(r_rename_wait.error.details["approval_id"])
+    rec_ren = store.approve(appr_ren, task_id=task_id, actor="farhan", client_id="desktop")
+
     r_rename = await facade.invoke(
         "files.rename",
         {"path": str(f3), "new_name": "gamma_renamed.txt"},
@@ -461,6 +477,9 @@ async def test_filesystem_lifecycle_approvals_mutation_invalidation_and_rollback
         account_id=str(account_id),
         device_id=dev.id,
         approved_roots=[str(approved)],
+        idempotency_key=idem_ren,
+        approval_id=appr_ren,
+        approval_receipt=rec_ren.approval_receipt,
     )
     assert r_rename.success is True
     renamed_file = approved / "sub" / "gamma_renamed.txt"

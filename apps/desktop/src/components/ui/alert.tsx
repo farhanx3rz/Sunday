@@ -9,6 +9,7 @@ const alertVariants = cva(
       variant: {
         default: 'border-border bg-card text-foreground',
         warning: 'border-accent/30 bg-accent/[0.06] text-foreground',
+        accent: 'border-accent/30 bg-accent/[0.06] text-foreground',
         destructive: 'border-destructive/30 bg-destructive/[0.08] text-[#f28b8f]',
         positive: 'border-positive/30 bg-positive/[0.06] text-foreground',
         online: 'border-online/30 bg-online/[0.06] text-foreground',

@@ -26,19 +26,40 @@ def isolated_env(tmp_path, monkeypatch):
     sec_file = tmp_path / "security_state.json"
     monkeypatch.setenv("SUNDAY_CREDENTIALS_FILE", str(creds_file))
     monkeypatch.setenv("SUNDAY_SECURITY_STATE_FILE", str(sec_file))
-    for env_key in ("SUNDAY_GROK_API_KEY", "GROK_API_KEY", "XAI_API_KEY"):
+    api_key_envs = (
+        "SUNDAY_GROK_API_KEY", "GROK_API_KEY", "XAI_API_KEY",
+        "SUNDAY_DEEPSEEK_API_KEY", "DEEPSEEK_API_KEY",
+        "SUNDAY_GEMINI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY",
+        "SUNDAY_NVIDIA_API_KEY", "NVIDIA_API_KEY", "NVAPI_KEY",
+        "SUNDAY_OPENAI_API_KEY", "OPENAI_API_KEY",
+        "SUNDAY_ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY",
+        "SUNDAY_OMNIROUTE_API_KEY", "OMNIROUTE_API_KEY",
+        "SUNDAY_OLLAMA_API_KEY", "OLLAMA_API_KEY",
+        "OPENROUTER_API_KEY", "MINIMAX_API_KEY",
+    )
+    secret_attrs = (
+        "grok_api_key", "deepseek_api_key", "gemini_api_key", "nvidia_api_key",
+        "openai_api_key", "anthropic_api_key", "omniroute_api_key", "ollama_api_key",
+    )
+    for env_key in api_key_envs:
         monkeypatch.delenv(env_key, raising=False)
     from sunday.core import config as sunday_config
-    monkeypatch.setattr(sunday_config.secret_settings, "grok_api_key", "")
+    for attr in secret_attrs:
+        if hasattr(sunday_config.secret_settings, attr):
+            monkeypatch.setattr(sunday_config.secret_settings, attr, "")
     reset_settings()
-    monkeypatch.setattr(sunday_config.secret_settings, "grok_api_key", "")
+    for attr in secret_attrs:
+        if hasattr(sunday_config.secret_settings, attr):
+            monkeypatch.setattr(sunday_config.secret_settings, attr, "")
     settings.operating_mode = "local"
     settings.offline_lock = "unlocked"
     api_module._model_gateway = None
     yield {"creds_file": creds_file, "sec_file": sec_file}
     api_module._model_gateway = None
     reset_settings()
-    monkeypatch.setattr(sunday_config.secret_settings, "grok_api_key", "")
+    for attr in secret_attrs:
+        if hasattr(sunday_config.secret_settings, attr):
+            monkeypatch.setattr(sunday_config.secret_settings, attr, "")
     settings.operating_mode = "local"
     settings.offline_lock = "unlocked"
 

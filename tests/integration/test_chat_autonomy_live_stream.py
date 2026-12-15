@@ -882,6 +882,7 @@ async def test_device_receipt_accepted_after_loopback_account_rebind():
     acc_new = uuid4()
     cid, sec, _exp = await repo.create_challenge(acc_old)
     detached_device, _cred = await repo.enroll(acc_old, cid, sec, "Sunday-Local-Worker")
+    await repo.heartbeat(detached_device, ["browser.open_url"])
 
     # Rebind Device.account_id in DB while worker holds old detached_device
     async with sessions() as session, session.begin():

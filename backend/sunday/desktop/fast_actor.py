@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import ctypes
 from difflib import SequenceMatcher
@@ -1334,7 +1335,10 @@ def _cdp_activate_tab(query: str, port: int = 9222) -> Optional[Dict[str, Any]]:
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/activate/{tab['id']}", timeout=0.35):
             return tab
-    except Exception:
+    except Exception as exc:
+        import logging
+
+        logging.getLogger("sunday.desktop.fast_actor").debug("_cdp_click_dom_element failed: %r", exc)
         return None
 
 
@@ -1348,7 +1352,10 @@ def _cdp_close_tab(query: str, port: int = 9222) -> Optional[Dict[str, Any]]:
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/close/{tab['id']}", timeout=0.35):
             return tab
-    except Exception:
+    except Exception as exc:
+        import logging
+
+        logging.getLogger("sunday.desktop.fast_actor").debug("_cdp_click_dom_element failed: %r", exc)
         return None
 
 
@@ -1367,7 +1374,10 @@ async def _cdp_click_dom_element(query: str, port: int = 9222) -> Optional[Dict[
 
     try:
         import websockets
-    except Exception:
+    except Exception as exc:
+        import logging
+
+        logging.getLogger("sunday.desktop.fast_actor").debug("_cdp_click_dom_element failed: %r", exc)
         return None
 
     js_expr = (
@@ -1416,7 +1426,10 @@ async def _cdp_click_dom_element(query: str, port: int = 9222) -> Optional[Dict[
             val = (((msg.get("result") or {}).get("result")) or {}).get("value")
             if isinstance(val, dict) and val.get("name"):
                 return val
-    except Exception:
+    except Exception as exc:
+        import logging
+
+        logging.getLogger("sunday.desktop.fast_actor").debug("_cdp_click_dom_element failed: %r", exc)
         return None
     return None
 
@@ -1442,7 +1455,10 @@ def _quick_dhash(image_b64: Optional[str]) -> Optional[int]:
                     bits |= 1 << idx
                 idx += 1
         return bits
-    except Exception:
+    except Exception as exc:
+        import logging
+
+        logging.getLogger("sunday.desktop.fast_actor").debug("_cdp_click_dom_element failed: %r", exc)
         return None
 
 
@@ -2340,7 +2356,10 @@ def _spawn_local_exe(exe_path: str, extra_args: Optional[List[str]] = None) -> O
             except Exception:
                 return None
         return None
-    except Exception:
+    except Exception as exc:
+        import logging
+
+        logging.getLogger("sunday.desktop.fast_actor").debug("_cdp_click_dom_element failed: %r", exc)
         return None
 
 

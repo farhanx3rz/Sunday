@@ -56,3 +56,6 @@ sunday_tokens.db
 apps/pc-worker/dist/
 benchmarks/sunday_arena_workspaces/
 debug_renders/
+.agents/
+.gravitas/
+skills-lock.json

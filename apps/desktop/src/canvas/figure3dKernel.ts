@@ -1149,7 +1149,7 @@ export function buildKernelGeometry(kindRaw: string, recipe: Record<string, unkn
           return target.set(r * Math.cos(a), -h / 2 + h * t, r * Math.sin(a))
         }
       }
-      geo = turnTo(new THREE.TubeGeometry(new Helix(), Math.round(clamp(coils * 40, 16, 2400)), posNum(recipe.wire, 0.06), 10, false), recipe.axis, 'y')
+      geo = turnTo(new THREE.TubeGeometry(new (Helix as unknown as new () => THREE.Curve<THREE.Vector3>)(), Math.round(clamp(coils * 40, 16, 2400)), posNum(recipe.wire, 0.06), 10, false), recipe.axis, 'y')
       break
     }
     case 'gear': {
@@ -2129,7 +2129,7 @@ export function compileFigure3DProgram(code: string): CompiledFigureProgram {
             }
             const qAlign = new THREE.Quaternion().setFromUnitVectors(localRef, targetDir)
             for (const b of placements) {
-              b.rotDeg = eulerDegFromQuat(quatMultiply(qAlign, quatFromEulerDeg(b.rotDeg)))
+              b.rotDeg = eulerDegFromQuat(quatMultiply([qAlign.x, qAlign.y, qAlign.z, qAlign.w], quatFromEulerDeg(b.rotDeg)))
             }
           }
         }
@@ -2396,13 +2396,13 @@ export function compileFigure3DProgram(code: string): CompiledFigureProgram {
   fApi.copies = (opts: unknown, fnOrPart?: unknown) => {
     const o = opts && typeof opts === 'object' ? (opts as Record<string, unknown>) : {}
     const fn = typeof fnOrPart === 'function' ? fnOrPart : typeof o.fn === 'function' ? o.fn : null
-    if (fn) return fApi.group(Object.assign({}, o, { copies: o }), fn)
+    if (fn) return (fApi.group as (...a: unknown[]) => unknown)(Object.assign({}, o, { copies: o }), fn)
     return null
   }
   fApi.around = (opts: unknown, fnOrPart?: unknown) => {
     const o = opts && typeof opts === 'object' ? (opts as Record<string, unknown>) : {}
     const fn = typeof fnOrPart === 'function' ? fnOrPart : typeof o.fn === 'function' ? o.fn : null
-    if (fn) return fApi.group(Object.assign({}, o, { around: o }), fn)
+    if (fn) return (fApi.group as (...a: unknown[]) => unknown)(Object.assign({}, o, { around: o }), fn)
     return null
   }
   fApi.mirror = (axisOrOpts: unknown, fnOrPart?: unknown) => {
@@ -2413,7 +2413,7 @@ export function compileFigure3DProgram(code: string): CompiledFigureProgram {
           ? (axisOrOpts as Record<string, unknown>).axis ?? 'x'
           : 'x'
     const fn = typeof fnOrPart === 'function' ? fnOrPart : null
-    if (fn) return fApi.group({ mirror: mirrorVal }, fn)
+    if (fn) return (fApi.group as (...a: unknown[]) => unknown)({ mirror: mirrorVal }, fn)
     if (fnOrPart && typeof fnOrPart === 'object') {
       ;(fnOrPart as Record<string, unknown>).mirror = mirrorVal
       return fnOrPart

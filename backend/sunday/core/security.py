@@ -15,7 +15,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Set  # noqa: F401
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple  # noqa: F401
 from urllib.parse import urlparse
 import weakref
 
@@ -82,20 +82,60 @@ class DatabaseAuthError(AuthenticationError):
 
 
 class AuthRateLimiter:
-    """In-memory rate limiter tracking failed authentication attempts per client IP."""
+    """Rate limiter tracking failed authentication attempts per client IP (with optional disk persistence)."""
 
     def __init__(
         self,
         max_failures: int = 5,
         window_seconds: int = 60,
         lockout_seconds: int = 60,
+        persist_path: Optional[Path] = None,
     ) -> None:
         self.max_failures = max_failures
         self.window_seconds = window_seconds
         self.lockout_seconds = lockout_seconds
+        self._explicit_persist_path = persist_path
         self._failures: dict[str, list[float]] = {}
         self._lockouts: dict[str, float] = {}
         self._lock = threading.Lock()
+        self._loaded = False
+
+    def _storage_path(self) -> Optional[Path]:
+        if self._explicit_persist_path is not None:
+            return self._explicit_persist_path
+        env_p = os.environ.get("SUNDAY_RATE_LIMIT_FILE", "").strip()
+        if env_p:
+            return Path(env_p)
+        if "pytest" in sys.modules or os.environ.get("PYTEST_CURRENT_TEST"):
+            return None
+        return Path.home() / ".sunday" / "auth_rate_limits.json"
+
+    def _load_locked(self) -> None:
+        if self._loaded:
+            return
+        self._loaded = True
+        p = self._storage_path()
+        if p is None or not p.is_file():
+            return
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                self._failures = {str(k): [float(x) for x in v] for k, v in (data.get("failures") or {}).items() if isinstance(v, list)}
+                self._lockouts = {str(k): float(v) for k, v in (data.get("lockouts") or {}).items()}
+        except Exception as exc:
+            logger.debug("Rate limiter state load skipped: %r", exc)
+
+    def _save_locked(self) -> None:
+        p = self._storage_path()
+        if p is None:
+            return
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            tmp = p.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"failures": self._failures, "lockouts": self._lockouts}), encoding="utf-8")
+            os.replace(tmp, p)
+        except Exception as exc:
+            logger.debug("Rate limiter state save skipped: %r", exc)
 
     def check_rate_limit(self, client_ip: Optional[str]) -> None:
         """Check if client IP is currently locked out.
@@ -108,6 +148,7 @@ class AuthRateLimiter:
 
         now = time.time()
         with self._lock:
+            self._load_locked()
             lockout_until = self._lockouts.get(client_ip)
             if lockout_until and now < lockout_until:
                 retry_after = max(1, int(lockout_until - now))
@@ -124,6 +165,7 @@ class AuthRateLimiter:
             elif lockout_until and now >= lockout_until:
                 del self._lockouts[client_ip]
                 self._failures.pop(client_ip, None)
+                self._save_locked()
 
     def record_failure(self, client_ip: Optional[str], request_id: Optional[str] = None) -> None:
         """Record a failed authentication attempt."""
@@ -132,6 +174,7 @@ class AuthRateLimiter:
 
         now = time.time()
         with self._lock:
+            self._load_locked()
             failures = self._failures.setdefault(client_ip, [])
             cutoff = now - self.window_seconds
             failures = [t for t in failures if t > cutoff]
@@ -156,6 +199,7 @@ class AuthRateLimiter:
                     details={"failures": len(failures), "lockout_seconds": self.lockout_seconds},
                 )
                 event.log()
+            self._save_locked()
 
     def record_success(self, client_ip: Optional[str]) -> None:
         """Record a successful authentication, resetting failed attempts."""
@@ -163,14 +207,18 @@ class AuthRateLimiter:
             return
 
         with self._lock:
+            self._load_locked()
             self._failures.pop(client_ip, None)
             self._lockouts.pop(client_ip, None)
+            self._save_locked()
 
     def reset(self) -> None:
         """Reset rate limiter state (useful for tests)."""
         with self._lock:
             self._failures.clear()
             self._lockouts.clear()
+            self._loaded = True
+            self._save_locked()
 
     clear = reset
 
@@ -179,6 +227,11 @@ auth_rate_limiter = AuthRateLimiter(
     max_failures=secret_settings.auth_rate_limit_max_failures,
     window_seconds=secret_settings.auth_rate_limit_window_seconds,
     lockout_seconds=secret_settings.auth_rate_limit_lockout_seconds,
+)
+pin_rate_limiter = AuthRateLimiter(
+    max_failures=3,
+    window_seconds=300,
+    lockout_seconds=900,
 )
 rate_limiter = auth_rate_limiter
 
@@ -1127,25 +1180,83 @@ async def verify_token(
     return record
 
 
+VALID_TOKEN_SCOPES = frozenset({"admin", "desktop", "mobile", "worker", "voice"})
+
+
 def require_auth(token_record: TokenRecord = Depends(verify_token)) -> TokenRecord:
     """FastAPI dependency requiring valid authentication."""
     return token_record
 
 
+def require_scope(*allowed_scopes: str) -> Callable[[TokenRecord], TokenRecord]:
+    """FastAPI dependency factory enforcing documented token scopes (admin always permitted)."""
+    allowed = {s.strip().lower() for s in allowed_scopes if s and s.strip()}
+
+    def _check_scope(token_record: TokenRecord = Depends(verify_token)) -> TokenRecord:
+        scope = str(getattr(token_record, "scope", "") or "").strip().lower()
+        if not scope or scope not in VALID_TOKEN_SCOPES:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Token scope is missing or unknown",
+            )
+        if scope == "admin" or scope in allowed:
+            return token_record
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Token scope '{scope}' is not permitted for this operation",
+        )
+
+    return _check_scope
+
+
+def is_allowed_ws_origin(origin: str) -> bool:
+    """Check whether a WebSocket Origin header matches configured trusted origins."""
+    clean = (origin or "").strip().rstrip("/")
+    if not clean:
+        return True
+    trusted = {
+        str(o).strip().rstrip("/").lower()
+        for o in (getattr(settings, "cors_allowed_origins", None) or [])
+        if str(o).strip()
+    }
+    trusted.update({
+        "tauri://localhost",
+        "http://tauri.localhost",
+        "https://tauri.localhost",
+        "capacitor://localhost",
+    })
+    return clean.lower() in trusted
+
+
+async def validate_ws_origin(websocket: WebSocket) -> None:
+    origin = websocket.headers.get("origin", "").strip()
+    if origin and not is_allowed_ws_origin(origin):
+        client_ip = websocket.client.host if websocket.client else None
+        request_id = websocket.headers.get("x-request-id")
+        log_ws_rejected("untrusted_origin", request_id=request_id, client_ip=client_ip)
+        logger.warning("WebSocket rejected: untrusted Origin=%s", origin)
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Untrusted WebSocket Origin")
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Untrusted WebSocket Origin")
+
+
 async def verify_ws_token(
     websocket: WebSocket,
     token: Optional[str] = None,
+    *,
+    required_scopes: Optional[Set[str]] = None,
 ) -> TokenRecord:
-    """Verify WebSocket authentication token before accepting connection.
+    """Verify WebSocket Origin and authentication token before accepting connection.
 
     Only accepts:
     1. Authorization: Bearer <token> header
     2. Sec-WebSocket-Protocol: bearer.<token>
 
-    Query-string token authentication is strictly rejected.
+    Query-string token authentication (?token= or ?api_key=) is strictly rejected.
     """
     request_id = websocket.headers.get("x-request-id")
     client_ip = websocket.client.host if websocket.client else None
+
+    await validate_ws_origin(websocket)
 
     # Enforce rate limit
     try:
@@ -1155,7 +1266,7 @@ async def verify_ws_token(
         raise
 
     # Reject query parameter tokens explicitly
-    if websocket.query_params.get("api_key"):
+    if websocket.query_params.get("api_key") or websocket.query_params.get("token"):
         auth_rate_limiter.record_failure(client_ip, request_id=request_id)
         log_ws_auth_failure("query_param_rejected", request_id=request_id, client_ip=client_ip)
         logger.warning("WebSocket rejected: query parameter authentication is prohibited")
@@ -1191,6 +1302,14 @@ async def verify_ws_token(
         logger.warning("WebSocket connection rejected: invalid token")
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Invalid token")
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
+
+    if required_scopes is not None:
+        rec_scope = str(getattr(record, "scope", "") or "").strip().lower()
+        allowed = {s.strip().lower() for s in required_scopes}
+        if rec_scope != "admin" and rec_scope not in allowed:
+            log_ws_rejected("insufficient_scope", request_id=request_id, client_ip=client_ip)
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Insufficient token scope")
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient token scope")
 
     auth_rate_limiter.record_success(client_ip)
     return record
@@ -1258,15 +1377,18 @@ class SecurityConfig:
 
 
 class PasswordAuthManager:
-    """Manages operator Sunday password (PBKDF2-SHA256) and 6-digit one-time Quick PINs."""
+    """Manages operator Sunday password (PBKDF2-SHA256) and 8-digit one-time Quick PINs."""
 
     PBKDF2_ITERATIONS = 200_000
+    MIN_PASSWORD_LENGTH = 8
     DEFAULT_QUICK_PIN_TTL_SECONDS = 300
+    MAX_QUICK_PIN_FAILURES = 3
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._memory_record: Optional[dict[str, Any]] = None
         self._quick_pin: Optional[tuple[str, float]] = None
+        self._quick_pin_failures: int = 0
 
     @staticmethod
     def _get_storage_path() -> Optional[Path]:
@@ -1299,8 +1421,8 @@ class PasswordAuthManager:
 
     def set_password(self, new_password: str) -> None:
         clean = (new_password or "").strip()
-        if len(clean) < 4:
-            raise ValueError("Password must be at least 4 characters long.")
+        if len(clean) < self.MIN_PASSWORD_LENGTH:
+            raise ValueError(f"Password must be at least {self.MIN_PASSWORD_LENGTH} characters long.")
         salt = secrets.token_bytes(16)
         derived = hashlib.pbkdf2_hmac(
             "sha256",
@@ -1356,11 +1478,12 @@ class PasswordAuthManager:
 
     def generate_quick_pin(self, ttl_seconds: int = DEFAULT_QUICK_PIN_TTL_SECONDS) -> tuple[str, int]:
         ttl = max(30, int(ttl_seconds))
-        pin = f"{secrets.randbelow(900000) + 100000}"
+        pin = f"{secrets.randbelow(90_000_000) + 10_000_000}"
         pin_hash = hashlib.sha256(pin.encode("utf-8")).hexdigest()
         expires_at = time.time() + ttl
         with self._lock:
             self._quick_pin = (pin_hash, expires_at)
+            self._quick_pin_failures = 0
         return pin, ttl
 
     def has_active_quick_pin(self) -> bool:
@@ -1371,12 +1494,13 @@ class PasswordAuthManager:
             _, expires_at = self._quick_pin
             if now >= expires_at:
                 self._quick_pin = None
+                self._quick_pin_failures = 0
                 return False
             return True
 
     def redeem_quick_pin(self, candidate: str) -> bool:
         normalized = re.sub(r"[\s-]+", "", (candidate or "").strip())
-        if len(normalized) != 6 or not normalized.isdigit():
+        if len(normalized) != 8 or not normalized.isdigit():
             return False
         cand_hash = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
         now = time.time()
@@ -1386,16 +1510,62 @@ class PasswordAuthManager:
             stored_hash, expires_at = self._quick_pin
             if now >= expires_at:
                 self._quick_pin = None
+                self._quick_pin_failures = 0
                 return False
             if hmac.compare_digest(cand_hash, stored_hash):
                 self._quick_pin = None
+                self._quick_pin_failures = 0
                 return True
+            self._quick_pin_failures += 1
+            if self._quick_pin_failures >= self.MAX_QUICK_PIN_FAILURES:
+                self._quick_pin = None
+                self._quick_pin_failures = 0
             return False
 
     def reset(self) -> None:
         with self._lock:
             self._memory_record = None
             self._quick_pin = None
+            self._quick_pin_failures = 0
 
 
 password_auth_manager = PasswordAuthManager()
+
+
+class DesktopSessionChallengeManager:
+    """Short-lived, single-use HMAC challenge manager for desktop-session verification."""
+
+    TTL_SECONDS = 60.0
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._challenges: Dict[str, Tuple[str, float]] = {}
+
+    def issue(self, session_id: str = "desktop") -> Dict[str, Any]:
+        cid = secrets.token_urlsafe(16)
+        nonce = secrets.token_hex(24)
+        exp = time.time() + self.TTL_SECONDS
+        with self._lock:
+            now = time.time()
+            self._challenges = {k: v for k, v in self._challenges.items() if v[1] > now}
+            self._challenges[cid] = (f"{session_id}:{nonce}", exp)
+        return {"challenge_id": cid, "nonce": nonce, "expires_in_seconds": int(self.TTL_SECONDS)}
+
+    def verify_and_consume(self, challenge_id: str, proof_hmac: str, *, session_id: str = "desktop") -> bool:
+        ipc_secret = os.environ.get("SUNDAY_DESKTOP_IPC_SECRET", "").strip()
+        if not ipc_secret or not challenge_id or not proof_hmac:
+            return False
+        now = time.time()
+        with self._lock:
+            entry = self._challenges.pop(challenge_id, None)
+        if entry is None or now > entry[1]:
+            return False
+        stored_tag, _ = entry
+        if not stored_tag.startswith(f"{session_id}:"):
+            return False
+        nonce = stored_tag.split(":", 1)[1]
+        expected = hmac.new(ipc_secret.encode("utf-8"), f"{challenge_id}:{nonce}:{session_id}".encode("utf-8"), hashlib.sha256).hexdigest()
+        return hmac.compare_digest(expected, proof_hmac.strip().lower())
+
+
+desktop_session_challenges = DesktopSessionChallengeManager()

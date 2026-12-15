@@ -221,6 +221,10 @@ async def test_p0_memory_gating_persistence_across_simulated_restart(tmp_path: P
 def test_p1_channels_auth_revocation_hash_approval_and_push_live_http() -> None:
     gw = get_channel_gateway()
     push = get_push_service()
+    gw.configure_channel("telegram", enabled=True, webhook_secret="p1-ch-secret")
+    gw.configure_channel("discord", enabled=True, webhook_secret="p1-ch-secret")
+    gw.configure_channel("slack", enabled=True, webhook_secret="p1-ch-secret")
+    gw.configure_channel("whatsapp", enabled=True, webhook_secret="p1-ch-secret")
     gw.bind_sender("telegram", "tg-auth-1", "acc-p1")
     gw.bind_sender("discord", "dc-auth-1", "acc-p1")
     gw.bind_sender("slack", "sl-auth-1", "acc-p1")
@@ -246,14 +250,39 @@ def test_p1_channels_auth_revocation_hash_approval_and_push_live_http() -> None:
 
         app.dependency_overrides[require_auth] = lambda: {"sub": "p1-user", "account_id": "acc-p1"}
         with httpx.Client(base_url=base, timeout=5.0) as client:
-            # 2. All 4 channels accept allowlisted senders
-            assert client.post("/channels/telegram/webhook", json={"message": {"from": {"id": "tg-auth-1"}, "chat": {"id": "c1"}, "text": "hello"}}).status_code == 200
-            assert client.post("/channels/discord/webhook", json={"author": {"id": "dc-auth-1"}, "channel_id": "c2", "content": "hello"}).status_code == 200
-            assert client.post("/channels/slack/webhook", json={"event": {"user": "sl-auth-1", "channel": "c3", "text": "hello"}}).status_code == 200
-            assert client.post("/channels/whatsapp/webhook", json={"from": "wa-auth-1", "text": {"body": "hello"}}).status_code == 200
+            import hashlib, hmac
+            sec_hdr = {"X-Webhook-Secret": "p1-ch-secret"}
+            # 2. All 4 channels accept allowlisted senders with valid webhook auth
+            assert client.post(
+                "/channels/telegram/webhook",
+                json={"message": {"from": {"id": "tg-auth-1"}, "chat": {"id": "c1"}, "text": "hello"}},
+                headers={"X-Telegram-Bot-Api-Secret-Token": "p1-ch-secret"},
+            ).status_code == 200
+            assert client.post(
+                "/channels/discord/webhook",
+                json={"author": {"id": "dc-auth-1"}, "channel_id": "c2", "content": "hello"},
+                headers=sec_hdr,
+            ).status_code == 200
+            sl_body = json.dumps({"event": {"user": "sl-auth-1", "channel": "c3", "text": "hello"}}).encode("utf-8")
+            sl_ts = str(int(time.time()))
+            sl_sig = "v0=" + hmac.new(b"p1-ch-secret", f"v0:{sl_ts}:".encode("utf-8") + sl_body, hashlib.sha256).hexdigest()
+            assert client.post(
+                "/channels/slack/webhook",
+                content=sl_body,
+                headers={"Content-Type": "application/json", "X-Slack-Request-Timestamp": sl_ts, "X-Slack-Signature": sl_sig},
+            ).status_code == 200
+            assert client.post(
+                "/channels/whatsapp/webhook",
+                json={"from": "wa-auth-1", "text": {"body": "hello"}},
+                headers=sec_hdr,
+            ).status_code == 200
 
             # 3. Unlisted sender rejected 403
-            assert client.post("/channels/telegram/webhook", json={"message": {"from": {"id": "evil-0"}, "chat": {"id": "c1"}, "text": "hi"}}).status_code == 403
+            assert client.post(
+                "/channels/telegram/webhook",
+                json={"message": {"from": {"id": "evil-0"}, "chat": {"id": "c1"}, "text": "hi"}},
+                headers={"X-Telegram-Bot-Api-Secret-Token": "p1-ch-secret"},
+            ).status_code == 403
 
             # 4. Approval forwarding: hash mismatch rejected 409, valid hash approved 200 (backed by ApprovalStore)
             app_mod = importlib.import_module("sunday.api.app")
@@ -285,7 +314,11 @@ def test_p1_channels_auth_revocation_hash_approval_and_push_live_http() -> None:
             # 5. Revocation check: remove sender from allowlist -> subsequent webhook/approval fails 403
             with gw._lock:
                 gw._allowlists["telegram"].discard("tg-auth-1")
-            assert client.post("/channels/telegram/webhook", json={"message": {"from": {"id": "tg-auth-1"}, "chat": {"id": "c1"}, "text": "after revoke"}}).status_code == 403
+            assert client.post(
+                "/channels/telegram/webhook",
+                json={"message": {"from": {"id": "tg-auth-1"}, "chat": {"id": "c1"}, "text": "after revoke"}},
+                headers={"X-Telegram-Bot-Api-Secret-Token": "p1-ch-secret"},
+            ).status_code == 403
 
             # 6. Mobile Push subscription & delivery queue
             assert client.post("/devices/android-1/push-subscription", json={"platform": "android", "endpoint_or_token": "fcm-live-tok"}).status_code == 200
@@ -294,6 +327,8 @@ def test_p1_channels_auth_revocation_hash_approval_and_push_live_http() -> None:
             notifs = client.get("/devices/android-1/notifications").json()["notifications"]
             assert len(notifs) == 1
     finally:
+        for ch_id in ("telegram", "discord", "slack", "whatsapp"):
+            gw.configure_channel(ch_id, webhook_secret="")
         app.dependency_overrides.pop(require_auth, None)
         server.should_exit = True
         th.join(timeout=5)

@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from sunday.core.security import require_auth
+from sunday.core.security import require_auth, require_scope
 from sunday.desktop.context_harvester import (
     build_structured_screen_map,
     extract_positioned_ocr_screen_items,
@@ -73,7 +73,6 @@ async def get_companion_desktop_health(request: Request) -> Dict[str, Any]:
         "has_desktop": bool(hwnd != 0 and can_capture),
         "hwnd": hwnd,
         "can_capture": can_capture,
-        "pid": os.getpid(),
     }
 
 
@@ -106,7 +105,10 @@ _REF_IMAGE_CACHE: Dict[str, Dict[str, Any]] = {}
 
 
 @router.post("/companion/snapshot-selection")
-async def snapshot_companion_selection(request: Request) -> Dict[str, Any]:
+async def snapshot_companion_selection(
+    request: Request,
+    auth: Any = Depends(require_scope("desktop", "admin")),
+) -> Dict[str, Any]:
     """Snapshot any active UIA selection and prewarm unobstructed monitor capture before Notch focus/expansion."""
     from sunday.core.security import validate_provisioning_request
 
@@ -124,7 +126,11 @@ async def snapshot_companion_selection(request: Request) -> Dict[str, Any]:
 
 
 @router.get("/companion/reference-image")
-async def get_companion_reference_image(q: str = "", request: Request = None) -> Dict[str, Any]:
+async def get_companion_reference_image(
+    q: str = "",
+    request: Request = None,
+    auth: Any = Depends(require_scope("desktop", "admin")),
+) -> Dict[str, Any]:
     """Fetch a clean thumbnail data URI for Polaroid reference_card visuals while obeying Offline Lock."""
     import base64
     import re as _re
@@ -394,7 +400,7 @@ async def get_companion_reference_image(q: str = "", request: Request = None) ->
                 import os as _os
                 from pathlib import Path as _Path
 
-                if _os.environ.get("SUNDAY_SAVE_DEBUG_RENDERS", "1").strip().lower() not in {"0", "false", "no", "off"}:
+                if _os.environ.get("SUNDAY_SAVE_DEBUG_RENDERS", "0").strip().lower() in {"1", "true", "yes", "on"}:
                     debug_dir = _Path(__file__).resolve().parents[4] / "debug_renders"
                     debug_dir.mkdir(parents=True, exist_ok=True)
                     ts = _dt.datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
@@ -422,7 +428,11 @@ class DebugRenderPayload(BaseModel):
 
 
 @router.post("/companion/debug-render")
-async def save_companion_debug_render(payload: DebugRenderPayload, request: Request) -> Dict[str, Any]:
+async def save_companion_debug_render(
+    payload: DebugRenderPayload,
+    request: Request,
+    auth: Any = Depends(require_scope("desktop", "admin")),
+) -> Dict[str, Any]:
     """Save 3D render PNG snapshots, JS code, and metadata into debug_renders/ during testing."""
     import base64
     import datetime as _dt
@@ -435,7 +445,7 @@ async def save_companion_debug_render(payload: DebugRenderPayload, request: Requ
     if client_host not in {"127.0.0.1", "::1", "localhost", "testclient", ""}:
         raise HTTPException(status_code=403, detail="loopback_only")
 
-    if _os.environ.get("SUNDAY_SAVE_DEBUG_RENDERS", "1").strip().lower() in {"0", "false", "no", "off"}:
+    if _os.environ.get("SUNDAY_SAVE_DEBUG_RENDERS", "0").strip().lower() not in {"1", "true", "yes", "on"}:
         return {"ok": True, "saved": False, "reason": "disabled"}
 
     debug_dir = _Path(__file__).resolve().parents[4] / "debug_renders"
@@ -489,7 +499,11 @@ class RefineFigure3DPayload(BaseModel):
 
 
 @router.post("/companion/refine-figure3d")
-async def refine_companion_figure3d(payload: RefineFigure3DPayload, request: Request) -> Dict[str, Any]:
+async def refine_companion_figure3d(
+    payload: RefineFigure3DPayload,
+    request: Request,
+    auth: Any = Depends(require_scope("desktop", "admin")),
+) -> Dict[str, Any]:
     """Universal Gemini Vision self-critique pass for live 3D figure() scripts."""
     import asyncio as _asyncio
     import base64
@@ -879,7 +893,7 @@ class ChromeCdpActionRequest(BaseModel):
 @router.post("/chrome/cdp/action")
 async def run_chrome_cdp_action(
     payload: ChromeCdpActionRequest,
-    auth: Any = Depends(require_auth),
+    auth: Any = Depends(require_scope("desktop", "admin")),
 ) -> Dict[str, Any]:
     from sunday.browser.chrome_cdp_driver import ChromeCdpError, get_chrome_cdp_driver
 

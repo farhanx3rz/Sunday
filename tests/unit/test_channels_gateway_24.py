@@ -8,7 +8,7 @@ import importlib
 from fastapi.testclient import TestClient
 
 from sunday.channels import ChannelGateway
-from sunday.core.security import require_auth
+from sunday.core.security import require_auth, token_store
 from sunday.intelligence.modes import OfflineLock
 
 
@@ -61,31 +61,48 @@ def test_24_channels_dm_pairing_and_hash_approvals() -> None:
 
 def test_channels_rest_endpoints() -> None:
     app_mod = importlib.import_module("sunday.api.app")
+    desktop_tok = token_store.generate_token("ch-owner", scope="desktop")
+    auth_hdr = {"Authorization": f"Bearer {desktop_tok}"}
     old = app_mod.app.dependency_overrides.get(require_auth)
-    app_mod.app.dependency_overrides[require_auth] = lambda: {"sub": "ch-owner", "account_id": "ch-owner"}
+    app_mod.app.dependency_overrides[require_auth] = lambda: {"sub": "ch-owner", "account_id": "ch-owner", "scope": "desktop"}
     try:
         with TestClient(app_mod.app) as client:
-            r = client.get("/channels")
+            r = client.get("/channels", headers=auth_hdr)
             assert r.status_code == 200
             assert len(r.json()["channels"]) == 24
 
-            cfg = client.post("/channels/discord/configure", json={"enabled": True})
+            cfg = client.post("/channels/discord/configure", json={"enabled": True}, headers=auth_hdr)
             assert cfg.status_code == 200
             assert cfg.json()["configured"] is True
 
-            hook = client.post("/channels/nostr/webhook", json={"pubkey": "npub1xyz", "content": "ping"})
+            cfg_nostr = client.post(
+                "/channels/nostr/configure",
+                json={"enabled": True, "webhook_secret": "nostr-test-secret"},
+                headers=auth_hdr,
+            )
+            assert cfg_nostr.status_code == 200
+
+            hook = client.post(
+                "/channels/nostr/webhook",
+                json={"pubkey": "npub1xyz", "content": "ping"},
+                headers={"X-Webhook-Secret": "nostr-test-secret"},
+            )
             assert hook.status_code == 403
             code = hook.json()["detail"]["pairing_code"]
 
-            pairings = client.get("/channels/pairings")
+            pairings = client.get("/channels/pairings", headers=auth_hdr)
             assert pairings.status_code == 200
             assert any(p["code"] == code for p in pairings.json()["pairings"])
 
-            dec = client.post("/channels/nostr/pairings/approve", json={"pairing_code": code})
+            dec = client.post("/channels/nostr/pairings/approve", json={"pairing_code": code}, headers=auth_hdr)
             assert dec.status_code == 200
             assert dec.json()["approved"] is True
 
-            hook2 = client.post("/channels/nostr/webhook", json={"pubkey": "npub1xyz", "content": "ping again"})
+            hook2 = client.post(
+                "/channels/nostr/webhook",
+                json={"pubkey": "npub1xyz", "content": "ping again"},
+                headers={"X-Webhook-Secret": "nostr-test-secret"},
+            )
             assert hook2.status_code == 200
             assert hook2.json()["accepted"] is True
     finally:

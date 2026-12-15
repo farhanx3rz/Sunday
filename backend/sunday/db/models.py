@@ -216,6 +216,8 @@ class DeviceDispatch(Base, TimestampMixin):
     idempotent: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     rejection_reason: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     progress_metadata: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    payload_hash: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    envelope_metadata: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
 
 class DevicePairingChallenge(Base, TimestampMixin):

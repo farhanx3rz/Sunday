@@ -10,11 +10,12 @@ export const PopoverContent = React.forwardRef<
   HTMLDivElement,
   React.ComponentPropsWithoutRef<typeof BasePopover.Popup> & {
     align?: 'start' | 'center' | 'end'
+    side?: 'top' | 'bottom' | 'left' | 'right'
     sideOffset?: number
   }
->(({ className, align = 'end', sideOffset = 8, ...props }, ref) => (
+>(({ className, align = 'end', side, sideOffset = 8, ...props }, ref) => (
   <BasePopover.Portal>
-    <BasePopover.Positioner align={align} sideOffset={sideOffset} className="z-50">
+    <BasePopover.Positioner align={align} side={side} sideOffset={sideOffset} className="z-50">
       <BasePopover.Popup
         ref={ref}
         className={cn(

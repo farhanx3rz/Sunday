@@ -25,7 +25,6 @@ Sunday is distributed under the **MIT License** (see [LICENSE](./LICENSE)). All 
 | **Graphiti** | Apache-2.0 | Upstream Reference | `third_party/licenses/LICENSE-Graphiti.txt` | Evaluated Reference (`getzep/graphiti`) | Temporal knowledge-graph concepts evaluated. |
 | **Hermes Agent** | MIT | Upstream Reference | `third_party/licenses/LICENSE-HermesAgent.txt` | Evaluated Reference (`NousResearch/hermes-agent`) | Working-memory block naming evaluated. |
 | **Hindsight** | MIT | Upstream Reference | `third_party/licenses/LICENSE-Hindsight.txt` | Evaluated Reference (`vectorize-io/hindsight`) | Memory evaluation patterns reviewed. |
-| **gemini-web2api** | MIT | Copyright (c) 2026 Ikhsan Satriadi | `third_party/gemini-web2api/LICENSE` | Optional External Bridge (`third_party/gemini-web2api/`) | Prebuilt `.exe` excluded from git; source/config kept MIT-compatible. |
 | **Nanobot** | Apache-2.0 | `95eaf9ff183cba37e5b32d3594bc696d55ce537c` | — | Do Not Absorb | Rejected; Sunday Orchestrator used instead. |
 | **OpenHands** | MIT | `c945e3a9b78b54fdd92d0ad1ffeda43086189ed2` | — | Do Not Absorb | Rejected autonomous runtime. |
 | **Windows-MCP** | MIT | *UNVERIFIED* | — | Do Not Absorb | Unverifiable provenance; rejected. |

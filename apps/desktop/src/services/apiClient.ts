@@ -74,8 +74,14 @@ async function buildHeaders(options: ApiRequestOptions, isJsonBody: boolean): Pr
 export async function apiRequest(path: string, options: ApiRequestOptions = {}): Promise<Response> {
   const baseUrl = await resolveBaseUrl(options.baseUrl)
   const targetUrl = path.startsWith('http://') || path.startsWith('https://') ? path : `${baseUrl}${path}`
+  let sameOrigin = true
+  try {
+    sameOrigin = new URL(targetUrl).origin === new URL(baseUrl).origin
+  } catch {
+    sameOrigin = false
+  }
   const isJsonBody = typeof options.body === 'string' && !options.headers?.['Content-Type']
-  const headers = await buildHeaders(options, isJsonBody)
+  const headers = await buildHeaders(sameOrigin ? options : { ...options, skipAuth: true }, isJsonBody)
 
   const response = await fetch(targetUrl, {
     method: options.method || 'GET',

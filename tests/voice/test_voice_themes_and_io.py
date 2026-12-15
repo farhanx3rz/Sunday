@@ -66,9 +66,22 @@ def test_voice_io_providers_endpoint(monkeypatch):
         assert live_res.status_code == 200
         assert '"type": "done"' in live_res.text
 
-        ds_on = client.post("/voice/desktop-session", json={"authenticated": True})
+        from sunday.core.security import token_store
+
+        ds_tok = token_store.generate_token("voice-test-desktop", scope="desktop")
+        ds_unauth = client.post("/voice/desktop-session", json={"authenticated": True})
+        assert ds_unauth.status_code == 401
+        ds_on = client.post(
+            "/voice/desktop-session",
+            json={"authenticated": True},
+            headers={"Authorization": f"Bearer {ds_tok}"},
+        )
         assert ds_on.status_code == 200
         assert ds_on.json()["desktop_authenticated"] is True
-        ds_off = client.post("/voice/desktop-session", json={"authenticated": False})
+        ds_off = client.post(
+            "/voice/desktop-session",
+            json={"authenticated": False},
+            headers={"Authorization": f"Bearer {ds_tok}"},
+        )
         assert ds_off.status_code == 200
         assert ds_off.json()["desktop_authenticated"] is False

@@ -1,0 +1,9 @@
+# Optional local voice / STT / TTS / wake-word dependencies for Sunday
+# Install on desktop/PC hosts that run local voice I/O:
+#   pip install -r backend/requirements-voice.txt
+kokoro-onnx>=0.4.0
+faster-whisper>=1.1.0
+openwakeword>=0.6.0
+sounddevice>=0.5.0
+numpy>=1.26.0
+onnxruntime>=1.19.0

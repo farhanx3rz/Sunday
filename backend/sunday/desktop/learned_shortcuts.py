@@ -30,10 +30,129 @@ _SYNONYMS = {
 }
 
 _DEICTIC_RE = re.compile(r"\b(?:this|that|these|those|it|here|there|them|him|her)\b", re.IGNORECASE)
-_UNSAFE_CMD_RE = re.compile(
-    r"(?:^|[\s_./-])(?:delete|remove|rm|rmdir|del|format|shutdown|reboot|restart|lock|close|quit|exit|kill|send|message|run_command)(?:$|[\s_./-])",
+_SHELL_OR_MUTATION_INTENT_RE = re.compile(
+    r"(?:^|\b)(?:delete|remove|rm|rmdir|del|format|shutdown|reboot|restart|lock|close|quit|exit|kill|"
+    r"send\s+(?:a\s+)?message|run_command|run\s+(?:python|code|command|shell|bash|powershell|cmd|script|tests?)|"
+    r"execute\s+(?:python|code|command|shell|bash|powershell|cmd|script|tests?)|"
+    r"write_file|append_file|copy_file|move_file|rename_path|delete_path|create_dir|zip_path|unzip_path|git_command|"
+    r"click_ui|visual_click|type_text|hotkey|chained_actions)(?:\b|$)",
     re.IGNORECASE,
 )
+_SAFE_SHORTCUT_ACTIONS = frozenset({
+    "launch_app",
+    "launch_start_app",
+    "focus_app",
+    "switch_window",
+    "minimize_window",
+    "snap_left",
+    "snap_right",
+    "show_desktop",
+    "open_site",
+    "navigate_url",
+    "brave_search",
+    "google_search",
+    "github_search",
+    "youtube_search",
+    "new_tab",
+    "new_window",
+    "next_tab",
+    "prev_tab",
+    "switch_tab",
+    "reopen_tab",
+    "navigate_back",
+    "navigate_forward",
+    "refresh_page",
+    "hard_refresh",
+    "scroll_up",
+    "scroll_down",
+    "scroll_left",
+    "scroll_right",
+    "scroll_top",
+    "scroll_bottom",
+    "scroll_to_section",
+    "zoom_in",
+    "zoom_out",
+    "zoom_reset",
+    "media_play_pause",
+    "media_next",
+    "media_prev",
+    "volume_up",
+    "volume_down",
+    "volume_mute",
+    "toggle_fullscreen",
+    "toggle_captions",
+    "theater_mode",
+    "seek_forward",
+    "seek_backward",
+    "open_folder",
+    "open_app_settings",
+    "open_browser_settings",
+    "open_windows_settings",
+    "open_bookmarks",
+    "open_downloads",
+    "open_extensions",
+    "open_history",
+    "open_devtools",
+    "open_incognito",
+    "open_start_menu",
+    "start_menu_search",
+    "find_on_page",
+    "go_to_page",
+    "next_page",
+    "prev_page",
+    "system_status",
+    "time_now",
+    "date_now",
+    "take_screenshot",
+    "view_source",
+    "bookmark_page",
+    "open_app",
+    "open_website",
+    "web_search",
+    "snap_window",
+    "move_window",
+    "scroll",
+    "zoom",
+    "media_control",
+    "browser_action",
+    "page_nav",
+})
+
+_SAFE_WINDOW_SNAP_RE = re.compile(
+    r"^(?:put|snap|move)\s+[a-z0-9_ .-]{1,40}\s+(?:on\s+)?(?:the\s+)?(?:left|right)(?:\s+side|\s+half)?$",
+    re.IGNORECASE,
+)
+
+
+def parse_and_validate_shortcut_command(cmd: str) -> Optional[Dict[str, Any]]:
+    """Parse a shortcut command into a typed action and reject unsafe/mutating/shell actions."""
+    clean = str(cmd or "").strip()
+    if not clean or _SHELL_OR_MUTATION_INTENT_RE.search(clean):
+        return None
+    try:
+        from sunday.desktop.fast_actor import execute_fast_screen_command
+
+        probe = execute_fast_screen_command(clean, dry_run=True)
+        if probe.get("handled_fast"):
+            action = str(probe.get("action") or "").strip().lower()
+            if action and action in _SAFE_SHORTCUT_ACTIONS:
+                return {
+                    "action": action,
+                    "target": str(probe.get("target") or ""),
+                    "command": clean,
+                    "summary": str(probe.get("summary") or "Done."),
+                }
+            return None
+        if _SAFE_WINDOW_SNAP_RE.match(clean):
+            return {
+                "action": "snap_left" if "left" in clean.lower() else "snap_right",
+                "target": clean,
+                "command": clean,
+                "summary": "Moved window.",
+            }
+        return None
+    except Exception:
+        return None
 _NAMED_SHORTCUT_RE = re.compile(
     r"^\s*(?:from\s+now\s+on[,\s]+)?when(?:ever)?\s+i\s+say\s+"
     r"(?:[\"“']([^\"”']{2,48})[\"”']|([^,:;\"“]{2,48}?)\s*(?:[,:;]|\b(?:do|then|can\s+you|please|you)\b))\s*[,:;\s]*(.+?)\s*$",
@@ -178,7 +297,7 @@ class LearnedShortcutsStore:
         if not user_defined and _DEICTIC_RE.search(key):
             return False
         for cmd in commands:
-            if not str(cmd).strip() or _UNSAFE_CMD_RE.search(str(cmd)):
+            if parse_and_validate_shortcut_command(str(cmd)) is None:
                 return False
         return True
 
@@ -202,10 +321,12 @@ class LearnedShortcutsStore:
             self._entries[key] = {
                 "trigger": utterance.strip(),
                 "commands": clean_cmds,
+                "parsed_actions": [parse_and_validate_shortcut_command(c) for c in clean_cmds],
                 "summary": (summary or "Done.").strip(),
                 "at": today,
                 "used": today,
                 "user_defined": bool(user_defined or (existing and existing.get("user_defined"))),
+                "suggestion_only": not bool(user_defined),
             }
         self._save()
         return is_new

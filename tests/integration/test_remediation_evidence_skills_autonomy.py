@@ -221,30 +221,31 @@ def test_a1_b1_b2_a2_and_permission_broker_security_gates(tmp_path: Path, monkey
 
 
 def test_autonomy_router_blocks_reset_elevation_and_client_forging() -> None:
+    from sunday.core.security import token_store
+
     app_mod = importlib.import_module("sunday.api.app")
-    old = app_mod.app.dependency_overrides.get(require_auth)
-    app_mod.app.dependency_overrides[require_auth] = lambda: {"sub": "tester", "account_id": "acct-test"}
+    tok = token_store.generate_token("autonomy-router-test", scope="desktop")
+    hdrs = {"Authorization": f"Bearer {tok}"}
     try:
         with TestClient(app_mod.app) as client:
-            r_reset = client.post("/system/autonomy/reset?category=general&level=3")
+            r_reset = client.post("/system/autonomy/reset?category=general&level=3", headers=hdrs)
             assert r_reset.status_code == 403
 
             r_out = client.post(
                 "/system/autonomy/outcomes",
                 json={"category": "general", "verification_passed": True},
+                headers=hdrs,
             )
             assert r_out.status_code == 403
 
             r_cal = client.post(
                 "/system/calibration/observations",
                 json={"task_class": "general", "actual_success": True},
+                headers=hdrs,
             )
             assert r_cal.status_code == 403
     finally:
-        if old is None:
-            app_mod.app.dependency_overrides.pop(require_auth, None)
-        else:
-            app_mod.app.dependency_overrides[require_auth] = old
+        token_store.revoke_token(tok)
 
 
 def test_alembic_0014_upgrade_and_downgrade(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

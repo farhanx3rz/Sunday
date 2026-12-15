@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -17,11 +18,18 @@ from sunday.core.policies import PolicyDecision
 from sunday.core.task_models import TaskCreate, TaskType
 from sunday.desktop.pc_actions import execute_pc_tool, resolve_user_path
 from sunday.files.path_safety import PathSafetyError, PathSafetyGuard
+from sunday.security.action_gate import (
+    compute_policy_version,
+    normalize_pc_action,
+    resolve_server_approved_roots,
+)
 from sunday.security.approvals import ApprovalStore, ProposalApprovalRecord
 from sunday.security.permission_broker import PermissionBroker
 from sunday.tools.contracts import ExecutionLocation, SideEffectClass
 from sunday.tools.registry import create_default_tool_registry
 from sunday.voice import voice_session_manager
+
+logger = logging.getLogger("sunday.voice.assistant_router")
 
 
 _MUTATING_PC_TOOL_MAP: Dict[str, Tuple[str, SideEffectClass]] = {
@@ -43,7 +51,7 @@ _MUTATING_PC_TOOL_MAP: Dict[str, Tuple[str, SideEffectClass]] = {
     "system.run_command": ("system.run_command", SideEffectClass.DESTRUCTIVE),
     "git_command": ("system.run_command", SideEffectClass.DESTRUCTIVE),
     "close_app": ("desktop.send_keys", SideEffectClass.EXTERNAL_MUTATING),
-    "close_window": ("desktop.send_keys", SideEffectClass.EXTERNAL_MUTATING),
+    "close_window": ("desktop.focus_window", SideEffectClass.REVERSIBLE),
     "send_message": ("system.restricted_action", SideEffectClass.EXTERNAL_MUTATING),
     "run_skill": ("system.restricted_action", SideEffectClass.EXTERNAL_MUTATING),
 }
@@ -52,25 +60,8 @@ _MUTATING_FAST_ACTIONS = frozenset({"close_window", "lock_screen", "hotkey_destr
 
 
 def _resolve_approved_roots(app_mod: Any, base_dir: Optional[str] = None) -> List[str]:
-    cfg = getattr(app_mod, "settings", None)
-    roots = list(getattr(cfg, "restricted_roots", []) or []) if cfg else []
-    raw_env = os.environ.get("SUNDAY_RESTRICTED_ROOTS", "").strip()
-    if raw_env:
-        roots.extend(p.strip() for p in raw_env.split(os.pathsep) if p.strip())
-    home = Path(os.path.expanduser("~")).resolve()
-    defaults = [
-        str(Path(base_dir).resolve()) if base_dir else os.getcwd(),
-        str(home / "Desktop"),
-        str(home / "Documents"),
-        str(home / "Downloads"),
-    ]
-    seen = set()
-    merged: List[str] = []
-    for r in [*roots, *defaults]:
-        if r and r not in seen:
-            seen.add(r)
-            merged.append(r)
-    return merged
+    """Resolve server-owned approved filesystem roots (never expanded by caller base_dir)."""
+    return resolve_server_approved_roots(app_mod)
 
 
 def _get_broker_and_store(app_mod: Any) -> Tuple[PermissionBroker, ApprovalStore]:
@@ -79,8 +70,8 @@ def _get_broker_and_store(app_mod: Any) -> Tuple[PermissionBroker, ApprovalStore
             te = app_mod.get_tool_executor()
             if te is not None and getattr(te, "broker", None) is not None and getattr(te, "approval_store", None) is not None:
                 return te.broker, te.approval_store
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Falling back to fresh PermissionBroker: %r", exc)
     reg = create_default_tool_registry()
     store = ApprovalStore()
     return PermissionBroker(reg, store), store
@@ -89,26 +80,37 @@ def _get_broker_and_store(app_mod: Any) -> Tuple[PermissionBroker, ApprovalStore
 def _current_policy_context(app_mod: Any, auth: Any, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     cfg = getattr(app_mod, "settings", None)
     body = payload or {}
-    autonomy_mode = str(body.get("autonomy_mode") or getattr(cfg, "autonomy_mode", "restricted") or "restricted").lower()
-    operating_mode = str(body.get("operating_mode") or getattr(cfg, "operating_mode", "local") or "local").lower()
-    offline_lock = str(body.get("offline_lock") or getattr(cfg, "offline_lock", "unlocked") or "unlocked").lower()
+    # Security invariant: NEVER accept autonomy_mode, operating_mode, offline_lock, or base_dir
+    # from the request payload as authoritative overrides. Derive strictly from server state.
+    raw_autonomy = str(getattr(cfg, "autonomy_mode", "restricted") or "restricted").lower() if cfg else "restricted"
+    autonomy_mode = raw_autonomy if raw_autonomy in {"restricted", "full_autonomy"} else "restricted"
+    raw_op = str(getattr(cfg, "operating_mode", "local") or "local").lower() if cfg else "local"
+    operating_mode = raw_op if raw_op in {"local", "online", "auto"} else "local"
     try:
         from sunday.core.network_policy import network_policy
 
         offline_lock = str(network_policy.state_store.load().offline_lock.value).lower()
     except Exception:
-        pass
+        # Fail closed when durable lock state cannot be loaded
+        offline_lock = "locked"
     acc = "voice-user"
     if hasattr(app_mod, "_account_id"):
         try:
             acc = str(app_mod._account_id(auth))
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Account ID resolution fallback: %r", exc)
     elif isinstance(auth, dict):
         acc = str(auth.get("account_id") or auth.get("sub") or "voice-user")
     elif getattr(auth, "name", None):
         acc = str(auth.name)
 
+    approved_roots = _resolve_approved_roots(app_mod)
+    policy_version = compute_policy_version(
+        autonomy_mode=autonomy_mode,
+        operating_mode=operating_mode,
+        offline_lock=offline_lock,
+        approved_roots=approved_roots,
+    )
     return {
         "account_id": acc,
         "owner_id": acc,
@@ -116,35 +118,14 @@ def _current_policy_context(app_mod: Any, auth: Any, payload: Optional[Dict[str,
         "operating_mode": operating_mode,
         "offline_lock": offline_lock,
         "read_only": bool(body.get("read_only", False)),
-        "approved_roots": _resolve_approved_roots(app_mod, body.get("base_dir")),
+        "approved_roots": approved_roots,
+        "policy_version": policy_version,
     }
 
 
 def _map_to_canonical_tool(action_name: str, args: Dict[str, Any]) -> Tuple[str, Dict[str, Any], Optional[str]]:
-    low = (action_name or "").strip().lower()
-    mapped_tool_id, _ = _MUTATING_PC_TOOL_MAP.get(low, (low, SideEffectClass.NONE))
-    arg_val = str(args.get("arg") or args.get("path") or args.get("target") or "").strip()
-    extra_val = str(args.get("extra") or args.get("content") or "").strip()
-
-    if mapped_tool_id == "files.delete":
-        return mapped_tool_id, {"path": arg_val}, arg_val or "file:delete"
-    if mapped_tool_id == "files.move":
-        return mapped_tool_id, {"source_path": arg_val, "destination_path": extra_val or arg_val}, arg_val or "file:move"
-    if mapped_tool_id == "files.rename":
-        return mapped_tool_id, {"path": arg_val, "new_name": extra_val or "renamed"}, arg_val or "file:rename"
-    if mapped_tool_id == "files.copy":
-        return mapped_tool_id, {"source_path": arg_val, "destination_path": extra_val or arg_val}, arg_val or "file:copy"
-    if mapped_tool_id == "files.write":
-        return mapped_tool_id, {"path": arg_val, "content": extra_val, "overwrite": bool(args.get("overwrite", True))}, arg_val or "file:write"
-    if mapped_tool_id == "files.create":
-        return mapped_tool_id, {"path": arg_val}, arg_val or "file:create"
-    if mapped_tool_id == "system.run_command":
-        return mapped_tool_id, {"command": arg_val or str(args.get("command") or "")}, "local:shell"
-    if mapped_tool_id == "desktop.send_keys":
-        return mapped_tool_id, {"hwnd": int(args.get("hwnd") or 1), "binding_token": "voice-desktop-bind", "keys": arg_val or "alt+f4"}, f"window:{arg_val or 'active'}"
-    if mapped_tool_id == "system.restricted_action":
-        return mapped_tool_id, {"target": arg_val or "external", "operation": extra_val or low}, arg_val or f"voice:{low}"
-    return mapped_tool_id, dict(args), arg_val or f"voice:{low}"
+    canonical_tool, tool_args, target_binding, _ = normalize_pc_action(action_name, args)
+    return canonical_tool, tool_args, target_binding
 
 
 def evaluate_voice_action_permission(
@@ -160,7 +141,18 @@ def evaluate_voice_action_permission(
     """Evaluate any mutating/sensitive voice command through PermissionBroker + ApprovalStore."""
     broker, store = _get_broker_and_store(app_mod)
     ctx = _current_policy_context(app_mod, auth, payload)
-    canonical_tool, tool_args, target_binding = _map_to_canonical_tool(action_name, arguments)
+    try:
+        canonical_tool, tool_args, target_binding = _map_to_canonical_tool(action_name, arguments)
+    except Exception as exc:
+        return {
+            "allowed": False,
+            "decision": "deny",
+            "requires_approval": False,
+            "error_code": "validation_error",
+            "reason": str(exc),
+            "spoken_status": "Invalid action arguments",
+            "reply": f"Blocked: invalid arguments ({exc}).",
+        }
 
     task_uuid = uuid4()
     step_id = f"voice-{action_name}"
@@ -201,12 +193,15 @@ def evaluate_voice_action_permission(
                     "step_id": step_id,
                     "account_id": ctx["account_id"],
                     "tool_id": canonical_tool,
+                    "tool_version": str(getattr(pending, "tool_version", "1") or "1"),
                     "tool_args": tool_args,
                     "target_binding": target_binding,
                     "execution_location": ExecutionLocation.PAIRED_DEVICE.value,
                     "proposal_hash": pending.proposal_hash,
                     "bound_hash": pending.bound_hash,
                     "human_summary": f"Run command '{tool_args.get('command')}'",
+                    "policy_version": ctx["policy_version"],
+                    "approved_roots": ctx["approved_roots"],
                     "deferred": deferred_handler or {"kind": action_name, "arguments": arguments},
                 },
             )
@@ -258,12 +253,19 @@ def evaluate_voice_action_permission(
                     "step_id": step_id,
                     "account_id": ctx["account_id"],
                     "tool_id": canonical_tool,
+                    "tool_version": str(getattr(rec, "tool_version", "1") or "1"),
                     "tool_args": tool_args,
                     "target_binding": target_binding,
-                    "execution_location": str(decision.metadata.get("execution_location") or ExecutionLocation.CLOUD.value),
+                    "execution_location": str(
+                        getattr(rec, "execution_location", None)
+                        or decision.metadata.get("execution_location")
+                        or ExecutionLocation.CLOUD.value
+                    ),
                     "proposal_hash": rec.proposal_hash,
                     "bound_hash": rec.bound_hash,
                     "human_summary": summary,
+                    "policy_version": ctx["policy_version"],
+                    "approved_roots": ctx["approved_roots"],
                     "deferred": deferred_handler or {"kind": action_name, "arguments": arguments},
                 },
             )
@@ -286,6 +288,13 @@ def _execute_deferred_action(pending: Dict[str, Any], app_mod: Any, auth: Any, b
     deferred = dict(pending.get("deferred") or {})
     kind = str(deferred.get("kind") or "")
     args = dict(deferred.get("arguments") or {})
+    roots = list(pending.get("approved_roots") or _resolve_approved_roots(app_mod))
+    safe_base: Optional[str] = None
+    if base_dir:
+        try:
+            safe_base = str(PathSafetyGuard(roots).resolve_and_validate(str(base_dir), must_exist=None))
+        except PathSafetyError:
+            safe_base = None
     if kind == "send_message":
         from sunday.channels.gateway import get_channel_gateway
 
@@ -303,7 +312,7 @@ def _execute_deferred_action(pending: Dict[str, Any], app_mod: Any, auth: Any, b
 
         res = execute_fast_screen_command(str(args.get("command") or ""), dry_run=bool(args.get("dry_run", False)))
         return {"ok": bool(res.get("handled_fast")), "summary": res.get("summary") or "Completed.", "result": res}
-    res = execute_pc_tool(kind, {"arg": args.get("arg") or args.get("path") or "", "extra": args.get("extra") or ""}, base_dir=base_dir)
+    res = execute_pc_tool(kind, args, base_dir=safe_base, approved_roots=roots)
     return {"ok": bool(res.get("ok") or res.get("handled_fast")), "summary": res.get("summary") or "Completed.", "result": res}
 
 
@@ -387,9 +396,15 @@ async def route_full_assistant_voice_command(
     session_id: str = "voice-orb",
 ) -> Optional[Dict[str, Any]]:
     """Route natural-language commands to Sunday's full assistant subsystems with Permission Broker enforcement."""
-    base_dir = payload.get("base_dir")
+    raw_base_dir = payload.get("base_dir")
     dry_run = not bool(payload.get("execute_actions", True))
     ctx = _current_policy_context(app_mod, auth, payload)
+    base_dir: Optional[str] = None
+    if raw_base_dir:
+        try:
+            base_dir = str(PathSafetyGuard(ctx["approved_roots"]).resolve_and_validate(str(raw_base_dir), must_exist=None))
+        except PathSafetyError:
+            base_dir = None
 
     # 1. Resolve pending hash-bound approval first when the user answers it explicitly
     pending_app = voice_session_manager.get_pending_approval(session_id)
@@ -400,8 +415,8 @@ async def route_full_assistant_voice_command(
         if parsed["approval_response"] == "reject":
             try:
                 store.reject(app_uuid, task_id=task_uuid, actor=ctx["account_id"], reason="voice_rejected")
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Approval reject cleanup failed: %r", exc)
             voice_session_manager.clear_pending_approval(session_id)
             return {
                 "handled": True,
@@ -411,14 +426,16 @@ async def route_full_assistant_voice_command(
                 "reply": "Cancelled. No changes were made.",
             }
 
-        # Explicit voice approval -> approve + verify_and_consume exact bound hash
+        # Explicit voice approval -> verify policy snapshot unchanged, approve + verify_and_consume exact bound hash
         try:
+            if pending_app.get("policy_version") and pending_app.get("policy_version") != ctx["policy_version"]:
+                raise ValueError("Policy state changed since approval was requested; please re-request")
             approved = store.approve(app_uuid, task_id=task_uuid, actor=ctx["account_id"], client_id="voice-orb")
             store.verify_and_consume(
                 approval_id=approved.approval_id,
                 approval_receipt=approved.approval_receipt,
                 tool_id=pending_app["tool_id"],
-                tool_version="1",
+                tool_version=str(pending_app.get("tool_version") or "1"),
                 arguments=pending_app["tool_args"],
                 target_binding=pending_app["target_binding"],
                 account_id=pending_app["account_id"],
@@ -464,8 +481,8 @@ async def route_full_assistant_voice_command(
             _, store = _get_broker_and_store(app_mod)
             try:
                 store.reject(UUID(pending_app["approval_id"]), task_id=UUID(pending_app["task_id"]), actor=ctx["account_id"], reason="voice_cancelled")
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Voice cancel approval reject failed: %r", exc)
             voice_session_manager.clear_pending_approval(session_id)
         active_tid = voice_session_manager.get_active_task(session_id)
         cancelled_task_id = None
@@ -473,8 +490,8 @@ async def route_full_assistant_voice_command(
             try:
                 await app_mod.get_orchestrator().cancel(UUID(active_tid))
                 cancelled_task_id = active_tid
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Voice cancel orchestrator task failed: %r", exc)
             voice_session_manager.clear_active_task(session_id)
         return {
             "handled": True,
@@ -641,7 +658,7 @@ async def route_full_assistant_voice_command(
         )
         if not gate.get("allowed"):
             return {"handled": True, "action": "permission_gated", **gate}
-        res = execute_pc_tool("delete_path", {"arg": resolved_target}, dry_run=dry_run, base_dir=base_dir)
+        res = execute_pc_tool("delete_path", {"arg": resolved_target}, dry_run=dry_run, base_dir=base_dir, approved_roots=ctx["approved_roots"])
         voice_session_manager.record_turn(session_id, raw_transcript, res["summary"], entities=[resolved_target])
         return {"handled": True, "action": "delete_path", "execution": res, "spoken_status": "Deleted file", "reply": res["summary"]}
 
@@ -659,7 +676,7 @@ async def route_full_assistant_voice_command(
         )
         if not gate.get("allowed"):
             return {"handled": True, "action": "permission_gated", **gate}
-        res = execute_pc_tool("run_command", {"arg": cmd_str}, dry_run=dry_run, base_dir=base_dir)
+        res = execute_pc_tool("run_command", {"arg": cmd_str}, dry_run=dry_run, base_dir=base_dir, approved_roots=ctx["approved_roots"])
         return {"handled": True, "action": "run_command", "execution": res, "spoken_status": "Ran command", "reply": res["summary"]}
 
     m_org = re.match(r"^organize\s+(?:the\s+)?(?:folder|directory)\s+(.+?)[.!?]*$", resolved_cmd, re.IGNORECASE)

@@ -77,7 +77,11 @@ def test_migration_chain_integrity():
     script = ScriptDirectory.from_config(cfg)
 
     heads = script.get_heads()
-    assert heads == ["0014_remediation_evidence"], f"Expected single 0014 head, got {heads}"
+    assert heads == ["0015_device_dispatch_payload"], f"Expected single 0015 head, got {heads}"
+
+    rev_0015 = script.get_revision("0015_device_dispatch_payload")
+    assert rev_0015 is not None
+    assert rev_0015.down_revision == "0014_remediation_evidence"
 
     rev_0014 = script.get_revision("0014_remediation_evidence")
     assert rev_0014 is not None

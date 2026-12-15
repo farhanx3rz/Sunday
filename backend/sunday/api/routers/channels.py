@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional
 import importlib
+import json
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from sunday.channels import get_channel_gateway
-from sunday.core.security import require_auth
+from sunday.core.security import require_auth, require_scope
 from sunday.devices.push import get_push_service
 
 router = APIRouter(tags=["channels"])
@@ -87,7 +88,7 @@ async def list_channels(auth: Any = Depends(require_auth)) -> Dict[str, Any]:
 async def configure_channel(
     channel_id: str,
     payload: ChannelConfigureRequest,
-    auth: Any = Depends(require_auth),
+    auth: Any = Depends(require_scope("desktop", "admin")),
 ) -> Dict[str, Any]:
     res = get_channel_gateway().configure_channel(
         channel_id,
@@ -112,7 +113,7 @@ async def list_channel_pairings(
 async def approve_channel_pairing(
     channel_id: str,
     payload: ChannelPairingDecisionRequest,
-    auth: Any = Depends(require_auth),
+    auth: Any = Depends(require_scope("desktop", "admin")),
 ) -> Dict[str, Any]:
     res = get_channel_gateway().approve_pairing(channel_id, payload.pairing_code, _account_name(auth))
     if not res.get("approved"):
@@ -124,7 +125,7 @@ async def approve_channel_pairing(
 async def reject_channel_pairing(
     channel_id: str,
     payload: ChannelPairingDecisionRequest,
-    auth: Any = Depends(require_auth),
+    auth: Any = Depends(require_scope("desktop", "admin")),
 ) -> Dict[str, Any]:
     res = get_channel_gateway().reject_pairing(channel_id, payload.pairing_code)
     if not res.get("rejected"):
@@ -136,13 +137,14 @@ async def reject_channel_pairing(
 async def send_channel_message(
     channel_id: str,
     payload: ChannelSendRequest,
-    auth: Any = Depends(require_auth),
+    auth: Any = Depends(require_scope("desktop", "admin")),
 ) -> Dict[str, Any]:
     res = get_channel_gateway().send_outbound(
         channel_id,
         payload.chat_id,
         payload.text,
         reply_to_message_id=payload.reply_to_message_id,
+        require_delivery_target=True,
     )
     if not res.get("sent"):
         status = 403 if res.get("error") == "offline_lock_blocked" else 400
@@ -161,19 +163,37 @@ async def list_channel_outbound(
 @router.post("/channels/{channel_id}/webhook")
 async def channel_webhook(
     channel_id: str,
-    payload: Dict[str, Any],
     request: Request,
-    auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
+    raw_body = await request.body()
+    try:
+        payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+    except Exception:
+        raise HTTPException(status_code=400, detail={"accepted": False, "error": "invalid_json"})
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail={"accepted": False, "error": "invalid_payload_type"})
+
     secret_header = (
         request.headers.get("x-telegram-bot-api-secret-token")
         or request.headers.get("x-webhook-secret")
         or request.headers.get("x-hub-signature-256")
         or request.headers.get("x-slack-signature")
     )
-    res = get_channel_gateway().handle_inbound(channel_id, payload, secret_token=secret_header)
+    res = get_channel_gateway().handle_inbound(
+        channel_id,
+        payload,
+        secret_token=secret_header,
+        raw_body=raw_body,
+        headers=dict(request.headers),
+        require_webhook_secret=True,
+    )
     if not res.get("accepted"):
-        status = 403 if res.get("error") in {"sender_not_allowlisted", "invalid_webhook_secret"} else 400
+        status = (
+            403
+            if res.get("error")
+            in {"sender_not_allowlisted", "invalid_webhook_secret", "webhook_secret_not_configured"}
+            else 400
+        )
         raise HTTPException(status_code=status, detail=res)
     return res
 

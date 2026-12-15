@@ -7,6 +7,7 @@ import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { resolveTone, type Point2D } from './drawEngine2D'
 import { CLICKY_HAND_FONT, ClickyWhiteboardCard } from './ClickyWhiteboardCard'
 import { foleyAudio } from './foleyAudio'
+import { apiClient } from '../services/apiClient'
 import {
   buildKernelGeometry,
   compileFigure3DProgram,
@@ -1180,7 +1181,7 @@ function buildPartGeometry(part: FigurePartSpec, isFramed: boolean): { geo: THRE
             return target.set(helixR * Math.cos(a), -helixH / 2 + helixH * t, helixR * Math.sin(a))
           }
         }
-        pieces.push(new THREE.TubeGeometry(new StrandCurve(), Math.max(36, Math.round(coils * 28)), wire, 12, false))
+        pieces.push(new THREE.TubeGeometry(new (StrandCurve as unknown as new () => THREE.Curve<THREE.Vector3>)(), Math.max(36, Math.round(coils * 28)), wire, 12, false))
       }
       if (rungs > 0) {
         const yVec = new THREE.Vector3(0, 1, 0)
@@ -1211,7 +1212,7 @@ function buildPartGeometry(part: FigurePartSpec, isFramed: boolean): { geo: THRE
           return target.set(r * Math.cos(a), -h / 2 + h * t, r * Math.sin(a))
         }
       }
-      return { geo: orientGeometryAxis(new THREE.TubeGeometry(new HelixCurve(), Math.round(coils * 28), wire, 12, false), axis, 'y') }
+      return { geo: orientGeometryAxis(new THREE.TubeGeometry(new (HelixCurve as unknown as new () => THREE.Curve<THREE.Vector3>)(), Math.round(coils * 28), wire, 12, false), axis, 'y') }
     }
     case 'gear': {
       const teeth = Math.max(6, Math.min(64, Math.round(Number(part.teeth ?? 14))))
@@ -2741,18 +2742,19 @@ export const Stage3DOverlay: React.FC<Stage3DProps> = ({
       critiqueAbortRef.current = ctrl
       const timeoutId = window.setTimeout(() => ctrl.abort(), 20000)
       setRefiningVisual(true)
-      void fetch('http://127.0.0.1:8000/companion/refine-figure3d', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: ctrl.signal,
-        body: JSON.stringify({
-          id,
-          title: title || headline || id,
-          code: effectiveCode || '',
-          data_uri: dataUri,
-          node_count: activeCompiled?.nodes.length || 0,
-        }),
-      })
+      void apiClient
+        .request('/companion/refine-figure3d', {
+          method: 'POST',
+          signal: ctrl.signal,
+          skipUnauthorizedHandler: true,
+          body: JSON.stringify({
+            id,
+            title: title || headline || id,
+            code: effectiveCode || '',
+            data_uri: dataUri,
+            node_count: activeCompiled?.nodes.length || 0,
+          }),
+        })
         .then((res) => (res.ok ? res.json() : null))
         .then((data: { refined?: boolean; code?: string } | null) => {
           if (ctrl.signal.aborted || !isMountedRef.current) return
@@ -2848,22 +2850,24 @@ export const Stage3DOverlay: React.FC<Stage3DProps> = ({
 
         const dataUri = snap.toDataURL('image/png')
         if (import.meta.env.DEV) {
-          void fetch('http://127.0.0.1:8000/companion/debug-render', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              id: `${id}_${tagSuffix}`,
-              title: title || headline || id,
-              kind: hasProgram ? 'figure3d_program' : 'figure3d_parts',
-              data_uri: dataUri,
-              code: effectiveCode || '',
-              node_count: hasProgram ? activeCompiled?.nodes.length || 0 : safeParts.length,
-              error: activeCompiled?.error || null,
-              warnings: activeCompiled?.warnings || [],
-              width: snap.width,
-              height: snap.height,
-            }),
-          }).catch(() => {})
+          void apiClient
+            .request('/companion/debug-render', {
+              method: 'POST',
+              skipUnauthorizedHandler: true,
+              body: JSON.stringify({
+                id: `${id}_${tagSuffix}`,
+                title: title || headline || id,
+                kind: hasProgram ? 'figure3d_program' : 'figure3d_parts',
+                data_uri: dataUri,
+                code: effectiveCode || '',
+                node_count: hasProgram ? activeCompiled?.nodes.length || 0 : safeParts.length,
+                error: activeCompiled?.error || null,
+                warnings: activeCompiled?.warnings || [],
+                width: snap.width,
+                height: snap.height,
+              }),
+            })
+            .catch(() => {})
         }
         return dataUri
       } catch {
@@ -3036,12 +3040,24 @@ export const Stage3DOverlay: React.FC<Stage3DProps> = ({
           const pairs = Object.entries(activeCompiled.readoutState.values)
           if (pairs.length > 0) {
             readoutRef.current.style.display = 'flex'
-            readoutRef.current.innerHTML = pairs
-              .map(
-                ([k, v]) =>
-                  `<div style="display:flex;gap:6px;align-items:baseline"><span style="opacity:0.68;font-size:11px">${k.replace(/</g, '&lt;')}</span><span style="font-weight:700;font-size:12.5px">${v.replace(/</g, '&lt;')}</span></div>`,
-              )
-              .join('')
+            const nodes = pairs.map(([k, v]) => {
+              const row = document.createElement('div')
+              row.style.display = 'flex'
+              row.style.gap = '6px'
+              row.style.alignItems = 'baseline'
+              const keyEl = document.createElement('span')
+              keyEl.style.opacity = '0.68'
+              keyEl.style.fontSize = '11px'
+              keyEl.textContent = k
+              const valEl = document.createElement('span')
+              valEl.style.fontWeight = '700'
+              valEl.style.fontSize = '12.5px'
+              valEl.textContent = v
+              row.appendChild(keyEl)
+              row.appendChild(valEl)
+              return row
+            })
+            readoutRef.current.replaceChildren(...nodes)
           } else {
             readoutRef.current.style.display = 'none'
           }
@@ -3583,22 +3599,24 @@ export const Stage3DOverlay: React.FC<Stage3DProps> = ({
   useEffect(() => {
     if (!compileError || !import.meta.env.DEV) return
     if (typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent)) return
-    void fetch('http://127.0.0.1:8000/companion/debug-render', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        id: `${id}_error`,
-        title: title || headline || id,
-        kind: 'figure3d_error',
-        data_uri: '',
-        code: code || '',
-        node_count: 0,
-        error: compileError,
-        warnings: compiledProgram?.warnings || [],
-        width,
-        height: stageH,
-      }),
-    }).catch(() => {})
+    void apiClient
+      .request('/companion/debug-render', {
+        method: 'POST',
+        skipUnauthorizedHandler: true,
+        body: JSON.stringify({
+          id: `${id}_error`,
+          title: title || headline || id,
+          kind: 'figure3d_error',
+          data_uri: '',
+          code: code || '',
+          node_count: 0,
+          error: compileError,
+          warnings: compiledProgram?.warnings || [],
+          width,
+          height: stageH,
+        }),
+      })
+      .catch(() => {})
   }, [compileError, id, title, headline, code, compiledProgram, width, stageH])
 
   if (!hasProgram && (!parts || parts.length === 0)) {

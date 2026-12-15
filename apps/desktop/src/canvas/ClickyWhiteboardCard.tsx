@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Pin } from 'lucide-react'
 import { AnimatedPenStroke } from './AnimatedPenStroke'
+import { apiClient } from '../services/apiClient'
 import {
   catmullRom,
   handBowSegments,
@@ -470,19 +471,21 @@ export const ClickyWhiteboardCard: React.FC<ClickyWhiteboardCardProps> = ({
               ctx.drawImage(img, 0, topOffset, cw, svgH)
               const dataUri = c.toDataURL('image/png')
               if (import.meta.env.DEV) {
-                void fetch('http://127.0.0.1:8000/companion/debug-render', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({
-                    id: `board_${id}`,
-                    title: displayHeadline || title || id,
-                    kind: 'board',
-                    data_uri: dataUri,
-                    node_count: layoutElements.length,
-                    width: Math.round(cw),
-                    height: Math.round(ch),
-                  }),
-                }).catch(() => {})
+                void apiClient
+                  .request('/companion/debug-render', {
+                    method: 'POST',
+                    skipUnauthorizedHandler: true,
+                    body: JSON.stringify({
+                      id: `board_${id}`,
+                      title: displayHeadline || title || id,
+                      kind: 'board',
+                      data_uri: dataUri,
+                      node_count: layoutElements.length,
+                      width: Math.round(cw),
+                      height: Math.round(ch),
+                    }),
+                  })
+                  .catch(() => {})
               }
             }
           } finally {
@@ -1026,7 +1029,7 @@ export const ClickyWhiteboardCard: React.FC<ClickyWhiteboardCardProps> = ({
               }
 
               if (kind === 'circle' || kind === 'ring') {
-                const r = Number(el.r ?? Math.min(ew, eh) / 2 ?? 28)
+                const r = Number(el.r ?? Math.min(ew, eh) / 2) || 28
                 const sCol = strokeColor(el.stroke || el.tone, '#2B7FFF')
                 const fCol = el.fill ? fillColor(el.fill, 'transparent') : 'transparent'
                 const pts = wobblyEllipsePoints(ex + r, ey + r, r, r, `${id}-c-${idx}`, true)

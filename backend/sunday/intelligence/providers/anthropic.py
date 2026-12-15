@@ -206,9 +206,6 @@ class AnthropicProvider(ProviderAdapter):
                 message="API key not configured",
             )
 
-        kwargs.pop("images", None)
-        kwargs.pop("hints", None)
-        kwargs.pop("task_id", None)
         headers = self._get_headers()
         try:
             async with httpx.AsyncClient(timeout=5.0) as client:
@@ -266,9 +263,6 @@ class AnthropicProvider(ProviderAdapter):
         key = self._resolve_api_key()
         if not key:
             return []
-        kwargs.pop("images", None)
-        kwargs.pop("hints", None)
-        kwargs.pop("task_id", None)
         headers = self._get_headers()
         try:
             async with httpx.AsyncClient(timeout=5.0) as client:

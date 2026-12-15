@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "overlays-capability",
+  "description": "Minimal capabilities for overlay windows (orb, ring, notch, canvas, dock)",
+  "windows": ["orb", "ring", "notch", "canvas", "dock"],
+  "permissions": [
+    "core:event:default",
+    "core:window:default"
+  ]
+}

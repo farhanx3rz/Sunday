@@ -151,17 +151,20 @@ export const MessageScrollerButton: React.FC<
 }
 
 export const Message: React.FC<
-  React.HTMLAttributes<HTMLDivElement> & { align?: 'start' | 'end' }
-> = ({ className, align = 'start', ...props }) => (
-  <div
-    className={cn(
-      'flex w-full',
-      align === 'end' ? 'justify-end' : 'justify-start',
-      className,
-    )}
-    {...props}
-  />
-)
+  React.HTMLAttributes<HTMLDivElement> & { align?: 'start' | 'end'; variant?: 'user' | 'assistant' }
+> = ({ className, align, variant, ...props }) => {
+  const effAlign = align ?? (variant === 'user' ? 'end' : 'start')
+  return (
+    <div
+      className={cn(
+        'flex w-full',
+        effAlign === 'end' ? 'justify-end' : 'justify-start',
+        className,
+      )}
+      {...props}
+    />
+  )
+}
 
 export const MessageContent: React.FC<
   React.HTMLAttributes<HTMLDivElement> & { align?: 'start' | 'end' }
@@ -198,12 +201,12 @@ export const MessageFooter: React.FC<React.HTMLAttributes<HTMLDivElement>> = ({
 
 export const Bubble: React.FC<
   React.HTMLAttributes<HTMLDivElement> & {
-    variant?: 'default' | 'secondary' | 'muted' | 'outline'
+    variant?: 'default' | 'secondary' | 'muted' | 'outline' | 'user' | 'assistant'
     align?: 'start' | 'end'
   }
 > = ({ className, variant = 'secondary', align = 'start', ...props }) => {
   const variantClass =
-    variant === 'default'
+    variant === 'default' || variant === 'user'
       ? 'bg-secondary border-white/[0.12] text-foreground'
       : variant === 'muted'
         ? 'bg-sidebar border-border text-foreground'

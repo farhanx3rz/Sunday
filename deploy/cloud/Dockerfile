@@ -11,29 +11,7 @@ WORKDIR /app
 
 COPY backend /app/backend
 
-RUN pip install --no-cache-dir \
-    fastapi \
-    "uvicorn[standard]" \
-    "sqlalchemy[asyncio]" \
-    asyncpg \
-    psycopg2-binary \
-    pgvector \
-    aiosqlite \
-    alembic \
-    pydantic \
-    pydantic-settings \
-    PyJWT \
-    cryptography \
-    httpx \
-    websockets \
-    python-multipart \
-    pypdf \
-    reportlab \
-    beautifulsoup4 \
-    python-docx \
-    openpyxl \
-    python-pptx \
-    Pillow
+RUN pip install --no-cache-dir -r /app/backend/requirements.txt
 
 RUN useradd --create-home --shell /usr/sbin/nologin sunday && chown -R sunday:sunday /app
 USER sunday

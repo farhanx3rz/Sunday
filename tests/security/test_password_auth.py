@@ -6,6 +6,7 @@ from sunday.api.app import app
 from sunday.core.security import (
     auth_rate_limiter,
     password_auth_manager,
+    pin_rate_limiter,
     token_store,
 )
 
@@ -16,11 +17,13 @@ class TestPasswordAndQuickPinAuth:
     def setup_method(self):
         token_store.clear()
         auth_rate_limiter.clear()
+        pin_rate_limiter.clear()
         password_auth_manager.reset()
 
     def teardown_method(self):
         token_store.clear()
         auth_rate_limiter.clear()
+        pin_rate_limiter.clear()
         password_auth_manager.reset()
 
     def test_first_time_password_setup_and_login_flow(self):
@@ -85,7 +88,7 @@ class TestPasswordAndQuickPinAuth:
         )
         assert pin_res.status_code == 200
         pin = pin_res.json()["pin"]
-        assert len(pin) == 6
+        assert len(pin) == 8
         assert pin.isdigit()
 
         st = client.get("/auth/password-status").json()
@@ -94,7 +97,7 @@ class TestPasswordAndQuickPinAuth:
         # Hyphenated entry also works cleanly on mobile
         pin_login = client.post(
             "/auth/login",
-            json={"password": f"{pin[:3]}-{pin[3:]}", "device_name": "Pixel 9"},
+            json={"password": f"{pin[:4]}-{pin[4:]}", "device_name": "Pixel 9"},
         )
         assert pin_login.status_code == 200
         assert pin_login.json()["auth_method"] == "quick_pin"
@@ -102,6 +105,23 @@ class TestPasswordAndQuickPinAuth:
         # Single-use enforcement: replay fails
         replay = client.post("/auth/login", json={"password": pin})
         assert replay.status_code == 401
+
+        # 3 failed PIN attempts invalidate the active PIN
+        pin_rate_limiter.clear()
+        auth_rate_limiter.clear()
+        pin_res2 = client.post(
+            "/auth/quick-pin",
+            headers={"Authorization": f"Bearer {seed_token}"},
+        )
+        assert pin_res2.status_code == 200
+        pin2 = pin_res2.json()["pin"]
+        for _ in range(3):
+            bad_pin = client.post("/auth/login", json={"password": "00000000"})
+            assert bad_pin.status_code in {401, 429}
+        auth_rate_limiter.clear()
+        pin_rate_limiter.clear()
+        invalidated = client.post("/auth/login", json={"password": pin2})
+        assert invalidated.status_code == 401
 
     def test_token_fallback_and_rate_limiting_and_lan_cors(self):
         api_token = token_store.generate_token("desktop", scope="desktop")
@@ -116,15 +136,17 @@ class TestPasswordAndQuickPinAuth:
         assert tok_login.json()["token"] == api_token
         assert password_auth_manager.is_password_configured() is False
 
-        # Private LAN CORS origin allowed; arbitrary remote origin blocked
-        ok_cors = client.options(
+        # Private LAN CORS origin & remote origin are both blocked by default (explicit allowlist only)
+        lan_cors = client.options(
             "/auth/password-status",
             headers={
                 "Origin": "http://192.168.1.42:5174",
                 "Access-Control-Request-Method": "GET",
             },
         )
-        assert ok_cors.headers.get("access-control-allow-origin") == "http://192.168.1.42:5174"
+        assert "access-control-allow-origin" not in {
+            k.lower(): v for k, v in lan_cors.headers.items()
+        }
 
         evil_cors = client.options(
             "/auth/password-status",
@@ -145,10 +167,15 @@ class TestPasswordAndQuickPinAuth:
         locked = client.post("/auth/login", json={"password": "correct-secret"})
         assert locked.status_code == 429
 
-    def test_pairing_code_redeem_sets_password_and_validate_accepts_password(self):
+    def test_pairing_code_redeem_sets_password_and_validate_accepts_password(self, monkeypatch):
+        monkeypatch.setenv("SUNDAY_DESKTOP_IPC_SECRET", "test-ipc-secret-123")
         gen_res = client.post(
             "/auth/generate-pairing-code",
-            headers={"host": "127.0.0.1:8000", "origin": "http://127.0.0.1:5173"},
+            headers={
+                "host": "127.0.0.1:8000",
+                "origin": "http://127.0.0.1:5173",
+                "X-Sunday-Provisioning-Secret": "test-ipc-secret-123",
+            },
         )
         assert gen_res.status_code == 200
         code = gen_res.json()["pairing_code"]
@@ -195,7 +222,8 @@ class TestPasswordAndQuickPinAuth:
         )
         assert sys_res.status_code == 200
 
-    def test_change_password_endpoint_and_lockout_clear(self):
+    def test_change_password_endpoint_and_lockout_clear(self, monkeypatch):
+        monkeypatch.setenv("SUNDAY_DESKTOP_IPC_SECRET", "test-ipc-secret-123")
         password_auth_manager.set_password("initial-pass-1")
 
         # Trigger 429 lockout via repeated wrong login attempts
@@ -220,7 +248,11 @@ class TestPasswordAndQuickPinAuth:
 
         gen_res = client.post(
             "/auth/generate-pairing-code",
-            headers={"host": "127.0.0.1:8000", "origin": "http://127.0.0.1:5173"},
+            headers={
+                "host": "127.0.0.1:8000",
+                "origin": "http://127.0.0.1:5173",
+                "X-Sunday-Provisioning-Secret": "test-ipc-secret-123",
+            },
         )
         assert gen_res.status_code == 200
         pair_res = client.post(

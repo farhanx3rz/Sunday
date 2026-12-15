@@ -247,7 +247,7 @@ export function LineLoadingSweep({
   const yScale = scaleLinear().domain([0, 100]).range([innerHeight, 0]);
   const points = heights.map((value, index) => ({ index, value }));
   const getX = (d: { index: number }) => xScale(d.index);
-  const getY = (d: { value: number }) => yScale(d.value);
+  const getY = (d: { index: number; value?: number }) => yScale(Number(d.value ?? 0));
 
   const silhouette = (
     <>

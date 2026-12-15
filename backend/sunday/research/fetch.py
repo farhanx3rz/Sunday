@@ -115,8 +115,33 @@ class ResearchFetcher:
             content_hash=compute_content_hash(raw_bytes),
         )
 
+    @staticmethod
+    def _build_pinned_request(
+        url: str,
+        resolved_ips: List[str],
+        *,
+        use_pinning: bool,
+    ) -> tuple[str, Dict[str, str], Optional[Dict[str, Any]]]:
+        headers: Dict[str, str] = {"User-Agent": "SundayResearchBot/1.0 (+local-verified)"}
+        if not use_pinning or not resolved_ips:
+            return url, headers, None
+        parsed = urlparse(url)
+        orig_host = parsed.hostname or ""
+        if not orig_host:
+            return url, headers, None
+        ip_str = str(resolved_ips[0]).strip()
+        ip_host = f"[{ip_str}]" if (":" in ip_str and not ip_str.startswith("[")) else ip_str
+        port = parsed.port
+        netloc = f"{ip_host}:{port}" if port else ip_host
+        pinned_url = parsed._replace(netloc=netloc).geturl()
+        headers["Host"] = f"{orig_host}:{port}" if port else orig_host
+        extensions: Optional[Dict[str, Any]] = None
+        if (parsed.scheme or "").lower() == "https":
+            extensions = {"sni_hostname": orig_host.encode("ascii")}
+        return pinned_url, headers, extensions
+
     async def _fetch_http(self, url: str, *, budget: ResearchBudget) -> FetchResult:
-        current_url, _ = self.network_guard.validate_url(
+        current_url, resolved_ips = self.network_guard.validate_url(
             url,
             resolve_dns=self.resolve_dns,
             require_network_policy=self.require_network_policy,
@@ -130,13 +155,16 @@ class ResearchFetcher:
         if self._transport is not None:
             client_kwargs["transport"] = self._transport
 
+        use_pinning = self._transport is None
         async with httpx.AsyncClient(**client_kwargs) as client:
             for hop in range(budget.max_redirects + 1):
-                async with client.stream(
-                    "GET",
-                    current_url,
-                    headers={"User-Agent": "SundayResearchBot/1.0 (+local-verified)"},
-                ) as resp:
+                req_url, req_headers, req_extensions = self._build_pinned_request(
+                    current_url, resolved_ips, use_pinning=use_pinning
+                )
+                stream_kwargs: Dict[str, Any] = {"headers": req_headers}
+                if req_extensions is not None:
+                    stream_kwargs["extensions"] = req_extensions
+                async with client.stream("GET", req_url, **stream_kwargs) as resp:
                     if 300 <= resp.status_code < 400:
                         location = resp.headers.get("location")
                         if not location:
@@ -151,7 +179,7 @@ class ResearchFetcher:
                             )
                         next_url = urljoin(current_url, location.strip())
                         # Critical SSRF check: validate every redirect target before connecting
-                        validated_next, _ = self.network_guard.validate_url(
+                        validated_next, resolved_ips = self.network_guard.validate_url(
                             next_url,
                             resolve_dns=self.resolve_dns,
                             require_network_policy=self.require_network_policy,

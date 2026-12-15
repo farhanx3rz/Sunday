@@ -19,6 +19,10 @@ export const buttonVariants = cva(
           'bg-destructive/15 text-[#f28b8f] border border-destructive/30 hover:bg-destructive/25 hover:text-white active:scale-[0.98]',
         accent:
           'bg-accent text-accent-foreground border border-transparent hover:bg-[#f8c35c] active:scale-[0.98]',
+        positive:
+          'bg-positive/15 text-positive border border-positive/30 hover:bg-positive/25 active:scale-[0.98]',
+        online:
+          'bg-online/15 text-online border border-online/30 hover:bg-online/25 active:scale-[0.98]',
       },
       size: {
         default: 'h-9 px-4 text-[13px]',

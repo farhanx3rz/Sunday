@@ -347,7 +347,7 @@ def test_8_coding_sandbox_profiles_and_skill_promotion(tmp_path: Path) -> None:
     cmd = sandbox.build_run_command(workspace_root=str(tmp_path), command=["pytest", "-q"])
     assert "--network=none" in cmd["argv"]
     assert "--cap-drop=ALL" in cmd["argv"]
-    assert "--security-opt=no-new-privileges" in cmd["argv"]
+    assert "--security-opt=no-new-privileges:true" in cmd["argv"]
 
     with pytest.raises(PathSafetyError):
         sandbox.build_run_command(workspace_root=str(tmp_path / ".." / "escape"), command=["pytest"])

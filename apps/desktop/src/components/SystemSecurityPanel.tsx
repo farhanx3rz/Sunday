@@ -171,8 +171,8 @@ export const SystemSecurityPanel: React.FC<SystemSecurityPanelProps> = ({
   const handleSavePassword = async (e: React.FormEvent) => {
     e.preventDefault()
     const clean = newPassword.trim()
-    if (clean.length < 4 || !authenticated) {
-      setPasswordError('Password must be at least 4 characters long.')
+    if (clean.length < 8 || !authenticated) {
+      setPasswordError('Password must be at least 8 characters long.')
       return
     }
     setSavingPassword(true)
@@ -210,7 +210,7 @@ export const SystemSecurityPanel: React.FC<SystemSecurityPanelProps> = ({
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) {
-        setPasswordError(data.detail || 'Failed to generate 6-digit phone PIN.')
+        setPasswordError(data.detail || 'Failed to generate 8-digit phone PIN.')
         return
       }
       setQuickPinInfo(data)

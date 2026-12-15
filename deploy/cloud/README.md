@@ -3,9 +3,9 @@
 ## Architecture Summary
 
 - **Cloud Core (`backend/sunday/`)** is the canonical authority for accounts, tasks, plans, approvals, model routing, and device leases.
-- **PostgreSQL** (`0011_personal_self_awareness` head, `pgvector 0.5.1`) stores all canonical task, memory, personal profile, capability, approval, device, lease, and deduplicated receipt records.
+- **PostgreSQL** (`0015_device_dispatch_payload` head, `pgvector 0.5.1`) stores all canonical task, memory, personal profile, capability, approval, device, lease, and deduplicated receipt records.
 - **Desktop (`apps/desktop/`)** is a thin authenticated UI client (Tauri + React) connecting over HTTPS/WSS in production or loopback HTTP/WS in local development.
-- **PC Worker (`apps/pc-worker/`)** is a least-privilege Windows agent (`sunday-pc-worker.exe`) connecting **outbound** over TLS/WSS (`/devices/connect`). It exposes 16 registered capabilities (`worker.diagnostics`, `system.run_command`, and 14 `files.*` local filesystem/document tools), opens no inbound ports, stores no provider secrets (stripping Core secrets via `_scrubbed_worker_env()`), and maintains a bounded Fernet/DPAPI-encrypted disk cache (`worker_cache_<device_id>.enc`) for crash recovery.
+- **PC Worker (`apps/pc-worker/`)** is a least-privilege Windows agent (`sunday-pc-worker.exe`) connecting **outbound** over TLS/WSS (`/devices/connect`). It exposes 48 registered capabilities (`15` Filesystem, `14` Browser, `13` Desktop UIA, `4` Vision + `worker.diagnostics` & `system.run_command`), opens no inbound ports, stores no provider secrets (stripping Core secrets via `_scrubbed_worker_env()`), and maintains a bounded Fernet/DPAPI-encrypted disk cache (`worker_cache_<device_id>.enc`) for crash recovery.
 
 ## Cloud Core Deployment
 

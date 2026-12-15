@@ -10,6 +10,8 @@ import base64
 import hashlib
 import json
 import os
+import secrets as _secrets
+import sys
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
@@ -51,8 +53,10 @@ class EncryptedCredentialStore:
     """Thread-safe Fernet-encrypted file store for provider API keys (supports stacked keys)."""
 
     _lock = threading.Lock()
-    _SALT = b"sunday-provider-credentials-v1"
-    _fernet_cache: Dict[bytes, Fernet] = {}
+    _LEGACY_SALT = b"sunday-provider-credentials-v1"
+    _V2_ITERATIONS = 200_000
+    _CRED_TARGET = "Sunday/ProviderVaultMasterKey"
+    _fernet_cache: Dict[Tuple[bytes, bytes, int], Fernet] = {}
     _payload_cache: Optional[Tuple[str, bytes, int, int, str]] = None
 
     @classmethod
@@ -60,45 +64,186 @@ class EncryptedCredentialStore:
         configured = os.environ.get("SUNDAY_CREDENTIALS_FILE")
         if configured:
             return Path(configured)
+        return Path.home() / ".sunday" / "provider_credentials.enc"
+
+    @classmethod
+    def _legacy_credentials_path(cls) -> Optional[Path]:
+        if os.environ.get("SUNDAY_CREDENTIALS_FILE"):
+            return None
         return Path(os.getcwd()) / "sunday_provider_credentials.enc"
 
     @classmethod
-    def _build_fernet(cls) -> Fernet:
-        raw_secret = (config.secret_settings.secret_key or "dev-secret-change-in-production").encode("utf-8")
-        cached = cls._fernet_cache.get(raw_secret)
+    def _should_use_wincred(cls) -> bool:
+        if sys.platform != "win32":
+            return False
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            return False
+        if os.environ.get("SUNDAY_VAULT_USE_KEYRING", "1").strip().lower() in {"0", "false", "no"}:
+            return False
+        return True
+
+    @classmethod
+    def _get_or_create_wincred_master_key(cls, *, create: bool = True) -> Optional[bytes]:
+        if not cls._should_use_wincred():
+            return None
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class FILETIME(ctypes.Structure):
+                _fields_ = [("dwLowDateTime", wintypes.DWORD), ("dwHighDateTime", wintypes.DWORD)]
+
+            class CREDENTIALW(ctypes.Structure):
+                _fields_ = [
+                    ("Flags", wintypes.DWORD),
+                    ("Type", wintypes.DWORD),
+                    ("TargetName", wintypes.LPWSTR),
+                    ("Comment", wintypes.LPWSTR),
+                    ("LastWritten", FILETIME),
+                    ("CredentialBlobSize", wintypes.DWORD),
+                    ("CredentialBlob", ctypes.POINTER(ctypes.c_ubyte)),
+                    ("Persist", wintypes.DWORD),
+                    ("AttributeCount", wintypes.DWORD),
+                    ("Attributes", ctypes.c_void_p),
+                    ("TargetAlias", wintypes.LPWSTR),
+                    ("UserName", wintypes.LPWSTR),
+                ]
+
+            advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+            advapi32.CredReadW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(ctypes.POINTER(CREDENTIALW))]
+            advapi32.CredReadW.restype = wintypes.BOOL
+            advapi32.CredWriteW.argtypes = [ctypes.POINTER(CREDENTIALW), wintypes.DWORD]
+            advapi32.CredWriteW.restype = wintypes.BOOL
+            advapi32.CredFree.argtypes = [ctypes.c_void_p]
+            advapi32.CredFree.restype = None
+
+            CRED_TYPE_GENERIC = 1
+            CRED_PERSIST_LOCAL_MACHINE = 2
+            pcred = ctypes.POINTER(CREDENTIALW)()
+            if advapi32.CredReadW(cls._CRED_TARGET, CRED_TYPE_GENERIC, 0, ctypes.byref(pcred)):
+                try:
+                    cred = pcred.contents
+                    if cred.CredentialBlobSize > 0 and cred.CredentialBlob:
+                        return bytes(cred.CredentialBlob[: cred.CredentialBlobSize])
+                finally:
+                    advapi32.CredFree(pcred)
+            if not create:
+                return None
+
+            new_key = base64.urlsafe_b64encode(_secrets.token_bytes(32))
+            blob = (ctypes.c_ubyte * len(new_key)).from_buffer_copy(new_key)
+            cred_obj = CREDENTIALW(
+                Flags=0,
+                Type=CRED_TYPE_GENERIC,
+                TargetName=cls._CRED_TARGET,
+                Comment="Sunday Provider Vault Master Key",
+                CredentialBlobSize=len(new_key),
+                CredentialBlob=blob,
+                Persist=CRED_PERSIST_LOCAL_MACHINE,
+                AttributeCount=0,
+                Attributes=None,
+                TargetAlias=None,
+                UserName="sunday-vault",
+            )
+            if advapi32.CredWriteW(ctypes.byref(cred_obj), 0):
+                return new_key
+        except Exception:
+            return None
+        return None
+
+    @classmethod
+    def _resolve_master_secret(cls, *, create_wincred: bool = True) -> bytes:
+        wincred_key = cls._get_or_create_wincred_master_key(create=create_wincred)
+        if wincred_key:
+            return wincred_key
+        raw = (config.secret_settings.secret_key or "").strip()
+        if not raw:
+            raise RuntimeError("SUNDAY_SECRET_KEY must be configured before accessing the credential store")
+        return raw.encode("utf-8")
+
+    @classmethod
+    def _build_fernet_for(cls, raw_secret: bytes, salt: bytes, iterations: int) -> Fernet:
+        cache_key = (raw_secret, salt, iterations)
+        cached = cls._fernet_cache.get(cache_key)
         if cached is not None:
             return cached
-        derived = hashlib.pbkdf2_hmac("sha256", raw_secret, cls._SALT, 100_000, dklen=32)
+        derived = hashlib.pbkdf2_hmac("sha256", raw_secret, salt, iterations, dklen=32)
         fernet = Fernet(base64.urlsafe_b64encode(derived))
-        cls._fernet_cache[raw_secret] = fernet
+        cls._fernet_cache[cache_key] = fernet
         return fernet
+
+    @classmethod
+    def _decrypt_blob(cls, encrypted: bytes) -> Optional[str]:
+        if not encrypted.strip():
+            return None
+        # Try v2 JSON envelope first
+        try:
+            envelope = json.loads(encrypted.decode("utf-8"))
+        except Exception:
+            envelope = None
+
+        if isinstance(envelope, dict) and envelope.get("v") == 2 and isinstance(envelope.get("token"), str):
+            salt = base64.b64decode(envelope["salt_b64"])
+            iterations = int(envelope.get("iterations") or cls._V2_ITERATIONS)
+            token_bytes = envelope["token"].encode("utf-8")
+            candidates: List[bytes] = [cls._resolve_master_secret(create_wincred=False)]
+            fallback_raw = (config.secret_settings.secret_key or "").strip()
+            if fallback_raw:
+                fb_bytes = fallback_raw.encode("utf-8")
+                if fb_bytes not in candidates:
+                    candidates.append(fb_bytes)
+            for secret_bytes in candidates:
+                try:
+                    return cls._build_fernet_for(secret_bytes, salt, iterations).decrypt(token_bytes).decode("utf-8")
+                except InvalidToken:
+                    continue
+            raise InvalidToken("Failed to decrypt v2 credential vault")
+
+        # Legacy raw Fernet format
+        legacy_secret = (config.secret_settings.secret_key or "").strip()
+        if not legacy_secret:
+            raise RuntimeError("SUNDAY_SECRET_KEY must be configured before decrypting legacy credential store")
+        return (
+            cls._build_fernet_for(legacy_secret.encode("utf-8"), cls._LEGACY_SALT, 100_000)
+            .decrypt(encrypted)
+            .decode("utf-8")
+        )
 
     @classmethod
     def _load_unlocked(cls) -> Dict[str, Dict[str, str]]:
         path = cls._credentials_path()
+        migrating_from_legacy = False
         if not path.exists():
-            cls._payload_cache = None
-            return {"providers": {}}
+            legacy_path = cls._legacy_credentials_path()
+            if legacy_path is not None and legacy_path.exists():
+                path = legacy_path
+                migrating_from_legacy = True
+            else:
+                cls._payload_cache = None
+                return {"providers": {}}
         try:
-            raw_secret = (config.secret_settings.secret_key or "dev-secret-change-in-production").encode("utf-8")
+            master_secret = cls._resolve_master_secret(create_wincred=False)
             st = path.stat()
             cache = cls._payload_cache
             if (
-                cache is not None
+                not migrating_from_legacy
+                and cache is not None
                 and cache[0] == str(path)
-                and cache[1] == raw_secret
+                and cache[1] == master_secret
                 and cache[2] == st.st_mtime_ns
                 and cache[3] == st.st_size
             ):
                 return json.loads(cache[4])
             encrypted = path.read_bytes()
-            if not encrypted.strip():
+            payload_text = cls._decrypt_blob(encrypted)
+            if not payload_text:
                 return {"providers": {}}
-            decrypted = cls._build_fernet().decrypt(encrypted)
-            payload_text = decrypted.decode("utf-8")
             payload = json.loads(payload_text)
             if isinstance(payload, dict) and isinstance(payload.get("providers"), dict):
-                cls._payload_cache = (str(path), raw_secret, st.st_mtime_ns, st.st_size, payload_text)
+                if migrating_from_legacy:
+                    cls._save_unlocked(payload)
+                else:
+                    cls._payload_cache = (str(path), master_secret, st.st_mtime_ns, st.st_size, payload_text)
                 return payload
         except (InvalidToken, OSError, ValueError, TypeError):
             # Fail safely without exposing secret contents or crashing requests
@@ -110,13 +255,28 @@ class EncryptedCredentialStore:
     def _save_unlocked(cls, data: Dict[str, Dict[str, str]]) -> None:
         path = cls._credentials_path()
         path.parent.mkdir(parents=True, exist_ok=True)
+        master_secret = cls._resolve_master_secret(create_wincred=True)
+        salt = _secrets.token_bytes(16)
         serialized = json.dumps(data, separators=(",", ":")).encode("utf-8")
-        token = cls._build_fernet().encrypt(serialized)
+        token = cls._build_fernet_for(master_secret, salt, cls._V2_ITERATIONS).encrypt(serialized).decode("utf-8")
+        envelope = json.dumps(
+            {
+                "v": 2,
+                "salt_b64": base64.b64encode(salt).decode("ascii"),
+                "iterations": cls._V2_ITERATIONS,
+                "token": token,
+            },
+            separators=(",", ":"),
+        ).encode("utf-8")
         tmp_path = path.with_suffix(path.suffix + ".tmp")
         try:
             with open(tmp_path, "wb") as handle:
-                handle.write(token)
+                handle.write(envelope)
+            if os.name == "posix":
+                os.chmod(tmp_path, 0o600)
             os.replace(tmp_path, path)
+            if os.name == "posix":
+                os.chmod(path, 0o600)
         except Exception:
             try:
                 if tmp_path.exists():

@@ -150,6 +150,9 @@ class SqlDeviceRepository:
             managed.updated_at = _now()
             allowed = {value for value in hello.capabilities if value in ALLOWED_PROTOCOL_TOOLS}
             existing = {row.capability_id: row for row in (await session.scalars(select(DeviceCapability).where(DeviceCapability.device_id == device.id))).all()}
+            for cap_id, row in existing.items():
+                if cap_id not in allowed:
+                    row.healthy = False
             for capability in allowed:
                 if capability not in existing:
                     session.add(DeviceCapability(id=str(uuid4()), device_id=device.id, capability_id=capability, healthy=True))
@@ -171,13 +174,18 @@ class SqlDeviceRepository:
             managed.interactive_session = report.interactive_session
             managed.last_seen_at = _now()
             existing = {row.capability_id: row for row in (await session.scalars(select(DeviceCapability).where(DeviceCapability.device_id == device.id))).all()}
+            reported_caps: set[str] = set()
             for item in report.capabilities:
                 if item.capability not in ALLOWED_PROTOCOL_TOOLS:
                     continue
+                reported_caps.add(item.capability)
                 if item.capability not in existing:
                     session.add(DeviceCapability(id=str(uuid4()), device_id=device.id, capability_id=item.capability, healthy=item.healthy))
                 else:
                     existing[item.capability].healthy = item.healthy
+            for cap_id, row in existing.items():
+                if cap_id not in reported_caps:
+                    row.healthy = False
 
     async def heartbeat(self, device: Device, capabilities: list[str]) -> None:
         async with self.sessions() as session, session.begin():
@@ -187,6 +195,9 @@ class SqlDeviceRepository:
             managed.last_seen_at = _now()
             allowed = {value for value in capabilities if value in ALLOWED_PROTOCOL_TOOLS}
             existing = {row.capability_id: row for row in (await session.scalars(select(DeviceCapability).where(DeviceCapability.device_id == device.id))).all()}
+            for cap_id, row in existing.items():
+                if cap_id not in allowed:
+                    row.healthy = False
             for capability in allowed:
                 if capability not in existing:
                     session.add(DeviceCapability(id=str(uuid4()), device_id=device.id, capability_id=capability, healthy=True))
@@ -294,6 +305,30 @@ class SqlDeviceRepository:
                 idempotent=bool(dispatch.idempotent),
             )
 
+    @staticmethod
+    def _compute_dispatch_payload_hash(
+        *,
+        tool_id: str,
+        tool_version: str,
+        arguments: dict[str, Any],
+        proposal_hash: str,
+        target_binding: str,
+        autonomy_mode: str,
+    ) -> str:
+        canonical = json.dumps(
+            {
+                "tool_id": tool_id,
+                "tool_version": tool_version,
+                "arguments": arguments,
+                "proposal_hash": proposal_hash,
+                "target_binding": target_binding,
+                "autonomy_mode": autonomy_mode,
+            },
+            sort_keys=True,
+            default=str,
+        )
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
     async def create_tool_dispatch(
         self,
         account_id: UUID,
@@ -316,17 +351,41 @@ class SqlDeviceRepository:
     ) -> DeviceTaskEnvelope:
         """Create and persist a lease-bound envelope for any allowlisted paired_device tool."""
         req_cap = required_capability or tool_id
+        payload_hash = self._compute_dispatch_payload_hash(
+            tool_id=tool_id,
+            tool_version=tool_version,
+            arguments=arguments,
+            proposal_hash=proposal_hash,
+            target_binding=target_binding,
+            autonomy_mode=autonomy_mode,
+        )
         async with self.sessions() as session, session.begin():
             device = await session.scalar(
                 select(Device).where(Device.id == str(device_id), Device.account_id == str(account_id)).with_for_update()
             )
             if not device or device.revoked:
                 raise ValueError("device unavailable")
+            cap_rows = (
+                await session.scalars(select(DeviceCapability).where(DeviceCapability.device_id == device.id))
+            ).all()
+            cap_row = next((r for r in cap_rows if r.capability_id == req_cap), None)
+            if cap_row is None or not cap_row.healthy:
+                raise ValueError(f"device missing healthy capability '{req_cap}'")
             dispatch = await session.scalar(
                 select(DeviceDispatch)
                 .where(DeviceDispatch.device_id == device.id, DeviceDispatch.idempotency_key == str(idempotency_key))
                 .with_for_update()
             )
+            bound_meta: dict[str, Any] = {
+                "tool_id": tool_id,
+                "tool_version": tool_version,
+                "arguments": arguments,
+                "target_binding": target_binding,
+                "approval_receipt": approval_receipt,
+                "required_capability": req_cap,
+                "data_classification": data_classification,
+                "autonomy_mode": autonomy_mode,
+            }
             if dispatch is None:
                 await self._ensure_task_anchor(session, task_id)
                 inv_id = str(invocation_id or uuid4())
@@ -343,6 +402,8 @@ class SqlDeviceRepository:
                     expires_at=_now() + self.LEASE_TTL,
                     cancellation_version=1,
                     idempotent=idempotent,
+                    payload_hash=payload_hash,
+                    envelope_metadata=json.dumps(bound_meta, sort_keys=True, default=str),
                 )
                 session.add(dispatch)
                 await session.flush()
@@ -357,6 +418,17 @@ class SqlDeviceRepository:
                     )
                 )
             else:
+                if (dispatch.payload_hash and dispatch.payload_hash != payload_hash) or (
+                    dispatch.proposal_hash != proposal_hash
+                ):
+                    raise ValueError("idempotency_key_payload_mismatch")
+                if dispatch.envelope_metadata:
+                    try:
+                        loaded_meta = json.loads(dispatch.envelope_metadata)
+                        if isinstance(loaded_meta, dict):
+                            bound_meta.update(loaded_meta)
+                    except Exception:
+                        pass
                 if dispatch.state in {"queued", "leased"} and dispatch.expires_at > _now():
                     dispatch.state = "leased"
             return DeviceTaskEnvelope(
@@ -367,21 +439,21 @@ class SqlDeviceRepository:
                 lease_id=UUID(dispatch.lease_id),
                 task_id=UUID(dispatch.task_id),
                 invocation_id=UUID(dispatch.invocation_id),
-                tool_id=tool_id,
-                tool_version=tool_version,
-                arguments=arguments,
+                tool_id=str(bound_meta.get("tool_id") or tool_id),
+                tool_version=str(bound_meta.get("tool_version") or tool_version),
+                arguments=dict(bound_meta.get("arguments") or arguments),
                 proposal_hash=dispatch.proposal_hash,
                 idempotency_key=UUID(dispatch.idempotency_key),
                 credential_epoch=device.credential_epoch,
                 expires_at=dispatch.expires_at,
                 deadline=deadline,
                 cancellation_version=dispatch.cancellation_version,
-                target_binding=target_binding,
-                approval_receipt=approval_receipt,
-                required_capability=req_cap,
-                data_classification=data_classification,
+                target_binding=str(bound_meta.get("target_binding") or target_binding),
+                approval_receipt=bound_meta.get("approval_receipt"),
+                required_capability=str(bound_meta.get("required_capability") or req_cap),
+                data_classification=str(bound_meta.get("data_classification") or data_classification),
                 idempotent=bool(dispatch.idempotent),
-                autonomy_mode=autonomy_mode,
+                autonomy_mode=str(bound_meta.get("autonomy_mode") or autonomy_mode),
             )
 
     async def list_reconcilable_dispatches(self, account_id: UUID, device_id: UUID) -> list[DeviceTaskEnvelope]:

@@ -56,8 +56,11 @@ from sunday.core.security import (
     AuthenticationError,
     SecurityConfig,
     generate_initial_token_async,
+    is_allowed_ws_origin,
     password_auth_manager,
+    pin_rate_limiter,
     require_auth,
+    require_scope,
     token_store,
     verify_ws_token,
     pairing_manager,
@@ -942,6 +945,7 @@ def _record_live_chain_surface(
     surface: str,
     invocation_id: str = "",
     payload: Optional[Dict[str, Any]] = None,
+    account_id: str = "",
 ) -> None:
     """Best-effort A2 ExecutionChainLedger recorder for live device dispatches & worker results."""
     try:
@@ -953,22 +957,28 @@ def _record_live_chain_surface(
         tid = str(task_id or "").strip()
         cid = str(correlation_id or "").strip()
         surf = str(surface or "").strip().lower()
+        acct = str(account_id or "").strip()
 
         with closing(connect_wal(ledger.db_path)) as conn:
             if tid:
                 row_cid = conn.execute(
-                    "SELECT correlation_id FROM execution_chain_events WHERE task_id = ? ORDER BY task_seq ASC LIMIT 1",
+                    "SELECT correlation_id, account_id FROM execution_chain_events WHERE task_id = ? ORDER BY task_seq ASC LIMIT 1",
                     (tid,),
                 ).fetchone()
-                if row_cid is not None and str(row_cid["correlation_id"] or "").strip():
-                    cid = str(row_cid["correlation_id"]).strip()
+                if row_cid is not None:
+                    if str(row_cid["correlation_id"] or "").strip():
+                        cid = str(row_cid["correlation_id"]).strip()
+                    if not acct and str(row_cid["account_id"] or "").strip():
+                        acct = str(row_cid["account_id"]).strip()
             if not tid and cid:
                 row_tid = conn.execute(
-                    "SELECT task_id FROM execution_chain_events WHERE correlation_id = ? ORDER BY task_seq ASC LIMIT 1",
+                    "SELECT task_id, account_id FROM execution_chain_events WHERE correlation_id = ? ORDER BY task_seq ASC LIMIT 1",
                     (cid,),
                 ).fetchone()
                 if row_tid is not None:
                     tid = str(row_tid["task_id"]).strip()
+                    if not acct and str(row_tid["account_id"] or "").strip():
+                        acct = str(row_tid["account_id"]).strip()
             if surf == "pc_worker_execute" and invocation_id:
                 dup = conn.execute(
                     "SELECT 1 FROM execution_chain_events WHERE task_id = ? AND surface = 'pc_worker_execute' AND payload_json LIKE ? LIMIT 1",
@@ -994,6 +1004,7 @@ def _record_live_chain_surface(
             correlation_id=cid or tid,
             surface=surf,
             payload=body,
+            account_id=acct or "default",
         )
     except Exception:
         pass
@@ -1078,6 +1089,7 @@ async def _dispatch_tool_to_connected_device(envelope: DeviceTaskEnvelope, contr
             surface="cloud_dispatch",
             invocation_id=str(db_envelope.invocation_id),
             payload={"tool_id": db_envelope.tool_id, "dispatch_id": str(db_envelope.dispatch_id)},
+            account_id=str(db_envelope.account_id),
         )
         return await asyncio.wait_for(fut, timeout=dispatch_timeout)
     finally:
@@ -1663,17 +1675,18 @@ app = FastAPI(title="Sunday API", version="0.1.0", lifespan=lifespan)
 # Exception handler for authentication errors
 app.add_exception_handler(AuthenticationError, _auth_error_handler)
 
-# CORS middleware with explicit allowlist (+ private LAN origins for local/mobile testing)
+# CORS middleware with explicit trusted allowlist (no broad RFC1918 regex by default)
 _cors_kwargs: Dict[str, Any] = {
     "allow_origins": settings.cors_allowed_origins,
     "allow_credentials": True,
     "allow_methods": ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    "allow_headers": ["Authorization", "Content-Type", "X-API-Key", "X-Sunday-Wake-Probe"],
+    "allow_headers": ["Authorization", "Content-Type", "X-API-Key", "X-Sunday-Wake-Probe", "X-Sunday-Provisioning-Secret"],
     "expose_headers": [],
     "max_age": 3600,
 }
 if (
-    os.environ.get("SUNDAY_PROFILE", "").lower() != "cloud"
+    os.environ.get("SUNDAY_ALLOW_LAN_CORS", "").strip() == "1"
+    and os.environ.get("SUNDAY_PROFILE", "").lower() != "cloud"
     and not any(origin.strip() == "*" for origin in settings.cors_allowed_origins)
 ):
     _cors_kwargs["allow_origin_regex"] = (
@@ -1685,6 +1698,12 @@ app.add_middleware(CORSMiddleware, **_cors_kwargs)
 
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
+    if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+        origin = request.headers.get("origin", "").strip()
+        path = request.url.path or ""
+        if origin and not (path.startswith("/channels/") and path.endswith("/webhook")):
+            if not is_allowed_ws_origin(origin):
+                return JSONResponse(status_code=403, content={"detail": "Untrusted Origin"})
     response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
@@ -4187,15 +4206,32 @@ async def generate_pairing_code(request: Request) -> Dict[str, Any]:
     """Generate a one-time pairing code for first-time desktop provisioning.
 
     Security:
-    - Restricted to loopback connections only (127.0.0.1 / ::1).
-    - Validates Host and Origin headers against DNS-rebinding.
-    - Returns the plaintext code ONCE; only the hash is stored.
-    - Short TTL (~5 minutes).
-
-    This endpoint is intentionally unauthenticated but restricted to localhost.
-    It is the ONLY way to provision the first token on a new installation.
+    - Restricted to loopback connections only (127.0.0.1 / ::1) with Host/Origin validation.
+    - Once a desktop token or password exists, requires desktop/admin auth or valid X-Sunday-Provisioning-Secret.
+    - Never returns plaintext pairing_code over HTTP unless caller presents valid X-Sunday-Provisioning-Secret or desktop/admin auth.
     """
+    import hmac as _hmac
+
     validate_provisioning_request(request)
+    ipc_secret = os.environ.get("SUNDAY_DESKTOP_IPC_SECRET", "").strip()
+    prov_hdr = request.headers.get("x-sunday-provisioning-secret", "").strip()
+    has_ipc_proof = bool(ipc_secret and prov_hdr and _hmac.compare_digest(ipc_secret, prov_hdr))
+
+    authed_caller = False
+    auth_hdr = request.headers.get("authorization", "").strip()
+    if auth_hdr.startswith("Bearer ") or request.headers.get("x-api-key"):
+        tok = auth_hdr[7:] if auth_hdr.startswith("Bearer ") else request.headers.get("x-api-key", "")
+        rec = await token_store.validate_token_async(tok, client_ip=(request.client.host if request.client else None))
+        if rec is None or str(getattr(rec, "scope", "") or "").lower() not in {"desktop", "admin"}:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Desktop or admin scope required")
+        authed_caller = True
+
+    already_provisioned = password_auth_manager.is_password_configured() or await token_store.has_active_token_async("desktop")
+    if already_provisioned and not (authed_caller or has_ipc_proof):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Pairing code generation requires desktop authentication once provisioned",
+        )
 
     try:
         code = await pairing_manager.generate()
@@ -4215,10 +4251,16 @@ async def generate_pairing_code(request: Request) -> Dict[str, Any]:
         code,
     )
 
+    if has_ipc_proof or authed_caller:
+        return {
+            "pairing_code": code,
+            "expires_in_seconds": pairing_manager.DEFAULT_TTL_SECONDS,
+            "message": "Use this code in the desktop app Get Token tab within 5 minutes.",
+        }
     return {
-        "pairing_code": code,
+        "pairing_code_printed": True,
         "expires_in_seconds": pairing_manager.DEFAULT_TTL_SECONDS,
-        "message": "Use this code in the desktop app Get Token tab within 5 minutes.",
+        "message": "Pairing code printed to Sunday server console. Enter it in the desktop app within 5 minutes.",
     }
 
 
@@ -4243,10 +4285,10 @@ async def redeem_pairing_code(payload: Dict[str, Any], request: Request) -> Dict
         )
 
     raw_password = str(payload.get("password") or "").strip()
-    if raw_password and len(raw_password) < 4:
+    if raw_password and len(raw_password) < 8:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Password must be at least 4 characters long.",
+            detail="Password must be at least 8 characters long.",
         )
 
     device_id = payload.get("device_id")
@@ -4329,7 +4371,14 @@ async def validate_token_endpoint(
         )
 
     if record is None:
+        looks_like_pin = len(re.sub(r"[\s-]+", "", token)) == 8 and re.sub(r"[\s-]+", "", token).isdigit()
+        if looks_like_pin:
+            pin_rate_limiter.check_rate_limit(client_ip)
         matched_pin = password_auth_manager.redeem_quick_pin(token)
+        if looks_like_pin and not matched_pin:
+            pin_rate_limiter.record_failure(client_ip, request_id=request_id)
+        elif matched_pin:
+            pin_rate_limiter.record_success(client_ip)
         matched_pw = (
             (not matched_pin)
             and password_auth_manager.is_password_configured()
@@ -4513,9 +4562,15 @@ async def login_with_password_or_pin(
             **({"created_initial_password": True} if created_initial_password else {}),
         }
 
-    # 1. Single-use 6-digit Quick PIN
+    # 1. Single-use 8-digit Quick PIN
+    looks_like_pin = len(re.sub(r"[\s-]+", "", raw_secret)) == 8 and re.sub(r"[\s-]+", "", raw_secret).isdigit()
+    if looks_like_pin:
+        pin_rate_limiter.check_rate_limit(client_ip)
     if password_auth_manager.redeem_quick_pin(raw_secret):
+        pin_rate_limiter.record_success(client_ip)
         return await _issue_mobile_session("quick_pin")
+    if looks_like_pin:
+        pin_rate_limiter.record_failure(client_ip, request_id=request_id)
 
     # 2. Configured Sunday password
     if password_auth_manager.is_password_configured() and password_auth_manager.verify_password(raw_secret):
@@ -4555,7 +4610,7 @@ async def login_with_password_or_pin(
     if (
         not password_auth_manager.is_password_configured()
         and create_if_unset
-        and len(raw_secret) >= 4
+        and len(raw_secret) >= 8
     ):
         from sunday.core.security import validate_provisioning_request
 
@@ -4575,19 +4630,30 @@ async def login_with_password_or_pin(
 async def update_sunday_password(
     payload: Dict[str, Any],
     request: Request,
-    auth: Any = Depends(require_auth),
+    auth: Any = Depends(require_scope("desktop", "admin")),
 ) -> Dict[str, Any]:
-    """Set or update the owner's Sunday password from an authenticated session."""
+    """Set or update the owner's Sunday password from an authenticated desktop/admin session."""
     from sunday.core.security import auth_rate_limiter
 
+    client_ip = request.client.host if request.client else None
+    request_id = request.headers.get("x-request-id")
+    auth_rate_limiter.check_rate_limit(client_ip)
+
     new_password = str(payload.get("new_password") or "").strip()
-    if len(new_password) < 4:
+    if len(new_password) < 8:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Password must be at least 4 characters long.",
+            detail="Password must be at least 8 characters long.",
         )
+    if password_auth_manager.is_password_configured():
+        current_password = str(payload.get("current_password") or "").strip()
+        if not current_password or not password_auth_manager.verify_password(current_password):
+            auth_rate_limiter.record_failure(client_ip, request_id=request_id)
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Current password is required and must be correct.",
+            )
     password_auth_manager.set_password(new_password)
-    client_ip = request.client.host if request.client else None
     auth_rate_limiter.record_success(client_ip)
     return {
         "updated": True,
@@ -4601,7 +4667,7 @@ async def change_sunday_password(
     payload: Dict[str, Any],
     request: Request,
 ) -> Dict[str, Any]:
-    """Verify current password (or valid token) and set a new Sunday password."""
+    """Verify current password and set a new Sunday password."""
     from sunday.core.security import auth_rate_limiter
 
     client_ip = request.client.host if request.client else None
@@ -4610,21 +4676,14 @@ async def change_sunday_password(
 
     current_password = str(payload.get("current_password") or "").strip()
     new_password = str(payload.get("new_password") or "").strip()
-    if len(new_password) < 4:
+    if len(new_password) < 8:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="New password must be at least 4 characters long.",
+            detail="New password must be at least 8 characters long.",
         )
 
     if password_auth_manager.is_password_configured():
         matched = bool(current_password) and password_auth_manager.verify_password(current_password)
-        if not matched and current_password:
-            rec = await token_store.validate_token_async(
-                current_password,
-                request_id=request_id,
-                client_ip=client_ip,
-            )
-            matched = rec is not None
         if not matched:
             auth_rate_limiter.record_failure(client_ip, request_id=request_id)
             raise HTTPException(
@@ -4647,9 +4706,9 @@ async def change_sunday_password(
 
 @app.post("/auth/quick-pin")
 async def create_quick_pin(
-    auth: Any = Depends(require_auth),
+    auth: Any = Depends(require_scope("desktop", "admin")),
 ) -> Dict[str, Any]:
-    """Generate a temporary 6-digit Quick PIN (5m TTL, single-use) for phone login."""
+    """Generate a temporary 8-digit Quick PIN (5m TTL, single-use) for phone login."""
     pin, ttl = password_auth_manager.generate_quick_pin()
     return {
         "pin": pin,
@@ -4662,7 +4721,7 @@ async def create_quick_pin(
 async def rotate_token(
     payload: Dict[str, Any],
     request: Request,
-    auth: Any = Depends(require_auth),
+    auth: Any = Depends(require_scope("desktop", "admin")),
 ) -> Dict[str, Any]:
     """Rotate the authenticated token: revoke old, issue new.
 
@@ -4745,14 +4804,14 @@ async def list_devices(auth: Any = Depends(require_auth)) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 @app.post("/devices/pairing-challenges")
-async def create_device_pairing_challenge(auth: Any = Depends(require_auth)) -> Dict[str, Any]:
+async def create_device_pairing_challenge(auth: Any = Depends(require_scope("desktop", "admin"))) -> Dict[str, Any]:
     challenge_id, secret, expires_at = await get_device_repository().create_challenge(_account_id(auth))
     # The secret is revealed exactly once to an already authenticated client.
     return {"challenge_id": str(challenge_id), "challenge": secret, "expires_at": expires_at.isoformat()}
 
 
 @app.post("/devices/enroll")
-async def enroll_device(payload: Dict[str, Any], auth: Any = Depends(require_auth)) -> Dict[str, Any]:
+async def enroll_device(payload: Dict[str, Any], auth: Any = Depends(require_scope("desktop", "admin"))) -> Dict[str, Any]:
     try:
         device, credential = await get_device_repository().enroll(
             _account_id(auth), uuid.UUID(payload["challenge_id"]), payload["challenge"], payload.get("name", "Sunday PC Worker"),
@@ -4801,7 +4860,7 @@ async def get_registered_device(device_id: str, auth: Any = Depends(require_auth
 
 
 @app.post("/devices/{device_id}/rotate-credential")
-async def rotate_device_credential(device_id: str, auth: Any = Depends(require_auth)) -> Dict[str, Any]:
+async def rotate_device_credential(device_id: str, auth: Any = Depends(require_scope("desktop", "admin"))) -> Dict[str, Any]:
     try:
         uid = uuid.UUID(device_id)
         device, new_credential = await get_device_repository().rotate_credential(_account_id(auth), uid)
@@ -4825,7 +4884,7 @@ async def rotate_device_credential(device_id: str, auth: Any = Depends(require_a
 
 
 @app.post("/devices/{device_id}/revoke")
-async def revoke_registered_device(device_id: str, auth: Any = Depends(require_auth)) -> Dict[str, Any]:
+async def revoke_registered_device(device_id: str, auth: Any = Depends(require_scope("desktop", "admin"))) -> Dict[str, Any]:
     try:
         uid = uuid.UUID(device_id)
         await get_device_repository().revoke(_account_id(auth), uid)
@@ -4901,6 +4960,7 @@ async def dispatch_fixture(device_id: str, payload: Dict[str, Any], auth: Any = 
                 surface="cloud_dispatch",
                 invocation_id=str(envelope.invocation_id),
                 payload={"tool_id": envelope.tool_id, "dispatch_id": str(envelope.dispatch_id), "fixture": True},
+                account_id=str(envelope.account_id),
             )
         except Exception:
             serialized["delivery"] = "pending_reconnect"
@@ -5283,6 +5343,7 @@ async def device_connect(ws: WebSocket) -> None:
                         "success": bool(result.success),
                         "summary": str(result.summary or "")[:200],
                     },
+                    account_id=str(device.account_id),
                 )
                 ack_msg = DeviceResultAck(
                     correlation_id=result.correlation_id,
@@ -5740,7 +5801,7 @@ async def get_modes(auth: Any = Depends(require_auth)) -> Dict[str, Any]:
 
 
 @app.put("/system/modes")
-async def put_modes(payload: Dict[str, Any], auth: Any = Depends(require_auth)) -> Dict[str, Any]:
+async def put_modes(payload: Dict[str, Any], auth: Any = Depends(require_scope("desktop", "admin"))) -> Dict[str, Any]:
     mode = payload.get("mode")
     autonomy_mode = payload.get("autonomy_mode")
     offline_lock = payload.get("offline_lock")
@@ -5901,7 +5962,7 @@ async def get_offline_lock_status(auth: Any = Depends(require_auth)) -> Dict[str
 
 
 @app.post("/security/offline-lock")
-async def set_offline_lock(payload: Dict[str, Any], auth: Any = Depends(require_auth)) -> Dict[str, Any]:
+async def set_offline_lock(payload: Dict[str, Any], auth: Any = Depends(require_scope("desktop", "admin"))) -> Dict[str, Any]:
     """Toggle OFFLINE LOCK with reason and attempt Windows Firewall orchestration."""
     lock_str = payload.get("offline_lock")
     reason = payload.get("reason", "Operator explicit action")
@@ -6078,7 +6139,7 @@ async def get_provider_configs(auth: Any = Depends(require_auth)) -> Dict[str, A
 async def connect_online_provider(
     payload: ProviderConfigConnectRequest,
     request: Request,
-    auth: Any = Depends(require_auth),
+    auth: Any = Depends(require_scope("desktop", "admin")),
 ) -> Dict[str, Any]:
     """Validate, encrypt, and configure an online intelligence provider API key."""
     from datetime import datetime, timezone
@@ -6222,7 +6283,7 @@ async def remove_online_provider(
     provider_name: str,
     request: Request,
     key_id: Optional[str] = Query(default=None),
-    auth: Any = Depends(require_auth),
+    auth: Any = Depends(require_scope("desktop", "admin")),
 ) -> Dict[str, Any]:
     """Remove a configured external provider key (or one stacked key_id) and safely revert to LOCAL mode if needed."""
     from sunday.core.audit import log_config_changed
@@ -6275,7 +6336,7 @@ async def remove_online_provider(
 async def set_primary_online_provider(
     provider_name: str,
     payload: Optional[Dict[str, Any]] = None,
-    auth: Any = Depends(require_auth),
+    auth: Any = Depends(require_scope("desktop", "admin")),
 ) -> Dict[str, Any]:
     """Promote a configured provider (and optionally one of its stacked keys/models) as Primary."""
     from sunday.intelligence.credentials import CredentialResolver

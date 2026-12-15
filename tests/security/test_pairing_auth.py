@@ -1,5 +1,6 @@
 """Tests for the pairing code and authentication provisioning endpoints."""
 
+import logging
 import os
 import pytest
 from fastapi.testclient import TestClient
@@ -18,17 +19,37 @@ class TestPairingCodeProvisioning:
         _pairing_rate_limiter.clear()
         auth_rate_limiter.clear()
 
-    def test_generate_pairing_code_success(self):
-        """Loopback client can generate a pairing code."""
-        response = client.post(
-            "/auth/generate-pairing-code",
-            headers={"host": "127.0.0.1:8000", "origin": "http://127.0.0.1:5173"},
-        )
+    def test_generate_pairing_code_success(self, caplog):
+        """Loopback client can generate a pairing code without leaking plaintext over HTTP."""
+        api_logger = logging.getLogger("sunday.api")
+        root_sunday = logging.getLogger("sunday")
+        api_logger.propagate = True
+        api_logger.disabled = False
+        root_sunday.disabled = False
+        records: list[str] = []
+
+        class _MemHandler(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                records.append(record.getMessage())
+
+        mh = _MemHandler(level=logging.INFO)
+        api_logger.addHandler(mh)
+        try:
+            with caplog.at_level("INFO", logger="sunday.api"):
+                response = client.post(
+                    "/auth/generate-pairing-code",
+                    headers={"host": "127.0.0.1:8000", "origin": "http://127.0.0.1:5173"},
+                )
+        finally:
+            api_logger.removeHandler(mh)
         assert response.status_code == 200
         data = response.json()
-        assert "pairing_code" in data
-        assert len(data["pairing_code"]) == 40  # 20 bytes hex
+        assert data.get("pairing_code_printed") is True
+        assert "pairing_code" not in data
         assert data["expires_in_seconds"] == 300
+        assert any("SUNDAY PAIRING CODE" in msg for msg in records) or any(
+            "SUNDAY PAIRING CODE" in rec.message for rec in caplog.records
+        )
 
     def test_generate_pairing_code_rejects_foreign_origin(self):
         """DNS-rebinding protection: non-local origin is rejected with 403."""
@@ -38,12 +59,17 @@ class TestPairingCodeProvisioning:
         )
         assert response.status_code == 403
 
-    def test_redeem_pairing_code_success(self):
-        """Valid pairing code redemption produces a valid API token."""
+    def test_redeem_pairing_code_success(self, monkeypatch):
+        """Valid pairing code redemption (via IPC provisioning secret) produces a valid API token."""
+        monkeypatch.setenv("SUNDAY_DESKTOP_IPC_SECRET", "test-ipc-secret-123")
         # 1. Generate code
         gen_res = client.post(
             "/auth/generate-pairing-code",
-            headers={"host": "localhost:8000", "origin": "http://localhost:5173"},
+            headers={
+                "host": "localhost:8000",
+                "origin": "http://localhost:5173",
+                "X-Sunday-Provisioning-Secret": "test-ipc-secret-123",
+            },
         )
         assert gen_res.status_code == 200
         code = gen_res.json()["pairing_code"]
@@ -64,11 +90,15 @@ class TestPairingCodeProvisioning:
         sys_res = client.get("/system/status", headers={"Authorization": f"Bearer {token}"})
         assert sys_res.status_code == 200
 
-    def test_pairing_code_single_use_enforcement(self):
+    def test_pairing_code_single_use_enforcement(self, monkeypatch):
         """Pairing codes cannot be reused (consumed atomically)."""
+        monkeypatch.setenv("SUNDAY_DESKTOP_IPC_SECRET", "test-ipc-secret-123")
         gen_res = client.post(
             "/auth/generate-pairing-code",
-            headers={"host": "127.0.0.1:8000"},
+            headers={
+                "host": "127.0.0.1:8000",
+                "X-Sunday-Provisioning-Secret": "test-ipc-secret-123",
+            },
         )
         code = gen_res.json()["pairing_code"]
 

@@ -402,9 +402,11 @@ def test_device_environment_path_resolution_and_worker_run_command(tmp_path: Pat
 def test_production_docker_and_compose_contracts():
     repo = Path(__file__).resolve().parents[2]
     dockerfile = (repo / "deploy" / "cloud" / "Dockerfile").read_text(encoding="utf-8")
+    reqs = (repo / "backend" / "requirements.txt").read_text(encoding="utf-8")
     compose = (repo / "deploy" / "cloud" / "docker-compose.production.yml").read_text(encoding="utf-8")
+    assert "requirements.txt" in dockerfile
     for pkg in ("psycopg2-binary", "asyncpg", "pgvector", "alembic", "python-multipart"):
-        assert pkg in dockerfile, f"Missing {pkg} in Dockerfile"
+        assert pkg in reqs, f"Missing {pkg} in backend/requirements.txt"
     assert "condition: service_healthy" in compose
     assert "pg_isready" in compose
 

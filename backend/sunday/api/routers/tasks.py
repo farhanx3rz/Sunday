@@ -74,6 +74,7 @@ async def create_task(payload: Dict[str, Any], auth: Any = Depends(require_auth)
         correlation_id=chain_corr_id,
         surface="mobile_submit",
         payload={"source": str(payload.get("source", "desktop") or "desktop"), "task_type": str(tt.value)},
+        account_id=str(acc_uuid),
     )
 
     # Only launch background execution when explicitly requested (e.g., interactive Desktop/Tauri clients)
@@ -114,12 +115,14 @@ async def create_task(payload: Dict[str, Any], auth: Any = Depends(require_auth)
                     correlation_id=chain_corr_id,
                     surface="external_verify",
                     payload={"passed": verified_ok, "status": status_val},
+                    account_id=str(acc_uuid),
                 )
                 app_mod._record_live_chain_surface(
                     task_id=str(task_uuid),
                     correlation_id=chain_corr_id,
                     surface="memory_write",
                     payload={"conversation_id": str(task_uuid), "status": status_val},
+                    account_id=str(acc_uuid),
                 )
                 app_mod._emit_ws_raw(
                     acc_uuid,
@@ -230,6 +233,7 @@ async def get_task(task_id: str, auth: Any = Depends(require_auth)) -> Dict[str,
             correlation_id=str(uid),
             surface="mobile_read",
             payload={"status": st_val},
+            account_id=str(acc_uuid),
         )
     return app_mod._task_to_dict(task)
 

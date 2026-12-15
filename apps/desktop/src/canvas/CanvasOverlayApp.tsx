@@ -1014,7 +1014,7 @@ export const CanvasOverlayApp: React.FC = () => {
         triggerHref(dataUrlOrSvg)
         return
       }
-      if (dataUrlOrSvg && typeof XMLSerializer !== 'undefined') {
+      if (dataUrlOrSvg && typeof dataUrlOrSvg !== 'string' && typeof XMLSerializer !== 'undefined') {
         try {
           const xml = new XMLSerializer().serializeToString(dataUrlOrSvg)
           const blob = new Blob([xml], { type: 'image/svg+xml;charset=utf-8' })
@@ -1619,7 +1619,7 @@ export const CanvasOverlayApp: React.FC = () => {
             headline={it.op.headline}
             title={it.op.title || it.op.label}
             code={it.op.code}
-            parts={((it.op.parts || it.op.elements || (it.op as Record<string, unknown>).shapes || (it.op as Record<string, unknown>).components || EMPTY_FIGURE_PARTS) as unknown as FigurePartSpec[])}
+            parts={((it.op.parts || it.op.elements || (it.op as unknown as Record<string, unknown>).shapes || (it.op as unknown as Record<string, unknown>).components || EMPTY_FIGURE_PARTS) as unknown as FigurePartSpec[])}
             callouts={(it.op.callouts || EMPTY_STAGE_CALLOUTS) as unknown as Stage3DCallout[]}
             stageMode={it.op.stage_mode}
             stages={it.op.stages}

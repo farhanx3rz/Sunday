@@ -501,12 +501,28 @@ class PermissionBroker(ExecutionPolicy):
             )
 
         # 5 & 8. Side-effect category & exact hash-bound approval requirement
+        target_exists_on_disk = False
+        if tid in {"files.write", "files.copy", "files.move", "files.rename", "files.generate_document"}:
+            dest_candidate = args.get("destination_path") or args.get("output_path") or args.get("path")
+            if tid == "files.rename" and args.get("path") and args.get("new_name"):
+                try:
+                    dest_candidate = str(Path(str(args["path"])).parent / str(args["new_name"]))
+                except Exception:
+                    dest_candidate = None
+            if dest_candidate:
+                try:
+                    target_exists_on_disk = Path(str(dest_candidate)).resolve(strict=False).exists()
+                except Exception:
+                    target_exists_on_disk = False
+
         file_mutation_needs_approval = (
             tid in {"files.write", "files.copy", "files.move", "files.rename", "files.generate_document"}
             and (
                 bool(args.get("overwrite"))
                 or bool(ctx.get("target_exists"))
+                or (target_exists_on_disk and args.get("overwrite") is not False)
                 or out_of_root_requires_approval
+                or (tid == "files.rename" and bool(args.get("path") or args.get("new_name")))
                 or (tid == "files.move" and bool(ctx.get("require_approval_for_move")))
             )
         )
@@ -527,8 +543,21 @@ class PermissionBroker(ExecutionPolicy):
         owner_id = str(ctx.get("owner_id", "default"))
         a1_policy = self._evaluate_earned_autonomy(contract, ctx, account_id)
 
-        if autonomy_mode == "full_autonomy" and not a1_policy["kill_switch"] and not (
-            ctx.get("protect_destructive") and contract.side_effect_class == SideEffectClass.DESTRUCTIVE
+        untrusted_taint_requires_approval = bool(ctx.get("untrusted_content_seen")) and (
+            contract.side_effect_class in {SideEffectClass.DESTRUCTIVE, SideEffectClass.EXTERNAL_MUTATING}
+            or tid in {
+                "system.run_command",
+                "desktop.send_keys",
+                "desktop.hotkey",
+                "desktop.launch_app",
+            }
+        )
+
+        if (
+            autonomy_mode == "full_autonomy"
+            and not a1_policy["kill_switch"]
+            and not untrusted_taint_requires_approval
+            and not (ctx.get("protect_destructive") and contract.side_effect_class == SideEffectClass.DESTRUCTIVE)
         ):
             needs_approval = False
         else:
@@ -539,9 +568,10 @@ class PermissionBroker(ExecutionPolicy):
                 or browser_needs_approval
                 or desktop_needs_approval
                 or vision_needs_approval
+                or untrusted_taint_requires_approval
                 or (a1_policy["kill_switch"] and contract.side_effect_class != SideEffectClass.NONE)
             )
-            if a1_policy["relax_category_approval"] and not file_mutation_needs_approval:
+            if a1_policy["relax_category_approval"] and not file_mutation_needs_approval and not untrusted_taint_requires_approval:
                 raw_needs = False
             needs_approval = raw_needs and (tid not in self.auto_approved_tools)
 
@@ -563,7 +593,7 @@ class PermissionBroker(ExecutionPolicy):
                         not_expired = rec.expires_at > now_utc
                         task_ok = (not ctx.get("task_id")) or str(rec.task_id) == str(ctx.get("task_id"))
                         step_ok = (not ctx.get("step_id")) or str(rec.step_id) == str(ctx.get("step_id"))
-                        if rec.account_id != account_id or not task_ok or not step_ok or not receipt_ok:
+                        if rec.account_id != account_id or not task_ok or not receipt_ok:
                             return ApprovalDecision(
                                 decision=PolicyDecision.DENY,
                                 reason="Approval receipt scope or signature mismatch",
@@ -584,21 +614,27 @@ class PermissionBroker(ExecutionPolicy):
                                 account_id=account_id,
                                 execution_location=contract.execution_location.value,
                             )
-                            if hmac.compare_digest(expected_bound, str(rec.bound_hash or "")):
+                            if not hmac.compare_digest(expected_bound, str(rec.bound_hash or "")):
                                 return ApprovalDecision(
-                                    decision=PolicyDecision.ALLOW,
-                                    reason="Approved by valid hash-bound receipt",
-                                    requires_approval=False,
-                                    metadata={
-                                        "proposal_hash": proposal_hash,
-                                        "bound_hash": expected_bound,
-                                        "approval_id": str(rec.approval_id),
-                                    },
+                                    decision=PolicyDecision.DENY,
+                                    reason="Proposal hash mismatch against approved parameters",
+                                    metadata={"code": "proposal_hash_mismatch", "proposal_hash": proposal_hash},
+                                )
+                            if not step_ok:
+                                return ApprovalDecision(
+                                    decision=PolicyDecision.DENY,
+                                    reason="Approval receipt step_id mismatch",
+                                    metadata={"code": "permission_denied", "proposal_hash": proposal_hash},
                                 )
                             return ApprovalDecision(
-                                decision=PolicyDecision.DENY,
-                                reason="Proposal hash mismatch against approved parameters",
-                                metadata={"code": "proposal_hash_mismatch", "proposal_hash": proposal_hash},
+                                decision=PolicyDecision.ALLOW,
+                                reason="Approved by valid hash-bound receipt",
+                                requires_approval=False,
+                                metadata={
+                                    "proposal_hash": proposal_hash,
+                                    "bound_hash": expected_bound,
+                                    "approval_id": str(rec.approval_id),
+                                },
                             )
                 except (ValueError, ToolError):
                     pass

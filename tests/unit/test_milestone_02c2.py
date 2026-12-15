@@ -891,6 +891,22 @@ class TestRoutingApiEndpoints:
 
     @pytest.fixture(autouse=True)
     def setup_api_client(self):
+        from sunday.api.app import get_model_gateway
+        from sunday.intelligence.model_catalog import ModelHealth
+        gw = get_model_gateway()
+        gw.catalog.register(
+            ModelEntry(
+                id="ollama:qwen2.5:7b",
+                name="qwen2.5:7b",
+                provider="ollama",
+                is_local=True,
+                capabilities=[ModelCapability.TEXT_GENERATION, ModelCapability.CODE, ModelCapability.STREAMING],
+                health=ModelHealth.HEALTHY,
+                health_status=HealthStatus.AVAILABLE,
+                estimated_vram_mb=4800,
+                context_window=32768,
+            )
+        )
         token = token_store.generate_token("test_api_client")
         self.client = TestClient(app)
         self.client.headers.update({"Authorization": f"Bearer {token}"})

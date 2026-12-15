@@ -147,7 +147,7 @@ flowchart LR
 - **Messaging Channels Gateway (`backend/sunday/channels/`):** Unified inbound/outbound channel adapters for **Telegram**, **Discord**, **Slack**, **WhatsApp**, and generic webhooks.
 
 ### Security, Network & Prompt-Injection Model
-- **Localhost Default + TLS for Mobile ([docs/SECURITY.md](./docs/SECURITY.md)):** Sunday Core binds to **`127.0.0.1:8000`** by default (`--host 127.0.0.1`). Never expose plain `http://` over LAN (`0.0.0.0`) because bearer tokens and passwords would travel in cleartext. For the Mobile companion, terminate HTTPS using [deploy/cloud/Caddyfile](./deploy/cloud/Caddyfile) or use an encrypted WireGuard / Tailscale / `adb reverse` tunnel.
+- **Localhost Default + TLS for Mobile ([docs/SECURITY.md](./docs/SECURITY.md)):** Sunday Core binds to **`127.0.0.1:8000`** by default (`--host 127.0.0.1`). Never expose plain `http://` over LAN (`0.0.0.0`) because bearer tokens and passwords would travel in cleartext. CORS uses an explicit origin allowlist (no default RFC1918 LAN wildcard), passwords require 8+ characters, Quick PINs are 8-digit single-use with 3-failure invalidation, and Mobile enforces HTTPS for remote hosts (`AndroidKeyStore` encrypted token storage). For the Mobile companion, terminate HTTPS using [deploy/cloud/Caddyfile](./deploy/cloud/Caddyfile) or use an encrypted WireGuard / Tailscale / `adb reverse` tunnel.
 - **Restricted by Default + Injection Guards:** Sunday defaults to **Restricted** autonomy (SHA-256 hash-bound human approvals before sensitive actions). When using **Full Autonomy**, untrusted web/browser/document content is scanned for hidden CSS/script/comment prompt injections (`ContentExtractor`, `scan_untrusted_document_text`, `sanitize_browser_evidence`), redacted of leaked cookies/tokens, marked `is_authority=False`, and verified by [`tests/security/test_prompt_injection_guards.py`](./tests/security/test_prompt_injection_guards.py).
 - **Strict Offline Lock:** One-click kill switch that blocks cloud model calls and outbound browser/network egress at policy level (`CentralizedNetworkPolicy`) and Windows Firewall level (`Sunday_Offline_Lock_Block_Egress`), paired with `PathSafetyGuard` protection over OS & SSH/key directories and a PBKDF2/Fernet encrypted credential vault.
 
@@ -183,6 +183,8 @@ Pre-built installers live under **[GitHub Releases (`v1.0.0`)](https://github.co
 ### 1. Backend (Localhost Default + Pinned Dependencies)
 ```bash
 pip install -r backend/requirements.txt
+# Optional local voice / STT / TTS / wake-word dependencies:
+# pip install -r backend/requirements-voice.txt
 cd backend
 python -m uvicorn sunday.api.app:app --host 127.0.0.1 --port 8000
 ```

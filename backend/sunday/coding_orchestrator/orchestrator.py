@@ -156,12 +156,18 @@ class CodingWorkspaceOrchestrator:
         allow_unsandboxed_local: bool = True,
         permission_broker: Optional[Any] = None,
     ) -> None:
+        from sunday.core.config import is_production_env
+
         self._lock = threading.RLock()
         self._worktrees = GitWorktreeManager()
         self._store = store or CodingWorkspaceStore()
         self._approved_roots = list(approved_roots) if approved_roots is not None else None
-        self._sandbox_mode = str(sandbox_mode or "governed_local").strip().lower()
-        self._allow_unsandboxed_local = bool(allow_unsandboxed_local)
+        if is_production_env():
+            self._sandbox_mode = "docker"
+            self._allow_unsandboxed_local = False
+        else:
+            self._sandbox_mode = str(sandbox_mode or "governed_local").strip().lower()
+            self._allow_unsandboxed_local = bool(allow_unsandboxed_local)
         self._permission_broker = permission_broker
         self._workspaces: Dict[str, WorkspaceSession] = {}
         self._dispatch_receipts: Dict[tuple[str, str], DispatchResult] = {}
@@ -246,7 +252,13 @@ class CodingWorkspaceOrchestrator:
             {"title": "Agent Pane 1", "cli_id": "sunday_native"},
             {"title": "Agent Pane 2", "cli_id": "sunday_native"},
         ]
-        eff_sandbox_mode = str(sandbox_mode or self._sandbox_mode or "governed_local").strip().lower()
+        from sunday.core.config import is_production_env
+
+        eff_sandbox_mode = (
+            "docker"
+            if is_production_env()
+            else str(sandbox_mode or self._sandbox_mode or "governed_local").strip().lower()
+        )
         session = WorkspaceSession(
             workspace_id=ws_id,
             name=name.strip() or repo.name,
@@ -428,8 +440,9 @@ class CodingWorkspaceOrchestrator:
 
             # Enforce sandbox requirement before spawning any coding process
             from sunday.cognition.coding_sandbox import DockerCodingSandbox, SandboxUnavailableError
+            from sunday.core.config import is_production_env
 
-            eff_sandbox = str(ws.sandbox_mode or self._sandbox_mode or "governed_local").lower()
+            eff_sandbox = "docker" if is_production_env() else str(ws.sandbox_mode or self._sandbox_mode or "governed_local").lower()
             use_docker_sandbox = eff_sandbox == "docker"
             if use_docker_sandbox:
                 ok_docker, docker_msg = DockerCodingSandbox.check_available()
@@ -606,7 +619,9 @@ _orchestrator_singleton: Optional[CodingWorkspaceOrchestrator] = None
 def get_coding_orchestrator() -> CodingWorkspaceOrchestrator:
     global _orchestrator_singleton
     if _orchestrator_singleton is None:
-        is_prod = os.environ.get("SUNDAY_ENV", "").strip().lower() in {"prod", "production"}
+        from sunday.core.config import is_production_env
+
+        is_prod = is_production_env()
         _orchestrator_singleton = CodingWorkspaceOrchestrator(
             sandbox_mode="docker" if is_prod else "governed_local",
             allow_unsandboxed_local=not is_prod,
