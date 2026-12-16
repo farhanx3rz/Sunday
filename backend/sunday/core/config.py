@@ -193,18 +193,182 @@ class Settings(BaseSettings):
         return []
 
 
+_SECRET_KEY_SOURCE: str = "unset"
+
+
+def get_secret_key_source() -> str:
+    """Return where the local secret key was resolved from ('env', 'os_keyring', 'file', 'ephemeral', 'unset')."""
+    return _SECRET_KEY_SOURCE
+
+
+def _try_os_keystore_secret(target: str, account: str, *, create: bool = True) -> str | None:
+    """Read (or create) a secret in the platform OS keystore (Credential Manager / Keychain / Secret Service)."""
+    import os
+    import sys
+
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return None
+    if os.environ.get("SUNDAY_VAULT_USE_KEYRING", "1").strip().lower() in {"0", "false", "no"}:
+        return None
+
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class FILETIME(ctypes.Structure):
+                _fields_ = [("dwLowDateTime", wintypes.DWORD), ("dwHighDateTime", wintypes.DWORD)]
+
+            class CREDENTIALW(ctypes.Structure):
+                _fields_ = [
+                    ("Flags", wintypes.DWORD),
+                    ("Type", wintypes.DWORD),
+                    ("TargetName", wintypes.LPWSTR),
+                    ("Comment", wintypes.LPWSTR),
+                    ("LastWritten", FILETIME),
+                    ("CredentialBlobSize", wintypes.DWORD),
+                    ("CredentialBlob", ctypes.POINTER(ctypes.c_ubyte)),
+                    ("Persist", wintypes.DWORD),
+                    ("AttributeCount", wintypes.DWORD),
+                    ("Attributes", ctypes.c_void_p),
+                    ("TargetAlias", wintypes.LPWSTR),
+                    ("UserName", wintypes.LPWSTR),
+                ]
+
+            advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+            advapi32.CredReadW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(ctypes.POINTER(CREDENTIALW))]
+            advapi32.CredReadW.restype = wintypes.BOOL
+            advapi32.CredWriteW.argtypes = [ctypes.POINTER(CREDENTIALW), wintypes.DWORD]
+            advapi32.CredWriteW.restype = wintypes.BOOL
+            advapi32.CredFree.argtypes = [ctypes.c_void_p]
+            advapi32.CredFree.restype = None
+
+            pcred = ctypes.POINTER(CREDENTIALW)()
+            if advapi32.CredReadW(target, 1, 0, ctypes.byref(pcred)):
+                try:
+                    cred = pcred.contents
+                    if cred.CredentialBlobSize > 0 and cred.CredentialBlob:
+                        return bytes(cred.CredentialBlob[: cred.CredentialBlobSize]).decode("utf-8")
+                finally:
+                    advapi32.CredFree(pcred)
+            if not create:
+                return None
+            generated = secrets.token_hex(32)
+            raw_bytes = generated.encode("utf-8")
+            blob = (ctypes.c_ubyte * len(raw_bytes)).from_buffer_copy(raw_bytes)
+            cred_obj = CREDENTIALW(
+                Flags=0,
+                Type=1,
+                TargetName=target,
+                Comment="Sunday Keystore Secret",
+                CredentialBlobSize=len(raw_bytes),
+                CredentialBlob=blob,
+                Persist=2,
+                AttributeCount=0,
+                Attributes=None,
+                TargetAlias=None,
+                UserName=account,
+            )
+            if advapi32.CredWriteW(ctypes.byref(cred_obj), 0):
+                return generated
+        except Exception:
+            return None
+        return None
+
+    if sys.platform == "darwin":
+        import subprocess
+
+        try:
+            res = subprocess.run(
+                ["security", "find-generic-password", "-s", target, "-a", account, "-w"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                return res.stdout.strip()
+            if not create:
+                return None
+            generated = secrets.token_hex(32)
+            add = subprocess.run(
+                ["security", "add-generic-password", "-U", "-s", target, "-a", account, "-w", generated],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if add.returncode == 0:
+                return generated
+        except Exception:
+            return None
+        return None
+
+    # Linux / POSIX: python keyring (non-plaintext/non-fail backend) or secret-tool (libsecret)
+    try:
+        import keyring
+
+        backend = keyring.get_keyring()
+        bname = type(backend).__name__.lower()
+        if not any(bad in bname for bad in ("fail", "null", "plaintext", "unencrypted")):
+            existing = keyring.get_password(target, account)
+            if existing:
+                return existing
+            if create:
+                generated = secrets.token_hex(32)
+                keyring.set_password(target, account, generated)
+                return generated
+    except Exception:
+        pass
+    import shutil
+    import subprocess
+
+    if shutil.which("secret-tool"):
+        try:
+            res = subprocess.run(
+                ["secret-tool", "lookup", "service", target, "account", account],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                return res.stdout.strip()
+            if create:
+                generated = secrets.token_hex(32)
+                add = subprocess.run(
+                    ["secret-tool", "store", "--label", target, "service", target, "account", account],
+                    input=generated,
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+                if add.returncode == 0:
+                    return generated
+        except Exception:
+            pass
+    return None
+
+
 def _get_or_create_local_secret_key() -> str:
-    """Generate and persist a random local secret key on first run (never ship a static dev secret)."""
+    """Resolve app secret key from env or OS keystore (never ship a static dev secret)."""
+    global _SECRET_KEY_SOURCE
     import os
 
     env_val = (os.environ.get("SUNDAY_SECRET_KEY") or os.environ.get("SECRET_KEY") or "").strip()
     if env_val:
+        _SECRET_KEY_SOURCE = "env"
         return env_val
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        _SECRET_KEY_SOURCE = "ephemeral"
+        return secrets.token_hex(32)
+    ks_val = _try_os_keystore_secret("Sunday/AppSecretKey", "sunday-app", create=True)
+    if ks_val and len(ks_val) >= 32:
+        _SECRET_KEY_SOURCE = "os_keyring"
+        return ks_val
     secret_path = Path.home() / ".sunday" / "secret_key"
     try:
         if secret_path.exists():
             stored = secret_path.read_text(encoding="utf-8").strip()
             if len(stored) >= 32:
+                _SECRET_KEY_SOURCE = "file"
                 return stored
         secret_path.parent.mkdir(parents=True, exist_ok=True)
         generated = secrets.token_hex(32)
@@ -213,8 +377,10 @@ def _get_or_create_local_secret_key() -> str:
             os.chmod(secret_path, 0o600)
         except OSError:
             pass
+        _SECRET_KEY_SOURCE = "file"
         return generated
     except OSError:
+        _SECRET_KEY_SOURCE = "ephemeral"
         return secrets.token_hex(32)
 
 

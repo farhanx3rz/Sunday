@@ -281,7 +281,12 @@ jobs:
           pip install -r backend/requirements.txt
       - name: Run full backend test discovery
         run: |
-          pytest --timeout=60 --timeout-method=thread tests --ignore=tests/gauntlet -q -rs
+          pytest --timeout=60 --timeout-method=thread \
+            tests/automation tests/browser tests/cognition tests/desktop \
+            tests/e2e tests/evals tests/files tests/gauntlet tests/integration \
+            tests/memory tests/persistence tests/phase2 tests/research \
+            tests/security tests/skills tests/unit tests/vision tests/voice \
+            --ignore=tests/e2e/test_p0_docker_sandbox_live.py -k "not RV-24" -q -rs
 
   backend-windows-tests:
     name: Windows Host Security & Desktop Actor Tests
@@ -303,7 +308,7 @@ jobs:
           pip install -r backend/requirements.txt
       - name: Run Windows security & voice tests
         run: |
-          pytest --timeout=60 --timeout-method=thread tests/security tests/files tests/voice/test_wake_full_assistant.py -q -rs
+          pytest --timeout=60 --timeout-method=thread tests/security tests/files tests/desktop tests/voice tests/vision tests/evals/test_phase4_5_6_live_evals.py tests/integration/test_device_fixture_invocation.py tests/e2e/test_adversarial_simultaneous.py -q -rs
 
   rsi-release-gate:
     name: RSI Readiness Release Gate

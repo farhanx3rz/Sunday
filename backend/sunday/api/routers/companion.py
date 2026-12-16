@@ -401,7 +401,8 @@ async def get_companion_reference_image(
                 from pathlib import Path as _Path
 
                 if _os.environ.get("SUNDAY_SAVE_DEBUG_RENDERS", "0").strip().lower() in {"1", "true", "yes", "on"}:
-                    debug_dir = _Path(__file__).resolve().parents[4] / "debug_renders"
+                    custom_dir = _os.environ.get("SUNDAY_DEBUG_RENDERS_DIR", "").strip()
+                    debug_dir = _Path(custom_dir) if custom_dir else (_Path(__file__).resolve().parents[4] / "debug_renders")
                     debug_dir.mkdir(parents=True, exist_ok=True)
                     ts = _dt.datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
                     safe_q = _re.sub(r"[^a-zA-Z0-9_-]+", "_", query)[:40].strip("_") or "ref"
@@ -448,7 +449,8 @@ async def save_companion_debug_render(
     if _os.environ.get("SUNDAY_SAVE_DEBUG_RENDERS", "0").strip().lower() not in {"1", "true", "yes", "on"}:
         return {"ok": True, "saved": False, "reason": "disabled"}
 
-    debug_dir = _Path(__file__).resolve().parents[4] / "debug_renders"
+    custom_dir = _os.environ.get("SUNDAY_DEBUG_RENDERS_DIR", "").strip()
+    debug_dir = _Path(custom_dir) if custom_dir else (_Path(__file__).resolve().parents[4] / "debug_renders")
     debug_dir.mkdir(parents=True, exist_ok=True)
 
     safe_id = _re.sub(r"[^a-zA-Z0-9_-]+", "_", payload.id)[:64].strip("_") or "fig"

@@ -73,9 +73,7 @@ class EncryptedCredentialStore:
         return Path(os.getcwd()) / "sunday_provider_credentials.enc"
 
     @classmethod
-    def _should_use_wincred(cls) -> bool:
-        if sys.platform != "win32":
-            return False
+    def _should_use_os_keystore(cls) -> bool:
         if os.environ.get("PYTEST_CURRENT_TEST"):
             return False
         if os.environ.get("SUNDAY_VAULT_USE_KEYRING", "1").strip().lower() in {"0", "false", "no"}:
@@ -83,83 +81,167 @@ class EncryptedCredentialStore:
         return True
 
     @classmethod
-    def _get_or_create_wincred_master_key(cls, *, create: bool = True) -> Optional[bytes]:
-        if not cls._should_use_wincred():
+    def _get_or_create_os_keystore_master_key(cls, *, create: bool = True) -> Optional[bytes]:
+        if not cls._should_use_os_keystore():
             return None
-        try:
-            import ctypes
-            from ctypes import wintypes
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                from ctypes import wintypes
 
-            class FILETIME(ctypes.Structure):
-                _fields_ = [("dwLowDateTime", wintypes.DWORD), ("dwHighDateTime", wintypes.DWORD)]
+                class FILETIME(ctypes.Structure):
+                    _fields_ = [("dwLowDateTime", wintypes.DWORD), ("dwHighDateTime", wintypes.DWORD)]
 
-            class CREDENTIALW(ctypes.Structure):
-                _fields_ = [
-                    ("Flags", wintypes.DWORD),
-                    ("Type", wintypes.DWORD),
-                    ("TargetName", wintypes.LPWSTR),
-                    ("Comment", wintypes.LPWSTR),
-                    ("LastWritten", FILETIME),
-                    ("CredentialBlobSize", wintypes.DWORD),
-                    ("CredentialBlob", ctypes.POINTER(ctypes.c_ubyte)),
-                    ("Persist", wintypes.DWORD),
-                    ("AttributeCount", wintypes.DWORD),
-                    ("Attributes", ctypes.c_void_p),
-                    ("TargetAlias", wintypes.LPWSTR),
-                    ("UserName", wintypes.LPWSTR),
-                ]
+                class CREDENTIALW(ctypes.Structure):
+                    _fields_ = [
+                        ("Flags", wintypes.DWORD),
+                        ("Type", wintypes.DWORD),
+                        ("TargetName", wintypes.LPWSTR),
+                        ("Comment", wintypes.LPWSTR),
+                        ("LastWritten", FILETIME),
+                        ("CredentialBlobSize", wintypes.DWORD),
+                        ("CredentialBlob", ctypes.POINTER(ctypes.c_ubyte)),
+                        ("Persist", wintypes.DWORD),
+                        ("AttributeCount", wintypes.DWORD),
+                        ("Attributes", ctypes.c_void_p),
+                        ("TargetAlias", wintypes.LPWSTR),
+                        ("UserName", wintypes.LPWSTR),
+                    ]
 
-            advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
-            advapi32.CredReadW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(ctypes.POINTER(CREDENTIALW))]
-            advapi32.CredReadW.restype = wintypes.BOOL
-            advapi32.CredWriteW.argtypes = [ctypes.POINTER(CREDENTIALW), wintypes.DWORD]
-            advapi32.CredWriteW.restype = wintypes.BOOL
-            advapi32.CredFree.argtypes = [ctypes.c_void_p]
-            advapi32.CredFree.restype = None
+                advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+                advapi32.CredReadW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(ctypes.POINTER(CREDENTIALW))]
+                advapi32.CredReadW.restype = wintypes.BOOL
+                advapi32.CredWriteW.argtypes = [ctypes.POINTER(CREDENTIALW), wintypes.DWORD]
+                advapi32.CredWriteW.restype = wintypes.BOOL
+                advapi32.CredFree.argtypes = [ctypes.c_void_p]
+                advapi32.CredFree.restype = None
 
-            CRED_TYPE_GENERIC = 1
-            CRED_PERSIST_LOCAL_MACHINE = 2
-            pcred = ctypes.POINTER(CREDENTIALW)()
-            if advapi32.CredReadW(cls._CRED_TARGET, CRED_TYPE_GENERIC, 0, ctypes.byref(pcred)):
-                try:
-                    cred = pcred.contents
-                    if cred.CredentialBlobSize > 0 and cred.CredentialBlob:
-                        return bytes(cred.CredentialBlob[: cred.CredentialBlobSize])
-                finally:
-                    advapi32.CredFree(pcred)
-            if not create:
+                CRED_TYPE_GENERIC = 1
+                CRED_PERSIST_LOCAL_MACHINE = 2
+                pcred = ctypes.POINTER(CREDENTIALW)()
+                if advapi32.CredReadW(cls._CRED_TARGET, CRED_TYPE_GENERIC, 0, ctypes.byref(pcred)):
+                    try:
+                        cred = pcred.contents
+                        if cred.CredentialBlobSize > 0 and cred.CredentialBlob:
+                            return bytes(cred.CredentialBlob[: cred.CredentialBlobSize])
+                    finally:
+                        advapi32.CredFree(pcred)
+                if not create:
+                    return None
+
+                new_key = base64.urlsafe_b64encode(_secrets.token_bytes(32))
+                blob = (ctypes.c_ubyte * len(new_key)).from_buffer_copy(new_key)
+                cred_obj = CREDENTIALW(
+                    Flags=0,
+                    Type=CRED_TYPE_GENERIC,
+                    TargetName=cls._CRED_TARGET,
+                    Comment="Sunday Provider Vault Master Key",
+                    CredentialBlobSize=len(new_key),
+                    CredentialBlob=blob,
+                    Persist=CRED_PERSIST_LOCAL_MACHINE,
+                    AttributeCount=0,
+                    Attributes=None,
+                    TargetAlias=None,
+                    UserName="sunday-vault",
+                )
+                if advapi32.CredWriteW(ctypes.byref(cred_obj), 0):
+                    return new_key
+            except Exception:
                 return None
-
-            new_key = base64.urlsafe_b64encode(_secrets.token_bytes(32))
-            blob = (ctypes.c_ubyte * len(new_key)).from_buffer_copy(new_key)
-            cred_obj = CREDENTIALW(
-                Flags=0,
-                Type=CRED_TYPE_GENERIC,
-                TargetName=cls._CRED_TARGET,
-                Comment="Sunday Provider Vault Master Key",
-                CredentialBlobSize=len(new_key),
-                CredentialBlob=blob,
-                Persist=CRED_PERSIST_LOCAL_MACHINE,
-                AttributeCount=0,
-                Attributes=None,
-                TargetAlias=None,
-                UserName="sunday-vault",
-            )
-            if advapi32.CredWriteW(ctypes.byref(cred_obj), 0):
-                return new_key
-        except Exception:
             return None
+
+        if sys.platform == "darwin":
+            import subprocess
+
+            try:
+                res = subprocess.run(
+                    ["security", "find-generic-password", "-s", cls._CRED_TARGET, "-a", "sunday-vault", "-w"],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+                if res.returncode == 0 and res.stdout.strip():
+                    return res.stdout.strip().encode("utf-8")
+                if not create:
+                    return None
+                new_key = base64.urlsafe_b64encode(_secrets.token_bytes(32)).decode("utf-8")
+                add = subprocess.run(
+                    ["security", "add-generic-password", "-U", "-s", cls._CRED_TARGET, "-a", "sunday-vault", "-w", new_key],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+                if add.returncode == 0:
+                    return new_key.encode("utf-8")
+            except Exception:
+                return None
+            return None
+
+        # Linux / POSIX: non-plaintext keyring or libsecret secret-tool
+        try:
+            import keyring
+
+            backend = keyring.get_keyring()
+            bname = type(backend).__name__.lower()
+            if not any(bad in bname for bad in ("fail", "null", "plaintext", "unencrypted")):
+                existing = keyring.get_password(cls._CRED_TARGET, "sunday-vault")
+                if existing:
+                    return existing.encode("utf-8")
+                if create:
+                    new_key = base64.urlsafe_b64encode(_secrets.token_bytes(32)).decode("utf-8")
+                    keyring.set_password(cls._CRED_TARGET, "sunday-vault", new_key)
+                    return new_key.encode("utf-8")
+        except Exception:
+            pass
+        import shutil
+        import subprocess
+
+        if shutil.which("secret-tool"):
+            try:
+                res = subprocess.run(
+                    ["secret-tool", "lookup", "service", cls._CRED_TARGET, "account", "sunday-vault"],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+                if res.returncode == 0 and res.stdout.strip():
+                    return res.stdout.strip().encode("utf-8")
+                if create:
+                    new_key = base64.urlsafe_b64encode(_secrets.token_bytes(32)).decode("utf-8")
+                    add = subprocess.run(
+                        ["secret-tool", "store", "--label", cls._CRED_TARGET, "service", cls._CRED_TARGET, "account", "sunday-vault"],
+                        input=new_key,
+                        capture_output=True,
+                        text=True,
+                        timeout=5,
+                    )
+                    if add.returncode == 0:
+                        return new_key.encode("utf-8")
+            except Exception:
+                pass
         return None
 
     @classmethod
     def _resolve_master_secret(cls, *, create_wincred: bool = True) -> bytes:
-        wincred_key = cls._get_or_create_wincred_master_key(create=create_wincred)
-        if wincred_key:
-            return wincred_key
-        raw = (config.secret_settings.secret_key or "").strip()
-        if not raw:
-            raise RuntimeError("SUNDAY_SECRET_KEY must be configured before accessing the credential store")
-        return raw.encode("utf-8")
+        ks_key = cls._get_or_create_os_keystore_master_key(create=create_wincred)
+        if ks_key:
+            return ks_key
+        env_raw = (
+            os.environ.get("SUNDAY_VAULT_KEY")
+            or os.environ.get("SUNDAY_SECRET_KEY")
+            or os.environ.get("SECRET_KEY")
+            or ""
+        ).strip()
+        if env_raw:
+            return env_raw.encode("utf-8")
+        if os.environ.get("PYTEST_CURRENT_TEST") and config.get_secret_key_source() != "file":
+            raw = (config.secret_settings.secret_key or "").strip()
+            if raw:
+                return raw.encode("utf-8")
+        raise RuntimeError(
+            "Credential vault requires an OS keystore or SUNDAY_VAULT_KEY / SUNDAY_SECRET_KEY "
+            "environment variable (refusing to derive vault key from a plaintext file)."
+        )
 
     @classmethod
     def _build_fernet_for(cls, raw_secret: bytes, salt: bytes, iterations: int) -> Fernet:
@@ -187,9 +269,14 @@ class EncryptedCredentialStore:
             iterations = int(envelope.get("iterations") or cls._V2_ITERATIONS)
             token_bytes = envelope["token"].encode("utf-8")
             candidates: List[bytes] = [cls._resolve_master_secret(create_wincred=False)]
-            fallback_raw = (config.secret_settings.secret_key or "").strip()
-            if fallback_raw:
-                fb_bytes = fallback_raw.encode("utf-8")
+            fallback_env = (
+                os.environ.get("SUNDAY_VAULT_KEY")
+                or os.environ.get("SUNDAY_SECRET_KEY")
+                or os.environ.get("SECRET_KEY")
+                or ""
+            ).strip()
+            if fallback_env:
+                fb_bytes = fallback_env.encode("utf-8")
                 if fb_bytes not in candidates:
                     candidates.append(fb_bytes)
             for secret_bytes in candidates:

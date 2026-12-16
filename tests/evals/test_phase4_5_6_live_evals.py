@@ -198,7 +198,9 @@ class SundayLiveCapabilitiesEvalAgent:
         return EvalStatus.FAILED, {"reason": f"Unhandled op {op}"}
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Live Windows desktop adapter evaluation")
 def test_phase4_and_phase5_live_evaluations(tmp_path: Path):
+    pytest.importorskip("playwright")
     agent = SundayLiveCapabilitiesEvalAgent(tmp_path)
     try:
         runner = EvalRunner(model="sunday:live_adapters", mode="local", agent=agent)

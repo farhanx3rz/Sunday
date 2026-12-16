@@ -43,7 +43,12 @@ DEFAULT_SENSITIVE_FILE_NAMES = {
     "sunday_provider_credentials.enc",
     "provider_credentials.enc",
     "sunday_tokens.db",
+    "sunday.db",
+    "autonomy_trust.db",
+    "sunday_skill_learning.db",
+    "sunday_channels.db",
     "sunday_security_state.json",
+    "sunday_routing_state.json",
     "secret_key",
     "auth_password.json",
     "desktop_auth.json",
@@ -67,6 +72,7 @@ DEFAULT_SENSITIVE_FILE_NAMES = {
     "key4.db",
     "logins.json",
     "cookies",
+    "cookies.sqlite",
     "web data",
     "cert9.db",
     "credentials",
@@ -200,7 +206,24 @@ def _is_sensitive_system_path(resolved_path: Path, denied_paths: Sequence[Path])
             if tuple(parts_lower[i : i + seq_len]) == seq:
                 return True
     leaf_lower = resolved_path.name.lower()
-    if leaf_lower in DEFAULT_SENSITIVE_FILE_NAMES:
+    base_leaf = leaf_lower
+    for sidecar_suffix in ("-wal", "-shm", "-journal"):
+        if base_leaf.endswith(sidecar_suffix):
+            base_leaf = base_leaf[: -len(sidecar_suffix)]
+            break
+    if leaf_lower in DEFAULT_SENSITIVE_FILE_NAMES or base_leaf in DEFAULT_SENSITIVE_FILE_NAMES:
+        return True
+    if leaf_lower.endswith((".db-wal", ".db-shm", ".db-journal", ".sqlite-wal", ".sqlite-shm", ".sqlite-journal")):
+        return True
+    if leaf_lower.startswith((
+        "sunday_tokens.db",
+        "sunday.db",
+        "autonomy_trust.db",
+        "sunday_skill_learning.db",
+        "sunday_channels.db",
+        "sunday_provider_credentials.enc",
+        "provider_credentials.enc",
+    )):
         return True
     if leaf_lower.startswith(".env.") and leaf_lower not in {".env.example", ".env.sample", ".env.template"}:
         return True
@@ -278,6 +301,11 @@ class PathSafetyGuard:
     def resolve_and_validate(self, raw_path: str | Path, *, must_exist: Optional[bool] = None) -> Path:
         raw_str = str(raw_path)
         check_raw_path_syntax(raw_str)
+        raw_posix = raw_str.replace("\\", "/")
+        if _WINDOWS_SYSTEM_PATH_RE.match(raw_posix):
+            raise PathSafetyError(f"Access to sensitive/system path '{raw_str}' denied")
+        if os.name != "nt" and _WINDOWS_DRIVE_PREFIX.match(raw_str):
+            raise PathSafetyError(f"Path '{raw_str}' is outside approved roots")
 
         candidate = Path(raw_str)
         if not candidate.is_absolute():

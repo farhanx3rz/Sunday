@@ -1675,25 +1675,21 @@ app = FastAPI(title="Sunday API", version="0.1.0", lifespan=lifespan)
 # Exception handler for authentication errors
 app.add_exception_handler(AuthenticationError, _auth_error_handler)
 
-# CORS middleware with explicit trusted allowlist (no broad RFC1918 regex by default)
-_cors_kwargs: Dict[str, Any] = {
-    "allow_origins": settings.cors_allowed_origins,
-    "allow_credentials": True,
-    "allow_methods": ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    "allow_headers": ["Authorization", "Content-Type", "X-API-Key", "X-Sunday-Wake-Probe", "X-Sunday-Provisioning-Secret"],
-    "expose_headers": [],
-    "max_age": 3600,
-}
-if (
-    os.environ.get("SUNDAY_ALLOW_LAN_CORS", "").strip() == "1"
-    and os.environ.get("SUNDAY_PROFILE", "").lower() != "cloud"
-    and not any(origin.strip() == "*" for origin in settings.cors_allowed_origins)
-):
-    _cors_kwargs["allow_origin_regex"] = (
-        r"^https?://([a-zA-Z0-9-]+\.)?(localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+)(:\d+)?$"
-        r"|^capacitor://localhost$|^tauri://localhost$"
-    )
-app.add_middleware(CORSMiddleware, **_cors_kwargs)
+# CORS middleware with explicit trusted allowlist (no wildcard or LAN regex)
+_explicit_cors_origins = [
+    origin.strip()
+    for origin in settings.cors_allowed_origins
+    if origin and origin.strip() and origin.strip() != "*"
+]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_explicit_cors_origins,
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-Sunday-Wake-Probe", "X-Sunday-Provisioning-Secret"],
+    expose_headers=[],
+    max_age=3600,
+)
 
 
 @app.middleware("http")

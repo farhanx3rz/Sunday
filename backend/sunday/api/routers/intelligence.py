@@ -2339,9 +2339,48 @@ async def voice_fast_assist(payload: Dict[str, Any], auth: Any = Depends(_option
         resolved_cmd = voice_session_manager.resolve_multi_turn_pronouns(
             cmd, voice_session_manager.get_recent_entities(session_id)
         )
-        probe_res = execute_fast_screen_command(resolved_cmd, dry_run=True)
+        try:
+            probe_res = execute_fast_screen_command(resolved_cmd, dry_run=True)
+        except Exception as exc:
+            return _finish(
+                {
+                    "wake_detected": parsed["wake_detected"],
+                    "open_app": False,
+                    "dismiss_orb": False,
+                    "handled_fast": True,
+                    "current_mode": current_mode,
+                    "action": "permission_gated",
+                    "allowed": False,
+                    "decision": "deny",
+                    "requires_approval": False,
+                    "error_code": getattr(getattr(exc, "detail", None), "code", "permission_denied"),
+                    "reason": str(exc),
+                    "spoken_status": "Access denied",
+                    "reply": f"Access denied: {exc}",
+                },
+                conversation_turn=True,
+            )
         fast_completed = False
         if probe_res.get("handled_fast"):
+            if probe_res.get("denied"):
+                return _finish(
+                    {
+                        "wake_detected": parsed["wake_detected"],
+                        "open_app": False,
+                        "dismiss_orb": False,
+                        "handled_fast": True,
+                        "current_mode": current_mode,
+                        "action": "permission_gated",
+                        "allowed": False,
+                        "decision": "deny",
+                        "requires_approval": False,
+                        "error_code": str(probe_res.get("error_code") or "permission_denied"),
+                        "reason": str(probe_res.get("summary") or "Access denied"),
+                        "spoken_status": "Access denied",
+                        "reply": str(probe_res.get("summary") or "Access denied."),
+                    },
+                    conversation_turn=True,
+                )
             probe_action = str(probe_res.get("action") or "")
             _GATED_FAST_ACTIONS = {
                 "lock_screen",
@@ -2399,7 +2438,46 @@ async def voice_fast_assist(payload: Dict[str, Any], auth: Any = Depends(_option
                         },
                         conversation_turn=True,
                     )
-            exec_res = execute_fast_screen_command(resolved_cmd, dry_run=not execute_actions)
+            try:
+                exec_res = execute_fast_screen_command(resolved_cmd, dry_run=not execute_actions)
+            except Exception as exc:
+                return _finish(
+                    {
+                        "wake_detected": parsed["wake_detected"],
+                        "open_app": False,
+                        "dismiss_orb": False,
+                        "handled_fast": True,
+                        "current_mode": current_mode,
+                        "action": "permission_gated",
+                        "allowed": False,
+                        "decision": "deny",
+                        "requires_approval": False,
+                        "error_code": getattr(getattr(exc, "detail", None), "code", "permission_denied"),
+                        "reason": str(exc),
+                        "spoken_status": "Access denied",
+                        "reply": f"Access denied: {exc}",
+                    },
+                    conversation_turn=True,
+                )
+            if exec_res.get("denied"):
+                return _finish(
+                    {
+                        "wake_detected": parsed["wake_detected"],
+                        "open_app": False,
+                        "dismiss_orb": False,
+                        "handled_fast": True,
+                        "current_mode": current_mode,
+                        "action": "permission_gated",
+                        "allowed": False,
+                        "decision": "deny",
+                        "requires_approval": False,
+                        "error_code": str(exec_res.get("error_code") or "permission_denied"),
+                        "reason": str(exec_res.get("summary") or "Access denied"),
+                        "spoken_status": "Access denied",
+                        "reply": str(exec_res.get("summary") or "Access denied."),
+                    },
+                    conversation_turn=True,
+                )
             if exec_res.get("handled_fast"):
                 fast_completed = True
                 get_speculative_engine().cancel(session_id)
@@ -2925,6 +3003,25 @@ async def voice_fast_assist(payload: Dict[str, Any], auth: Any = Depends(_option
                                 t_extra,
                                 dry_run=not execute_actions,
                             )
+                            if tool_exec.get("denied"):
+                                return _finish(
+                                    {
+                                        "wake_detected": parsed["wake_detected"],
+                                        "open_app": False,
+                                        "dismiss_orb": False,
+                                        "handled_fast": True,
+                                        "current_mode": current_mode,
+                                        "action": "permission_gated",
+                                        "allowed": False,
+                                        "decision": "deny",
+                                        "requires_approval": False,
+                                        "error_code": str(tool_exec.get("error_code") or "permission_denied"),
+                                        "reason": str(tool_exec.get("summary") or "Access denied"),
+                                        "spoken_status": "Access denied",
+                                        "reply": str(tool_exec.get("summary") or "Access denied."),
+                                    },
+                                    conversation_turn=True,
+                                )
                             if not tool_exec.get("handled_fast") and t_name == "click_ui" and t_arg and execute_actions:
                                 tool_exec = await visual_ground_and_click(
                                     t_arg,

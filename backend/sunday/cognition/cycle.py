@@ -101,6 +101,31 @@ from .cycle_planning import CyclePlanningMixin
 from .cycle_replanning import CycleReplanningMixin
 from .cycle_synthesis import CycleSynthesisMixin
 
+def _observation_is_untrusted(tool_id: str, observation: StepObservation) -> bool:
+    """Return True when a successful observation ingested external or file-derived untrusted data."""
+    if not observation.success:
+        return False
+    if tool_id.startswith(("browser.", "research.", "web.", "channels.")):
+        return True
+    if tool_id in {
+        "files.read_text",
+        "files.read_file",
+        "files.parse_document",
+        "files.grep",
+        "files.search",
+        "vision.ocr_screenshot",
+        "desktop.read_screen",
+    }:
+        return True
+    if isinstance(observation.output, dict) and (
+        observation.output.get("tainted")
+        or observation.output.get("is_authority") is False
+        or bool(observation.output.get("advisory_warnings"))
+    ):
+        return True
+    return False
+
+
 class AdaptiveCycleController(
     CyclePlanningMixin,
     CycleReplanningMixin,
@@ -886,6 +911,9 @@ class AdaptiveCycleController(
                             continue
                         observations.append(observation)
                         context_mgr.update_observations(observations)
+                        b_tool_id = step.proposed_action.tool_id if step.proposed_action else step.tool
+                        if _observation_is_untrusted(b_tool_id, observation):
+                            context["untrusted_content_seen"] = True
                         if not observation.success and (observation.error or observation.output):
                             err_msg = str(observation.error or observation.output)[:40]
                             guard.record_error(f"Err:{step.step_id}:{err_msg}")
@@ -1271,11 +1299,7 @@ class AdaptiveCycleController(
                         task_id=task_id,
                         context=step_ctx,
                     )
-                    if observation.success and (
-                        step_tool_id.startswith(("browser.", "research."))
-                        or step_tool_id in {"files.read_text", "files.parse_document"}
-                        or (isinstance(observation.output, dict) and (observation.output.get("tainted") or observation.output.get("is_authority") is False))
-                    ):
+                    if _observation_is_untrusted(step_tool_id, observation):
                         context["untrusted_content_seen"] = True
                     step_duration = time.time() - step_start
                     tool_execution_ms += (time.perf_counter() - step_perf) * 1000.0

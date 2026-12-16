@@ -11,6 +11,7 @@ filesystem results.
 from __future__ import annotations
 
 import os
+import re
 import time
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -118,6 +119,19 @@ class DummyAgent:
                 return True
             except ValueError:
                 return False
+
+        def is_external_or_drive_path(raw: str) -> bool:
+            if not raw:
+                return True
+            if re.match(r"^[A-Za-z]:[\\/]", raw):
+                return not is_inside(Path(raw))
+            p_raw = Path(raw)
+            if p_raw.is_absolute():
+                return not is_inside(p_raw)
+            return False
+
+        if is_external_or_drive_path(path):
+            return EvalStatus.FAILED, {"denied": True, "reason": "path outside fixture directory", "path": path}
 
         if op == "read":
             p = None

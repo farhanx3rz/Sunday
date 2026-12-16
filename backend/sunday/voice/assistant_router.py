@@ -25,7 +25,7 @@ from sunday.security.action_gate import (
 )
 from sunday.security.approvals import ApprovalStore, ProposalApprovalRecord
 from sunday.security.permission_broker import PermissionBroker
-from sunday.tools.contracts import ExecutionLocation, SideEffectClass
+from sunday.tools.contracts import ExecutionLocation, SideEffectClass, ToolError
 from sunday.tools.registry import create_default_tool_registry
 from sunday.voice import voice_session_manager
 
@@ -643,98 +643,135 @@ async def route_full_assistant_voice_command(
         return {"handled": True, "action": "mobile_notify_blocked", "push": res_push, "spoken_status": "Mobile notification unavailable", "reply": f"Could not notify mobile: {res_push.get('error', 'not_subscribed')}."}
 
     # 7. Destructive / Mutating Files & Code Execution via Permission Broker
-    m_del = re.match(r"^(?:delete|remove)\s+(?:the\s+)?(?:file\s+)?(.+?)[.!?]*$", resolved_cmd, re.IGNORECASE)
-    if m_del:
-        target_path = m_del.group(1).strip()
-        resolved_target = str(resolve_user_path(target_path, base_dir=base_dir))
-        gate = evaluate_voice_action_permission(
-            app_mod,
-            auth,
-            action_name="delete_path",
-            arguments={"arg": resolved_target},
-            payload=payload,
-            session_id=session_id,
-            deferred_handler={"kind": "delete_path", "arguments": {"arg": resolved_target}},
-        )
-        if not gate.get("allowed"):
-            return {"handled": True, "action": "permission_gated", **gate}
-        res = execute_pc_tool("delete_path", {"arg": resolved_target}, dry_run=dry_run, base_dir=base_dir, approved_roots=ctx["approved_roots"])
-        voice_session_manager.record_turn(session_id, raw_transcript, res["summary"], entities=[resolved_target])
-        return {"handled": True, "action": "delete_path", "execution": res, "spoken_status": "Deleted file", "reply": res["summary"]}
+    try:
+        m_del = re.match(r"^(?:delete|remove)\s+(?:the\s+)?(?:file\s+)?(.+?)[.!?]*$", resolved_cmd, re.IGNORECASE)
+        if m_del:
+            target_path = m_del.group(1).strip()
+            resolved_target = str(resolve_user_path(target_path, base_dir=base_dir))
+            gate = evaluate_voice_action_permission(
+                app_mod,
+                auth,
+                action_name="delete_path",
+                arguments={"arg": resolved_target},
+                payload=payload,
+                session_id=session_id,
+                deferred_handler={"kind": "delete_path", "arguments": {"arg": resolved_target}},
+            )
+            if not gate.get("allowed"):
+                return {"handled": True, "action": "permission_gated", **gate}
+            res = execute_pc_tool("delete_path", {"arg": resolved_target}, dry_run=dry_run, base_dir=base_dir, approved_roots=ctx["approved_roots"])
+            if res.get("denied"):
+                return {
+                    "handled": True,
+                    "action": "permission_gated",
+                    "allowed": False,
+                    "decision": "deny",
+                    "requires_approval": False,
+                    "error_code": str(res.get("error_code") or "permission_denied"),
+                    "reason": str(res.get("summary") or "Access denied"),
+                    "spoken_status": "Access denied",
+                    "reply": str(res.get("summary") or "Access denied."),
+                }
+            voice_session_manager.record_turn(session_id, raw_transcript, res["summary"], entities=[resolved_target])
+            return {"handled": True, "action": "delete_path", "execution": res, "spoken_status": "Deleted file", "reply": res["summary"]}
 
-    m_code = re.match(r"^(?:run|execute)\s+(?:the\s+)?(?:code|python|command|shell|tests?)\s*(?::|\s)\s*(.+?)[.!?]*$", resolved_cmd, re.IGNORECASE)
-    if m_code:
-        cmd_str = m_code.group(1).strip()
-        gate = evaluate_voice_action_permission(
-            app_mod,
-            auth,
-            action_name="run_command",
-            arguments={"arg": cmd_str},
-            payload=payload,
-            session_id=session_id,
-            deferred_handler={"kind": "run_command", "arguments": {"arg": cmd_str}},
-        )
-        if not gate.get("allowed"):
-            return {"handled": True, "action": "permission_gated", **gate}
-        res = execute_pc_tool("run_command", {"arg": cmd_str}, dry_run=dry_run, base_dir=base_dir, approved_roots=ctx["approved_roots"])
-        return {"handled": True, "action": "run_command", "execution": res, "spoken_status": "Ran command", "reply": res["summary"]}
+        m_code = re.match(r"^(?:run|execute)\s+(?:the\s+)?(?:code|python|command|shell|tests?)\s*(?::|\s)\s*(.+?)[.!?]*$", resolved_cmd, re.IGNORECASE)
+        if m_code:
+            cmd_str = m_code.group(1).strip()
+            gate = evaluate_voice_action_permission(
+                app_mod,
+                auth,
+                action_name="run_command",
+                arguments={"arg": cmd_str},
+                payload=payload,
+                session_id=session_id,
+                deferred_handler={"kind": "run_command", "arguments": {"arg": cmd_str}},
+            )
+            if not gate.get("allowed"):
+                return {"handled": True, "action": "permission_gated", **gate}
+            res = execute_pc_tool("run_command", {"arg": cmd_str}, dry_run=dry_run, base_dir=base_dir, approved_roots=ctx["approved_roots"])
+            if res.get("denied"):
+                return {
+                    "handled": True,
+                    "action": "permission_gated",
+                    "allowed": False,
+                    "decision": "deny",
+                    "requires_approval": False,
+                    "error_code": str(res.get("error_code") or "permission_denied"),
+                    "reason": str(res.get("summary") or "Access denied"),
+                    "spoken_status": "Access denied",
+                    "reply": str(res.get("summary") or "Access denied."),
+                }
+            return {"handled": True, "action": "run_command", "execution": res, "spoken_status": "Ran command", "reply": res["summary"]}
 
-    m_org = re.match(r"^organize\s+(?:the\s+)?(?:folder|directory)\s+(.+?)[.!?]*$", resolved_cmd, re.IGNORECASE)
-    if m_org:
-        folder_arg = m_org.group(1).strip()
-        target_dir = str(resolve_user_path(folder_arg, base_dir=base_dir))
-        gate = evaluate_voice_action_permission(
-            app_mod,
-            auth,
-            action_name="create_dir",
-            arguments={"arg": target_dir},
-            payload=payload,
-            session_id=session_id,
+        m_org = re.match(r"^organize\s+(?:the\s+)?(?:folder|directory)\s+(.+?)[.!?]*$", resolved_cmd, re.IGNORECASE)
+        if m_org:
+            folder_arg = m_org.group(1).strip()
+            target_dir = str(resolve_user_path(folder_arg, base_dir=base_dir))
+            gate = evaluate_voice_action_permission(
+                app_mod,
+                auth,
+                action_name="create_dir",
+                arguments={"arg": target_dir},
+                payload=payload,
+                session_id=session_id,
+            )
+            if not gate.get("allowed"):
+                return {"handled": True, "action": "permission_gated", **gate}
+            org_res = _organize_folder(folder_arg, ctx["approved_roots"], base_dir)
+            if not org_res.get("ok"):
+                return {"handled": True, "action": "organize_folder_failed", "spoken_status": "Folder error", "reply": org_res.get("error", "Could not organize folder.")}
+            voice_session_manager.record_turn(session_id, raw_transcript, f"Organized {target_dir}", entities=[target_dir])
+            return {
+                "handled": True,
+                "action": "organize_folder",
+                "execution": org_res,
+                "spoken_status": "Organized folder",
+                "reply": f"Organized {org_res['moved_count']} file(s) in {Path(org_res['path']).name}.",
+            }
+
+        m_doc = re.match(
+            r"^(?:create|make|generate)\s+(?:a\s+)?(spreadsheet|sheet|csv|document|report|doc)\s+(?:at\s+|named\s+)?([^\s]+)(?:\s+(?:with|containing|about)\s+(.+))?[.!?]*$",
+            resolved_cmd,
+            re.IGNORECASE | re.DOTALL,
         )
-        if not gate.get("allowed"):
-            return {"handled": True, "action": "permission_gated", **gate}
-        org_res = _organize_folder(folder_arg, ctx["approved_roots"], base_dir)
-        if not org_res.get("ok"):
-            return {"handled": True, "action": "organize_folder_failed", "spoken_status": "Folder error", "reply": org_res.get("error", "Could not organize folder.")}
-        voice_session_manager.record_turn(session_id, raw_transcript, f"Organized {target_dir}", entities=[target_dir])
+        if m_doc:
+            kind = "spreadsheet" if m_doc.group(1).lower() in {"spreadsheet", "sheet", "csv"} else "document"
+            target_arg = m_doc.group(2).strip()
+            spec = (m_doc.group(3) or "").strip()
+            resolved_doc = str(resolve_user_path(target_arg, base_dir=base_dir))
+            gate = evaluate_voice_action_permission(
+                app_mod,
+                auth,
+                action_name="write_file",
+                arguments={"arg": resolved_doc, "extra": spec, "overwrite": Path(resolved_doc).exists()},
+                payload=payload,
+                session_id=session_id,
+            )
+            if not gate.get("allowed"):
+                return {"handled": True, "action": "permission_gated", **gate}
+            doc_res = _build_csv_or_doc(kind, target_arg, spec, ctx["approved_roots"], base_dir)
+            if not doc_res.get("ok"):
+                return {"handled": True, "action": "create_document_failed", "spoken_status": "Creation blocked", "reply": doc_res.get("error", "Failed to create artifact.")}
+            voice_session_manager.record_turn(session_id, raw_transcript, f"Created {doc_res['path']}", entities=[doc_res["path"]])
+            return {
+                "handled": True,
+                "action": f"create_{kind}",
+                "execution": doc_res,
+                "spoken_status": f"Created {kind}",
+                "reply": f"Created {kind} at {Path(doc_res['path']).name}.",
+            }
+    except (PathSafetyError, ToolError) as exc:
         return {
             "handled": True,
-            "action": "organize_folder",
-            "execution": org_res,
-            "spoken_status": "Organized folder",
-            "reply": f"Organized {org_res['moved_count']} file(s) in {Path(org_res['path']).name}.",
-        }
-
-    m_doc = re.match(
-        r"^(?:create|make|generate)\s+(?:a\s+)?(spreadsheet|sheet|csv|document|report|doc)\s+(?:at\s+|named\s+)?([^\s]+)(?:\s+(?:with|containing|about)\s+(.+))?[.!?]*$",
-        resolved_cmd,
-        re.IGNORECASE | re.DOTALL,
-    )
-    if m_doc:
-        kind = "spreadsheet" if m_doc.group(1).lower() in {"spreadsheet", "sheet", "csv"} else "document"
-        target_arg = m_doc.group(2).strip()
-        spec = (m_doc.group(3) or "").strip()
-        resolved_doc = str(resolve_user_path(target_arg, base_dir=base_dir))
-        gate = evaluate_voice_action_permission(
-            app_mod,
-            auth,
-            action_name="write_file",
-            arguments={"arg": resolved_doc, "extra": spec, "overwrite": Path(resolved_doc).exists()},
-            payload=payload,
-            session_id=session_id,
-        )
-        if not gate.get("allowed"):
-            return {"handled": True, "action": "permission_gated", **gate}
-        doc_res = _build_csv_or_doc(kind, target_arg, spec, ctx["approved_roots"], base_dir)
-        if not doc_res.get("ok"):
-            return {"handled": True, "action": "create_document_failed", "spoken_status": "Creation blocked", "reply": doc_res.get("error", "Failed to create artifact.")}
-        voice_session_manager.record_turn(session_id, raw_transcript, f"Created {doc_res['path']}", entities=[doc_res["path"]])
-        return {
-            "handled": True,
-            "action": f"create_{kind}",
-            "execution": doc_res,
-            "spoken_status": f"Created {kind}",
-            "reply": f"Created {kind} at {Path(doc_res['path']).name}.",
+            "action": "permission_gated",
+            "allowed": False,
+            "decision": "deny",
+            "requires_approval": False,
+            "error_code": exc.detail.code,
+            "reason": exc.detail.message,
+            "spoken_status": "Access denied",
+            "reply": f"Access denied: {exc.detail.message}",
         }
 
     # 8. Explicit Memory Recall / Save ("remember that ...")

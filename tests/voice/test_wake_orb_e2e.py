@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import sys
 from types import SimpleNamespace
 import webbrowser
 
@@ -14,6 +15,7 @@ import sunday.desktop.fast_actor as fast_actor
 from sunday.voice import voice_session_manager
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Win32/winsound test")
 def test_fast_commands_apps_tabs_clicks_and_youtube(monkeypatch: pytest.MonkeyPatch) -> None:
     opened_urls: list[str] = []
     launched_apps: list[str] = []
@@ -96,6 +98,7 @@ def test_fast_commands_apps_tabs_clicks_and_youtube(monkeypatch: pytest.MonkeyPa
     assert (310, 18, "middle") in clicked_pts
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Win32/winsound test")
 def test_tabs_folders_close_app_and_context_separation(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     import os
 
@@ -223,6 +226,7 @@ def test_tabs_folders_close_app_and_context_separation(monkeypatch: pytest.Monke
     assert fast_actor.parse_wake_utterance("sundy open brave")["command"] == "open brave"
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Win32/winsound test")
 def test_host_monitor_self_echo_suppression_and_barge_in(monkeypatch: pytest.MonkeyPatch) -> None:
     mon = fast_actor.HostWakeMonitor()
     with mon._lock:
@@ -258,6 +262,7 @@ def test_host_monitor_self_echo_suppression_and_barge_in(monkeypatch: pytest.Mon
     assert winsound.SND_PURGE in purged
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Win32/winsound test")
 def test_whisper_hallucination_scrub_filler_commands_and_async_file_tts(monkeypatch: pytest.MonkeyPatch) -> None:
     import threading
     import winsound
@@ -724,6 +729,7 @@ async def test_realtime_research_clipboard_and_screen_summarization(monkeypatch:
     assert len(saved_turns) >= 3
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Win32/winsound test")
 @pytest.mark.asyncio
 async def test_jarvis_os_media_chained_and_structured_tool_router(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     import os
@@ -859,6 +865,7 @@ async def test_jarvis_os_media_chained_and_structured_tool_router(monkeypatch: p
     assert "Brave" in r_fallback_qa["reply"]
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Win32/winsound test")
 def test_new_log_regressions_phonetic_close_youtube_search_and_video_clicks(monkeypatch: pytest.MonkeyPatch) -> None:
     import webbrowser
     from sunday.voice.whistle import WhistleService
@@ -1084,6 +1091,7 @@ def test_always_on_toggle_persists_and_terminates_wake_features(monkeypatch: pyt
         voice_session_manager.clear_desktop_authenticated()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Win32/winsound test")
 @pytest.mark.asyncio
 async def test_orb_fixes_tabs_minimized_brave_no_approval_and_conversational_qa(monkeypatch: pytest.MonkeyPatch) -> None:
     import subprocess
@@ -1597,6 +1605,7 @@ async def test_auto_deepseek_routing_vision_fallback_and_local_switch(monkeypatc
         voice_session_manager.reset_session("voice-orb")
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Win32/winsound test")
 @pytest.mark.asyncio
 async def test_streaming_tts_cdp_visual_verify_embeddings_and_ws(monkeypatch):
     """Covers sentence-chunked Kokoro TTS, Brave CDP tabs, Observe-Act-Verify retry, CPU embeddings + breaker, and /voice/ws."""
@@ -1869,6 +1878,7 @@ async def test_screen_query_routes_numbered_items_and_negated_visibility_without
         app_mod.settings.operating_mode = orig_mode
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Win32/winsound test")
 def test_host_wake_monitor_mic_recovery_and_rate_limited_no_dev_warnings(caplog: pytest.LogCaptureFixture) -> None:
     import ctypes
     import logging

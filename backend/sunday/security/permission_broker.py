@@ -550,6 +550,11 @@ class PermissionBroker(ExecutionPolicy):
                 "desktop.send_keys",
                 "desktop.hotkey",
                 "desktop.launch_app",
+                "desktop.click",
+                "desktop.type_text",
+                "vision.click_grounded",
+                "code.execute",
+                "system.restricted_action",
             }
         )
 

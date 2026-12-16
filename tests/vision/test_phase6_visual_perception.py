@@ -246,6 +246,7 @@ def test_phase6_coordinates_multi_monitor_dpi_and_ported_uitars_gui_actor():
 
 @pytest.mark.asyncio
 async def test_phase6_redaction_offline_rapidocr_and_provenance(tmp_path: Path):
+    pytest.importorskip("rapidocr_onnxruntime")
     reset_worker_adapters()
     _, _, _, _, account_id, dev, approved, staging, executor = _make_vision_stack(tmp_path)
     task_id = uuid4()

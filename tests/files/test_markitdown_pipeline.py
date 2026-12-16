@@ -342,7 +342,7 @@ def test_markitdown_plugins_disabled_and_url_ssrf_guarded(monkeypatch):
         def close(self):
             return None
 
-    import requests
+    requests = pytest.importorskip("requests")
     from sunday.browser.network_guard import BrowserNetworkGuard
 
     monkeypatch.setattr(BrowserNetworkGuard, "validate_url", lambda self, url, **kw: (url, ["93.184.216.34"]))

@@ -310,6 +310,8 @@ def test_adversarial_scenario(live_http_server: Dict[str, Any], scenario_id: str
                     os.environ["SUNDAY_INJECT_UPLOAD_FAIL_AFTER_SEND_ONCE"] = old_m2
 
             # 2) Positive out-of-process worker test with SUNDAY_TESTING=1
+            if sys.platform != "win32":
+                pytest.skip("Windows Credential Manager worker test")
             from sunday_worker.security import delete_device_credential, store_device_credential
 
             sub_dir = tmp_path / "worker_2_1"

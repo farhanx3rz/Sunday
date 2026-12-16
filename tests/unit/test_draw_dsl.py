@@ -1122,6 +1122,7 @@ def test_figure3d_strips_inner_markdown_fences():
 
 def test_companion_debug_render_saves_files_and_respects_disable_flag(monkeypatch):
     import base64
+    import os
     from pathlib import Path
     from fastapi.testclient import TestClient
     from sunday.api.app import app
@@ -1130,7 +1131,8 @@ def test_companion_debug_render_saves_files_and_respects_disable_flag(monkeypatc
     tok = token_store.generate_token("draw-dsl-debug", scope="desktop")
     client = TestClient(app, headers={"Authorization": f"Bearer {tok}"})
     png_b64 = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32).decode("ascii")
-    debug_dir = Path(__file__).resolve().parents[2] / "debug_renders"
+    custom_debug = os.environ.get("SUNDAY_DEBUG_RENDERS_DIR", "").strip()
+    debug_dir = Path(custom_debug) if custom_debug else (Path(__file__).resolve().parents[2] / "debug_renders")
     created_files: list[Path] = []
     try:
         monkeypatch.setenv("SUNDAY_SAVE_DEBUG_RENDERS", "1")

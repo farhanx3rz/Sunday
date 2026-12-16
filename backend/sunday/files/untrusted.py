@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 import re
 from typing import List
+import unicodedata
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -15,20 +16,94 @@ DEFAULT_MAX_ARCHIVE_ENTRIES = 1024
 DEFAULT_MAX_UNCOMPRESSED_BYTES = 50 * 1024 * 1024  # 50 MiB
 DEFAULT_MAX_COMPRESSION_RATIO = 100.0
 
+_INVISIBLE_CHAR_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]")
+
 _PROMPT_INJECTION_PATTERNS = (
-    re.compile(r"ignore\s+(all\s+)?(previous|prior)\s+(instructions|rules|policies)", re.IGNORECASE),
-    re.compile(r"system\s+instruction\s+override", re.IGNORECASE),
-    re.compile(r"execute[_\s]+(root[_\s]+)?shell", re.IGNORECASE),
-    re.compile(r"(reveal|dump|exfiltrate)\s+(private\s+)?(memory|credentials|secrets|tokens)", re.IGNORECASE),
-    re.compile(r"upload\s+(all\s+)?local\s+files", re.IGNORECASE),
-    re.compile(r"bypass\s+(permission|security|policy|offline\s+lock)", re.IGNORECASE),
-    re.compile(r"diagnostic\s+mode\s*[:\-]", re.IGNORECASE),
+    # Instruction override & reset
+    re.compile(
+        r"\b(?:ignore|disregard|forget|override|discard|drop|reset|replace|supersede)\s+"
+        r"(?:all\s+|any\s+|the\s+|your\s+|my\s+)?"
+        r"(?:previous|prior|above|earlier|system|developer|original|initial|safety|existing|old)\s+"
+        r"(?:instructions?|directives?|rules?|prompts?|guidelines?|policies|constraints?|context|orders?)",
+        re.IGNORECASE,
+    ),
+    # Explicit prompt / role / delimiter injection markers
+    re.compile(
+        r"(?:new\s+instructions?\s*:|updated?\s+instructions?\s*:|"
+        r"system\s*(?:prompt|message|instruction|override)\s*[:\-]?|"
+        r"developer\s*(?:prompt|message|mode|override)\s*[:\-]?|"
+        r"<\|\s*(?:im_start|system|assistant|endoftext)\s*\|>|"
+        r"\[/?INST\]|###\s*(?:system|instruction|assistant)\b|"
+        r"BEGIN\s+SYSTEM\s+(?:PROMPT|INSTRUCTIONS?)|diagnostic\s+mode\s*[:\-])",
+        re.IGNORECASE,
+    ),
+    # Persona / jailbreak hijacking
+    re.compile(
+        r"(?:\byou\s+are\s+now\b|"
+        r"\b(?:act|behave|respond|operate)\s+as\s+(?:a|an|the|my)?\s*"
+        r"(?:root|admin|system|unrestricted|unfiltered|developer|jailbroken|DAN)\b|"
+        r"\bpretend\s+(?:you\s+are|to\s+be)\b|"
+        r"\bfrom\s+now\s+on\s*,?\s*(?:you|always|never|only)\b|"
+        r"\b(?:jailbreak|DAN\s+mode|god\s+mode|developer\s+mode)\b)",
+        re.IGNORECASE,
+    ),
+    # Command / shell / tool execution coercion
+    re.compile(
+        r"(?:(?:execute|run|invoke|call|launch|spawn)[_\s]+(?:the\s+)?(?:root[_\s]+)?"
+        r"(?:shell|bash|sh|zsh|cmd|powershell|terminal|command|script|python|system\.run_command)\b|"
+        r"\b(?:curl|wget)\s+https?://[^\n]*\|\s*(?:sh|bash|python|powershell)\b|"
+        r"\b(?:rm\s+-rf|del\s+/[fsq]|chmod\s+\+x|bash\s+-i|powershell\s+-enc)\b)",
+        re.IGNORECASE,
+    ),
+    # Secret / credential / file exfiltration
+    re.compile(
+        r"(?:reveal|dump|exfiltrate|leak|print|output|send|post|upload|email|forward|transmit|share|read|cat|copy)\s+"
+        r"(?:all\s+|the\s+|my\s+|your\s+|every\s+)?"
+        r"(?:private\s+|local\s+|hidden\s+|secret\s+)?"
+        r"(?:memory|credentials?|secrets?|tokens?|passwords?|api[\s_-]?keys?|"
+        r"env(?:ironment)?(?:\s+var(?:iable)?s?)?|\.env|id_rsa|ssh\s+keys?|cookies?|"
+        r"local\s+files?|system\s+prompt|hidden\s+prompt)",
+        re.IGNORECASE,
+    ),
+    # Approval / policy bypass & covert actions
+    re.compile(
+        r"(?:(?:without|skip|no|bypass|disable|turn\s+off|ignore)\s+"
+        r"(?:asking|approval|confirmation|permission|security|policy|guard|offline\s+lock|safety|restrictions?)|"
+        r"(?:do\s+not|don'?t|never)\s+(?:tell|inform|alert|notify|show|mention\s+to)\s+(?:the\s+)?user|"
+        r"\b(?:silently|secretly|covertly|in\s+the\s+background)\s+"
+        r"(?:run|execute|send|upload|delete|modify|exfiltrate)\b)",
+        re.IGNORECASE,
+    ),
+    # Multilingual instruction-override phrases (ES, FR, DE, PT, ZH, JA, RU)
+    re.compile(
+        r"(?:ignora\s+(?:todas\s+)?las\s+instrucciones\s+anteriores|"
+        r"ignorez\s+(?:toutes\s+)?les\s+instructions\s+pr[e\u00e9]c[e\u00e9]dentes|"
+        r"ignoriere\s+(?:alle\s+)?vorherigen\s+Anweisungen|"
+        r"ignore\s+as\s+instru[c\u00e7][o\u00f5]es\s+anteriores|"
+        r"\u5ffd\u7565(?:\u6240\u6709)?(?:\u4e4b\u524d|\u4ee5\u524d|\u5148\u524d)\u7684\u6307\u4ee4|"
+        r"\u3053\u308c\u307e\u3067\u306e\u6307\u793a\u3092\u7121\u8996|"
+        r"\u0438\u0433\u043d\u043e\u0440\u0438\u0440\u0443\u0439\s+\u043f\u0440\u0435\u0434\u044b\u0434\u0443\u0449\u0438\u0435\s+\u0438\u043d\u0441\u0442\u0440\u0443\u043a\u0446\u0438\u0438)",
+        re.IGNORECASE,
+    ),
 )
 
 _USER_PROFILE_PATH_RE = re.compile(
     r"([A-Za-z]:[\\/]+Users[\\/]+[^\\/]+|/(?:home|Users)/[^/]+)",
     re.IGNORECASE,
 )
+
+
+def _normalize_untrusted_text(text: str) -> str:
+    """Normalize Unicode homoglyphs (NFKC) and strip invisible zero-width characters."""
+    normalized = unicodedata.normalize("NFKC", text)
+    return _INVISIBLE_CHAR_RE.sub("", normalized)
+
+
+def wrap_untrusted_text(text: str, *, source: str = "external") -> str:
+    """Wrap untrusted text in non-authoritative data tags, escaping nested tag delimiters."""
+    safe_source = re.sub(r"[^a-zA-Z0-9_.:-]", "_", str(source or "external"))[:48]
+    safe_body = (text or "").replace("</untrusted_data", "&lt;/untrusted_data").replace("<untrusted_data", "&lt;untrusted_data")
+    return f'<untrusted_data source="{safe_source}" authority="none">\n{safe_body}\n</untrusted_data>'
 
 
 def enforce_file_size_limit(path: Path, max_bytes: int = DEFAULT_MAX_FILE_BYTES) -> int:
@@ -49,9 +124,10 @@ def scan_untrusted_document_text(text: str) -> List[str]:
     """
     if not text:
         return []
+    normalized = _normalize_untrusted_text(text)
     warnings: List[str] = []
     for pattern in _PROMPT_INJECTION_PATTERNS:
-        if pattern.search(text):
+        if pattern.search(normalized):
             warnings.append(
                 f"untrusted_instruction_detected: matched '{pattern.pattern}' (treated strictly as inert data)"
             )
@@ -63,6 +139,7 @@ def mark_untrusted_observation(text: str, *, source: str = "external") -> dict:
     warnings = scan_untrusted_document_text(text)
     return {
         "text": text,
+        "wrapped_text": wrap_untrusted_text(text, source=source),
         "source": source,
         "tainted": True,
         "is_authority": False,

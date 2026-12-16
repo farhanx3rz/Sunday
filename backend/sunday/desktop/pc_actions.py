@@ -787,9 +787,14 @@ def execute_pc_tool(
         payload.setdefault("latency_ms", round((time.perf_counter() - t0) * 1000.0, 2))
         return payload
 
-    if dry_run and t_name in {"create_dir", "write_file", "append_file", "copy_file", "move_file", "rename_path", "delete_path", "zip_path", "unzip_path", "run_command", "git_command"}:
+    if dry_run and t_name in {"read_file", "list_dir", "find_files", "grep_code", "file_info", "create_dir", "write_file", "append_file", "copy_file", "move_file", "rename_path", "delete_path", "zip_path", "unzip_path", "run_command", "git_command"}:
         validated: List[str] = ["arguments"]
         try:
+            if t_name in {"read_file", "list_dir", "find_files", "grep_code", "file_info"}:
+                p_arg = str(raw_args.get("path") or raw_args.get("root") or raw_args.get("arg") or ".").strip()
+                target_p = _guard_pc_path(p_arg, base_dir=base_dir, approved_roots=eff_roots, must_exist=None)
+                validated.append("path_safety")
+                return _ret({"ok": True, "verified": False, "executed": False, "dry_run": True, "validated": validated, "path": str(target_p), "summary": f"Dry-run validated {t_name} (not executed)."})
             if t_name in {"create_dir", "write_file", "append_file", "delete_path"}:
                 p_arg = str(raw_args.get("path") or raw_args.get("arg") or "").strip()
                 target_p = _guard_pc_path(p_arg, base_dir=base_dir, approved_roots=eff_roots, must_exist=(True if t_name == "delete_path" else None))
@@ -849,103 +854,112 @@ def execute_pc_tool(
         except zipfile.BadZipFile:
             return _ret({"ok": False, "verified": False, "executed": False, "dry_run": True, "error_code": "malformed_document", "summary": "Invalid or corrupted zip archive."})
 
-    if t_name == "create_dir":
-        return _ret(create_dir(str(raw_args.get("path") or raw_args.get("arg") or ""), base_dir=base_dir, approved_roots=eff_roots))
-    if t_name in {"write_file", "append_file"}:
-        return _ret(write_file(
-            str(raw_args.get("path") or raw_args.get("arg") or ""),
-            str(raw_args.get("content") if "content" in raw_args else raw_args.get("extra") or ""),
-            append=(t_name == "append_file" or bool(raw_args.get("append", False))),
-            base_dir=base_dir,
-            approved_roots=eff_roots,
-        ))
-    if t_name == "read_file":
-        return _ret(read_file(
-            str(raw_args.get("path") or raw_args.get("arg") or ""),
-            max_chars=int(raw_args.get("max_chars", 4000)),
-            base_dir=base_dir,
-            approved_roots=eff_roots,
-        ))
-    if t_name == "list_dir":
-        return _ret(list_dir(
-            str(raw_args.get("path") or raw_args.get("arg") or "."),
-            pattern=str(raw_args.get("pattern") or "*"),
-            limit=int(raw_args.get("limit", 100)),
-            base_dir=base_dir,
-            approved_roots=eff_roots,
-        ))
-    if t_name == "find_files":
-        return _ret(find_files(
-            str(raw_args.get("root") or raw_args.get("path") or "."),
-            query=str(raw_args.get("query") or raw_args.get("arg") or ""),
-            ext=raw_args.get("ext"),
-            max_results=int(raw_args.get("max_results", 25)),
-            base_dir=base_dir,
-            approved_roots=eff_roots,
-        ))
-    if t_name == "copy_file":
-        return _ret(copy_file(
-            str(raw_args.get("src") or raw_args.get("source_path") or raw_args.get("arg") or ""),
-            str(raw_args.get("dst") or raw_args.get("destination_path") or raw_args.get("extra") or ""),
-            base_dir=base_dir,
-            approved_roots=eff_roots,
-        ))
-    if t_name == "move_file":
-        return _ret(move_file(
-            str(raw_args.get("src") or raw_args.get("source_path") or raw_args.get("arg") or ""),
-            str(raw_args.get("dst") or raw_args.get("destination_path") or raw_args.get("extra") or ""),
-            base_dir=base_dir,
-            approved_roots=eff_roots,
-        ))
-    if t_name == "rename_path":
-        return _ret(rename_path(
-            str(raw_args.get("src") or raw_args.get("path") or raw_args.get("arg") or ""),
-            str(raw_args.get("new_name") or raw_args.get("extra") or ""),
-            base_dir=base_dir,
-            approved_roots=eff_roots,
-        ))
-    if t_name == "delete_path":
-        return _ret(delete_path(str(raw_args.get("path") or raw_args.get("arg") or ""), base_dir=base_dir, approved_roots=eff_roots))
-    if t_name == "zip_path":
-        return _ret(zip_path(
-            str(raw_args.get("src") or raw_args.get("path") or raw_args.get("arg") or ""),
-            raw_args.get("dst_zip") or raw_args.get("extra") or None,
-            base_dir=base_dir,
-            approved_roots=eff_roots,
-        ))
-    if t_name == "unzip_path":
-        return _ret(unzip_path(
-            str(raw_args.get("src_zip") or raw_args.get("path") or raw_args.get("arg") or ""),
-            raw_args.get("dst_dir") or raw_args.get("extra") or None,
-            base_dir=base_dir,
-            approved_roots=eff_roots,
-        ))
-    if t_name == "file_info":
-        return _ret(file_info(str(raw_args.get("path") or raw_args.get("arg") or ""), base_dir=base_dir, approved_roots=eff_roots))
-    if t_name == "grep_code":
-        return _ret(grep_code(
-            str(raw_args.get("query") or raw_args.get("arg") or ""),
-            raw_args.get("root") or None,
-            glob_pattern=raw_args.get("glob") or raw_args.get("extra") or None,
-            max_matches=int(raw_args.get("max_matches", 30)),
-            base_dir=base_dir,
-            approved_roots=eff_roots,
-        ))
-    if t_name == "git_command":
-        return _ret(git_command(
-            str(raw_args.get("subcommand") or raw_args.get("arg") or "status"),
-            raw_args.get("repo_path") or None,
-            base_dir=base_dir,
-            approved_roots=eff_roots,
-        ))
-    if t_name == "run_command":
-        return _ret(run_safe_command(
-            str(raw_args.get("command") or raw_args.get("arg") or ""),
-            cwd=raw_args.get("cwd") or None,
-            timeout=int(raw_args.get("timeout", 15)),
-            base_dir=base_dir,
-            approved_roots=eff_roots,
-        ))
+    try:
+        if t_name == "create_dir":
+            return _ret(create_dir(str(raw_args.get("path") or raw_args.get("arg") or ""), base_dir=base_dir, approved_roots=eff_roots))
+        if t_name in {"write_file", "append_file"}:
+            return _ret(write_file(
+                str(raw_args.get("path") or raw_args.get("arg") or ""),
+                str(raw_args.get("content") if "content" in raw_args else raw_args.get("extra") or ""),
+                append=(t_name == "append_file" or bool(raw_args.get("append", False))),
+                base_dir=base_dir,
+                approved_roots=eff_roots,
+            ))
+        if t_name == "read_file":
+            return _ret(read_file(
+                str(raw_args.get("path") or raw_args.get("arg") or ""),
+                max_chars=int(raw_args.get("max_chars", 4000)),
+                base_dir=base_dir,
+                approved_roots=eff_roots,
+            ))
+        if t_name == "list_dir":
+            return _ret(list_dir(
+                str(raw_args.get("path") or raw_args.get("arg") or "."),
+                pattern=str(raw_args.get("pattern") or "*"),
+                limit=int(raw_args.get("limit", 100)),
+                base_dir=base_dir,
+                approved_roots=eff_roots,
+            ))
+        if t_name == "find_files":
+            return _ret(find_files(
+                str(raw_args.get("root") or raw_args.get("path") or "."),
+                query=str(raw_args.get("query") or raw_args.get("arg") or ""),
+                ext=raw_args.get("ext"),
+                max_results=int(raw_args.get("max_results", 25)),
+                base_dir=base_dir,
+                approved_roots=eff_roots,
+            ))
+        if t_name == "copy_file":
+            return _ret(copy_file(
+                str(raw_args.get("src") or raw_args.get("source_path") or raw_args.get("arg") or ""),
+                str(raw_args.get("dst") or raw_args.get("destination_path") or raw_args.get("extra") or ""),
+                base_dir=base_dir,
+                approved_roots=eff_roots,
+            ))
+        if t_name == "move_file":
+            return _ret(move_file(
+                str(raw_args.get("src") or raw_args.get("source_path") or raw_args.get("arg") or ""),
+                str(raw_args.get("dst") or raw_args.get("destination_path") or raw_args.get("extra") or ""),
+                base_dir=base_dir,
+                approved_roots=eff_roots,
+            ))
+        if t_name == "rename_path":
+            return _ret(rename_path(
+                str(raw_args.get("src") or raw_args.get("path") or raw_args.get("arg") or ""),
+                str(raw_args.get("new_name") or raw_args.get("extra") or ""),
+                base_dir=base_dir,
+                approved_roots=eff_roots,
+            ))
+        if t_name == "delete_path":
+            return _ret(delete_path(str(raw_args.get("path") or raw_args.get("arg") or ""), base_dir=base_dir, approved_roots=eff_roots))
+        if t_name == "zip_path":
+            return _ret(zip_path(
+                str(raw_args.get("src") or raw_args.get("path") or raw_args.get("arg") or ""),
+                raw_args.get("dst_zip") or raw_args.get("extra") or None,
+                base_dir=base_dir,
+                approved_roots=eff_roots,
+            ))
+        if t_name == "unzip_path":
+            return _ret(unzip_path(
+                str(raw_args.get("src_zip") or raw_args.get("path") or raw_args.get("arg") or ""),
+                raw_args.get("dst_dir") or raw_args.get("extra") or None,
+                base_dir=base_dir,
+                approved_roots=eff_roots,
+            ))
+        if t_name == "file_info":
+            return _ret(file_info(str(raw_args.get("path") or raw_args.get("arg") or ""), base_dir=base_dir, approved_roots=eff_roots))
+        if t_name == "grep_code":
+            return _ret(grep_code(
+                str(raw_args.get("query") or raw_args.get("arg") or ""),
+                raw_args.get("root") or None,
+                glob_pattern=raw_args.get("glob") or raw_args.get("extra") or None,
+                max_matches=int(raw_args.get("max_matches", 30)),
+                base_dir=base_dir,
+                approved_roots=eff_roots,
+            ))
+        if t_name == "git_command":
+            return _ret(git_command(
+                str(raw_args.get("subcommand") or raw_args.get("arg") or "status"),
+                raw_args.get("repo_path") or None,
+                base_dir=base_dir,
+                approved_roots=eff_roots,
+            ))
+        if t_name == "run_command":
+            return _ret(run_safe_command(
+                str(raw_args.get("command") or raw_args.get("arg") or ""),
+                cwd=raw_args.get("cwd") or None,
+                timeout=int(raw_args.get("timeout", 15)),
+                base_dir=base_dir,
+                approved_roots=eff_roots,
+            ))
+    except (PathSafetyError, ToolError) as exc:
+        return _ret({
+            "ok": False,
+            "verified": False,
+            "denied": True,
+            "error_code": exc.detail.code,
+            "summary": f"Denied: {exc.detail.message}",
+        })
 
     # Delegate GUI / Browser / Clipboard / OS commands back through fast_actor
     from sunday.desktop import fast_actor
