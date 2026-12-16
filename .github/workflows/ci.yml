@@ -310,6 +310,11 @@ jobs:
           pip install -r backend/requirements.txt
           pip install -e apps/pc-worker
           playwright install chromium
+      - name: Grant AppContainer RX access to hostedtoolcache Python
+        shell: pwsh
+        run: |
+          $pyDir = Split-Path -Parent (Get-Command python).Source
+          icacls "$pyDir" /grant "*S-1-15-2-1:(OI)(CI)RX" /T /Q
       - name: Run Windows security & voice tests
         run: |
           pytest --timeout=60 --timeout-method=thread tests/security tests/files tests/desktop tests/voice tests/vision tests/evals/test_phase4_5_6_live_evals.py tests/integration/test_device_fixture_invocation.py tests/e2e/test_adversarial_simultaneous.py -q -rs
