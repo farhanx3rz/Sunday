@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import hashlib
 import os
-from pathlib import Path, PurePath
+from pathlib import Path, PurePath, PureWindowsPath
 import re
 import shutil
 import stat
@@ -298,14 +298,35 @@ class PathSafetyGuard:
                 break
             cur = parent
 
+    @staticmethod
+    def _is_windows_host() -> bool:
+        return os.name == "nt"
+
     def resolve_and_validate(self, raw_path: str | Path, *, must_exist: Optional[bool] = None) -> Path:
         raw_str = str(raw_path)
         check_raw_path_syntax(raw_str)
         raw_posix = raw_str.replace("\\", "/")
         if _WINDOWS_SYSTEM_PATH_RE.match(raw_posix):
             raise PathSafetyError(f"Access to sensitive/system path '{raw_str}' denied")
-        if os.name != "nt" and _WINDOWS_DRIVE_PREFIX.match(raw_str):
-            raise PathSafetyError(f"Path '{raw_str}' is outside approved roots")
+        if not self._is_windows_host() and _WINDOWS_DRIVE_PREFIX.match(raw_str):
+            win_roots = [PureWindowsPath(str(r)) for r in self._raw_roots if _WINDOWS_DRIVE_PREFIX.match(str(r))]
+            if not win_roots:
+                raise PathSafetyError(f"Path '{raw_str}' is outside approved roots")
+            win_cand = PureWindowsPath(raw_str)
+            if _is_sensitive_system_path(Path(*win_cand.parts), self.denied_paths):
+                raise PathSafetyError(f"Access to sensitive/system path '{raw_str}' denied")
+            win_cand_lower = PureWindowsPath(*(p.lower() for p in win_cand.parts))
+            matched_win = any(
+                win_cand_lower == PureWindowsPath(*(p.lower() for p in wr.parts))
+                or win_cand_lower.is_relative_to(PureWindowsPath(*(p.lower() for p in wr.parts)))
+                for wr in win_roots
+            )
+            if not matched_win:
+                raise PathSafetyError(
+                    f"Path '{raw_str}' is outside approved roots",
+                    details={"approved_roots": [str(r) for r in self.approved_roots]},
+                )
+            return Path(raw_posix)
 
         candidate = Path(raw_str)
         if not candidate.is_absolute():

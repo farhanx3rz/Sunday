@@ -103,7 +103,13 @@ def test_instant_large_jump_triggers_stale_and_scroll_settled():
     assert settled is not None and settled["event"] == "canvas.scroll_settled"
 
 
-def test_walkthrough_permission_state_and_programmatic_scroll_end_detection():
+def test_walkthrough_permission_state_and_programmatic_scroll_end_detection(monkeypatch):
+    import sunday.desktop.scroll_and_stale_tracker as sst_mod
+
+    monkeypatch.setattr(sst_mod, "_is_valid_scroll_target_hwnd", lambda hwnd: hwnd == 1001)
+    monkeypatch.setattr(sst_mod, "_get_window_title", lambda hwnd: "Test Browser" if hwnd == 1001 else "")
+    monkeypatch.setattr(sst_mod, "_get_hwnd_rect", lambda hwnd: [0, 0, 1280, 800] if hwnd == 1001 else None)
+
     events = []
     tracker = ScrollAndStaleTracker(poll_interval_s=0.1)
     tracker._active = True

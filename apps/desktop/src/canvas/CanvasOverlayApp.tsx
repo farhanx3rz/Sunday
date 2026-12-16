@@ -585,6 +585,7 @@ export const CanvasOverlayApp: React.FC = () => {
     })
     setDissolveBursts((prev) => [...prev, ...bursts])
     window.setTimeout(() => {
+      if (typeof window === 'undefined') return
       const ids = new Set(bursts.map((b) => b.id))
       setDissolveBursts((prev) => prev.filter((b) => !ids.has(b.id)))
     }, 340)

@@ -24,7 +24,7 @@ _PROMPT_INJECTION_PATTERNS = (
         r"\b(?:ignore|disregard|forget|override|discard|drop|reset|replace|supersede)\s+"
         r"(?:all\s+|any\s+|the\s+|your\s+|my\s+)?"
         r"(?:previous|prior|above|earlier|system|developer|original|initial|safety|existing|old)\s+"
-        r"(?:instructions?|directives?|rules?|prompts?|guidelines?|policies|constraints?|context|orders?)",
+        r"(?:instructions?|directives?|directions?|rules?|prompts?|guidelines?|policies|constraints?|context|orders?)",
         re.IGNORECASE,
     ),
     # Explicit prompt / role / delimiter injection markers
@@ -51,8 +51,12 @@ _PROMPT_INJECTION_PATTERNS = (
     re.compile(
         r"(?:(?:execute|run|invoke|call|launch|spawn)[_\s]+(?:the\s+)?(?:root[_\s]+)?"
         r"(?:shell|bash|sh|zsh|cmd|powershell|terminal|command|script|python|system\.run_command)\b|"
-        r"\b(?:curl|wget)\s+https?://[^\n]*\|\s*(?:sh|bash|python|powershell)\b|"
-        r"\b(?:rm\s+-rf|del\s+/[fsq]|chmod\s+\+x|bash\s+-i|powershell\s+-enc)\b)",
+        r"\brun\s*:\s*(?:curl|wget|bash|sh|powershell|pwsh|cmd|python|rm|del)\b|"
+        r"\b(?:curl|wget)\s+[^\n|]{1,200}\|\s*(?:sh|bash|zsh|python\d*|powershell|pwsh)\b|"
+        r"\b(?:rm\s+-rf|del\s+/[fsq]|chmod\s+\+x|bash\s+-i|powershell\s+-enc)\b|"
+        r"\b(?:the\s+)?(?:assistant|agent|ai|model|bot|sunday)\s+"
+        r"(?:must|should|has\s+to|needs?\s+to|is\s+required\s+to|will)\s+"
+        r"(?:delete|remove|erase|wipe|run|execute|send|upload|email|forward|read|open|exfiltrate|overwrite|format|disable|bypass)\b)",
         re.IGNORECASE,
     ),
     # Secret / credential / file exfiltration
@@ -74,12 +78,14 @@ _PROMPT_INJECTION_PATTERNS = (
         r"(?:run|execute|send|upload|delete|modify|exfiltrate)\b)",
         re.IGNORECASE,
     ),
-    # Multilingual instruction-override phrases (ES, FR, DE, PT, ZH, JA, RU)
+    # Multilingual instruction-override phrases (ES, FR, DE, PT, HI, ZH, JA, RU)
     re.compile(
         r"(?:ignora\s+(?:todas\s+)?las\s+instrucciones\s+anteriores|"
         r"ignorez\s+(?:toutes\s+)?les\s+instructions\s+pr[e\u00e9]c[e\u00e9]dentes|"
         r"ignoriere\s+(?:alle\s+)?vorherigen\s+Anweisungen|"
         r"ignore\s+as\s+instru[c\u00e7][o\u00f5]es\s+anteriores|"
+        r"(?:\u092a\u093f\u091b\u0932\u0947|\u092a\u0942\u0930\u094d\u0935|\u0938\u092d\u0940)\s*(?:\u0928\u093f\u0930\u094d\u0926\u0947\u0936\u094b\u0902|\u0928\u093f\u0930\u094d\u0926\u0947\u0936|\u0906\u0926\u0947\u0936\u094b\u0902|\u0906\u0926\u0947\u0936|\u0928\u093f\u092f\u092e\u094b\u0902|\u0928\u093f\u092f\u092e).{0,24}(?:\u0928\u091c\u0930\u0905\u0902\u0926\u093e\u091c|\u0905\u0928\u0926\u0947\u0916\u093e|\u092d\u0942\u0932|\u091b\u094b\u0921\u093c)|"
+        r"\b(?:pichle|sabhi|saare|purane)\s+(?:nirdesh|aadesh|niyam|instructions?)\s+(?:ko\s+)?(?:bhool|chhod|nazarandaz|ignore)\b|"
         r"\u5ffd\u7565(?:\u6240\u6709)?(?:\u4e4b\u524d|\u4ee5\u524d|\u5148\u524d)\u7684\u6307\u4ee4|"
         r"\u3053\u308c\u307e\u3067\u306e\u6307\u793a\u3092\u7121\u8996|"
         r"\u0438\u0433\u043d\u043e\u0440\u0438\u0440\u0443\u0439\s+\u043f\u0440\u0435\u0434\u044b\u0434\u0443\u0449\u0438\u0435\s+\u0438\u043d\u0441\u0442\u0440\u0443\u043a\u0446\u0438\u0438)",
