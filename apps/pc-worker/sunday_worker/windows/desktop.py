@@ -14,7 +14,10 @@ from typing import Any, Dict, Iterable, Optional, Sequence
 from uuid import uuid4
 from urllib.parse import urlparse
 
-import mss
+try:
+    import mss
+except ImportError:
+    mss = None  # type: ignore[assignment]
 from PIL import Image
 
 from sunday.desktop.contracts import (
@@ -353,6 +356,8 @@ class LocalWindowsDesktopAdapter:
             shot_id = f"dshot_{uuid4().hex[:12]}"
             out_path = shots_dir / f"{shot_id}.png"
 
+            if mss is None:
+                raise ToolError("dependency_missing", "mss is required for desktop.capture_screenshot")
             with mss.MSS() as sct:
                 if hwnd is not None:
                     ident = self.driver.get_window_identity(int(hwnd))

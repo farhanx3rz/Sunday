@@ -521,6 +521,7 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ authenticated: true }),
+              ...(authToken?.trim() ? { token: authToken.trim() } : {}),
               skipUnauthorizedHandler: true,
             })
             if (syncRes.ok) {

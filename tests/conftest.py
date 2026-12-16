@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
+os.environ.setdefault("SUNDAY_SECRET_KEY", "pytest-worker-ephemeral-secret-key-0123456789")
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -58,6 +59,11 @@ def clean_security_state():
     app_mod = sys.modules.get("sunday.api.app")
     if app_mod is not None:
         app_mod.settings = config_mod.settings
+    fast_actor_mod = sys.modules.get("sunday.desktop.fast_actor")
+    if fast_actor_mod is not None:
+        with fast_actor_mod._PREWARM_LOCK:
+            fast_actor_mod._PREWARM_CACHE = None
+            fast_actor_mod._PREWARM_INFLIGHT = None
     if SocketInterceptor._installed:
         SocketInterceptor.set_active(False)
 

@@ -16,6 +16,7 @@ import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
+import org.json.JSONObject;
 
 @CapacitorPlugin(name = "SecureStorage")
 public class SecureStoragePlugin extends Plugin {
@@ -78,7 +79,7 @@ public class SecureStoragePlugin extends Plugin {
             String encoded = prefs.getString(key, null);
             JSObject ret = new JSObject();
             if (encoded == null || !encoded.contains(":")) {
-                ret.put("value", null);
+                ret.put("value", JSONObject.NULL);
                 call.resolve(ret);
                 return;
             }
@@ -92,7 +93,7 @@ public class SecureStoragePlugin extends Plugin {
             call.resolve(ret);
         } catch (Exception e) {
             JSObject ret = new JSObject();
-            ret.put("value", null);
+            ret.put("value", JSONObject.NULL);
             call.resolve(ret);
         }
     }

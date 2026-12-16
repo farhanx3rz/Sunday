@@ -10,7 +10,7 @@ from sunday.devices.repository import SqlDeviceRepository
 
 @pytest.mark.asyncio
 async def test_device_pairing_revocation_is_durable_postgresql():
-    if not os.environ.get("SUNDAY_DATABASE_URL"):
+    if not os.environ.get("SUNDAY_DATABASE_URL", "").startswith("postgresql"):
         pytest.skip("requires real PostgreSQL SUNDAY_DATABASE_URL")
     repository = SqlDeviceRepository(get_session_factory())
     account = uuid4()

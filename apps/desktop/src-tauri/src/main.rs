@@ -23,7 +23,7 @@ use overlays::{
     hide_orb_window_inner, position_canvas_fullscreen, position_dock_right_edge,
     position_notch_window, show_orb_window_inner, update_notch_rect,
 };
-use state::{generate_ipc_secret, AppState, NOTCH_COLLAPSED_RECT};
+use state::{generate_ipc_secret, AppState, Rect4, SharedOptionalRect, SharedRectList, NOTCH_COLLAPSED_RECT};
 use supervisor::{find_repo_root, kill_child_pids, log_supervisor, spawn_background_services};
 use win32::exclude_orb_from_capture;
 #[cfg(windows)]
@@ -53,10 +53,10 @@ pub fn run() {
 
     let repo_root = find_repo_root();
     let child_pids: Arc<StdMutex<Vec<u32>>> = Arc::new(StdMutex::new(Vec::new()));
-    let orb_close_rect: Arc<StdMutex<Option<(f64, f64, f64, f64)>>> = Arc::new(StdMutex::new(None));
-    let orb_interactive_rects: Arc<StdMutex<Vec<(f64, f64, f64, f64)>>> = Arc::new(StdMutex::new(Vec::new()));
-    let canvas_interactive_rects: Arc<StdMutex<Vec<(f64, f64, f64, f64)>>> = Arc::new(StdMutex::new(Vec::new()));
-    let notch_active_rect: Arc<StdMutex<(f64, f64, f64, f64)>> = Arc::new(StdMutex::new(NOTCH_COLLAPSED_RECT));
+    let orb_close_rect: SharedOptionalRect = Arc::new(StdMutex::new(None));
+    let orb_interactive_rects: SharedRectList = Arc::new(StdMutex::new(Vec::new()));
+    let canvas_interactive_rects: SharedRectList = Arc::new(StdMutex::new(Vec::new()));
+    let notch_active_rect: Arc<StdMutex<Rect4>> = Arc::new(StdMutex::new(NOTCH_COLLAPSED_RECT));
     let notch_expanded = Arc::new(AtomicBool::new(false));
     let always_on_initial = load_always_on_enabled();
     let always_on_flag = Arc::new(AtomicBool::new(always_on_initial));

@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from sunday.api.app import app
 from sunday.core.security import token_store
-from sunday.voice import WhistleService
+from sunday.voice import KokoroService, WhistleService
 
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -31,8 +31,9 @@ def test_voice_status_reports_verified_local_engines(auth_client):
     assert data["stt"]["engine"] == WhistleService().status()["engine"]
     assert data["stt"]["available"] is WhistleService().status()["available"]
     assert data["tts"]["engine"] == "Kokoro 82M ONNX"
-    assert data["tts"]["available"] is True
-    assert data["tts"]["provider"] == "CPUExecutionProvider"
+    assert data["tts"]["available"] is KokoroService().status()["available"]
+    if data["tts"]["available"]:
+        assert data["tts"]["provider"] == "CPUExecutionProvider"
 
 
 @pytest.mark.skipif(
@@ -85,12 +86,6 @@ def test_voice_transcription_refuses_non_loopback_client():
 
 
 def test_kokoro_speech_is_loopback_only_and_returns_wav(auth_client):
-    response = auth_client.post("/voice/speech", json={"text": "Sunday is online. I am ready when you are."})
-    assert response.status_code == 200, response.text
-    assert response.headers["content-type"].startswith("audio/wav")
-    assert response.content[:4] == b"RIFF"
-    assert len(response.content) > 1000
-
     token = token_store.generate_token("remote_kokoro_test")
     remote_client = TestClient(app, client=("198.51.100.10", 50000))
     remote = remote_client.post(
@@ -98,3 +93,12 @@ def test_kokoro_speech_is_loopback_only_and_returns_wav(auth_client):
     )
     assert remote.status_code == 403
     assert remote.json()["error"] == "local_voice_only"
+
+    if not KokoroService().status()["available"]:
+        pytest.skip("requires locally installed Kokoro ONNX model and voices bundle")
+
+    response = auth_client.post("/voice/speech", json={"text": "Sunday is online. I am ready when you are."})
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("audio/wav")
+    assert response.content[:4] == b"RIFF"
+    assert len(response.content) > 1000

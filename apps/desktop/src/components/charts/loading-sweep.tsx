@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import { scaleLinear } from "d3-scale";
 import type { CurveFactory } from "d3-shape";

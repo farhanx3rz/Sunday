@@ -391,6 +391,17 @@ class SecretSettings(BaseSettings):
         default_factory=_get_or_create_local_secret_key,
         validation_alias=AliasChoices("SUNDAY_SECRET_KEY", "SECRET_KEY", "secret_key"),
     )
+
+    @field_validator("secret_key", mode="after")
+    @classmethod
+    def _sync_secret_key_source(cls, v: str) -> str:
+        global _SECRET_KEY_SOURCE
+        import os
+
+        env_val = (os.environ.get("SUNDAY_SECRET_KEY") or os.environ.get("SECRET_KEY") or "").strip()
+        if env_val and v == env_val:
+            _SECRET_KEY_SOURCE = "env"
+        return v
     auth_token_ttl_seconds: int = Field(
         default=0,
         validation_alias=AliasChoices("SUNDAY_AUTH_TOKEN_TTL_SECONDS", "AUTH_TOKEN_TTL_SECONDS", "auth_token_ttl_seconds"),

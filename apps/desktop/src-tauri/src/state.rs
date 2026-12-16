@@ -42,6 +42,9 @@ pub struct InteractiveRect {
 pub const NOTCH_FRAME_WIDTH: f64 = 420.0;
 pub const NOTCH_FRAME_HEIGHT: f64 = 480.0;
 pub const NOTCH_COLLAPSED_RECT: (f64, f64, f64, f64) = ((NOTCH_FRAME_WIDTH - 116.0) / 2.0, 0.0, 116.0, 22.0);
+pub type Rect4 = (f64, f64, f64, f64);
+pub type SharedOptionalRect = Arc<StdMutex<Option<Rect4>>>;
+pub type SharedRectList = Arc<StdMutex<Vec<Rect4>>>;
 
 pub fn generate_ipc_secret() -> String {
     let mut buf = [0u8; 32];
@@ -92,10 +95,10 @@ pub struct AppState {
     pub ipc_secret: String,
     #[allow(dead_code)]
     pub child_pids: Arc<StdMutex<Vec<u32>>>,
-    pub orb_close_rect: Arc<StdMutex<Option<(f64, f64, f64, f64)>>>,
-    pub orb_interactive_rects: Arc<StdMutex<Vec<(f64, f64, f64, f64)>>>,
-    pub canvas_interactive_rects: Arc<StdMutex<Vec<(f64, f64, f64, f64)>>>,
-    pub notch_active_rect: Arc<StdMutex<(f64, f64, f64, f64)>>,
+    pub orb_close_rect: SharedOptionalRect,
+    pub orb_interactive_rects: SharedRectList,
+    pub canvas_interactive_rects: SharedRectList,
+    pub notch_active_rect: Arc<StdMutex<Rect4>>,
     pub notch_expanded: Arc<AtomicBool>,
     pub always_on: Arc<AtomicBool>,
     pub hold_to_talk: Arc<AtomicBool>,
@@ -106,7 +109,10 @@ impl Default for AppState {
     fn default() -> Self {
         Self {
             auth_config: Mutex::new(None),
-            http_client: reqwest::Client::new(),
+            http_client: reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(30))
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new()),
             ipc_secret: generate_ipc_secret(),
             child_pids: Arc::new(StdMutex::new(Vec::new())),
             orb_close_rect: Arc::new(StdMutex::new(None)),

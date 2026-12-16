@@ -2,11 +2,19 @@ use tauri::{command, State};
 
 use crate::state::{AppState, BackendStatus};
 
+async fn snapshot_auth(state: &AppState) -> (String, Option<String>) {
+    let config = state.auth_config.lock().await;
+    let backend_url = config
+        .as_ref()
+        .map(|c| c.backend_url.clone())
+        .unwrap_or_else(|| "http://127.0.0.1:8000".to_string());
+    let token = config.as_ref().map(|c| c.token.clone());
+    (backend_url, token)
+}
+
 #[command]
 pub async fn check_backend_health(state: State<'_, AppState>) -> Result<BackendStatus, String> {
-    let config = state.auth_config.lock().await;
-    let backend_url = config.as_ref().map(|c| c.backend_url.clone()).unwrap_or_else(|| "http://127.0.0.1:8000".to_string());
-    let token = config.as_ref().map(|c| c.token.clone());
+    let (backend_url, token) = snapshot_auth(&state).await;
 
     let client = &state.http_client;
     let url = format!("{}/health", backend_url);
@@ -48,9 +56,7 @@ pub async fn check_backend_health(state: State<'_, AppState>) -> Result<BackendS
 
 #[command]
 pub async fn get_system_status(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
-    let config = state.auth_config.lock().await;
-    let backend_url = config.as_ref().map(|c| c.backend_url.clone()).unwrap_or_else(|| "http://127.0.0.1:8000".to_string());
-    let token = config.as_ref().map(|c| c.token.clone());
+    let (backend_url, token) = snapshot_auth(&state).await;
 
     let client = &state.http_client;
     let url = format!("{}/system/status", backend_url);
@@ -90,6 +96,9 @@ pub async fn overlay_backend_request(
     if !(clean_path.starts_with("/voice/") || clean_path.starts_with("/companion/"))
         || clean_path.contains("..")
         || clean_path.contains("://")
+        || clean_path.contains('\\')
+        || clean_path.contains('@')
+        || clean_path.chars().any(|c| c.is_control() || c.is_whitespace())
     {
         return Err("Forbidden overlay endpoint path".to_string());
     }
@@ -128,9 +137,7 @@ pub async fn overlay_backend_request(
 
 #[command]
 pub async fn create_task(state: State<'_, AppState>, user_request: String, task_type: String) -> Result<serde_json::Value, String> {
-    let config = state.auth_config.lock().await;
-    let backend_url = config.as_ref().map(|c| c.backend_url.clone()).unwrap_or_else(|| "http://127.0.0.1:8000".to_string());
-    let token = config.as_ref().map(|c| c.token.clone());
+    let (backend_url, token) = snapshot_auth(&state).await;
 
     let client = &state.http_client;
     let url = format!("{}/tasks", backend_url);
@@ -162,9 +169,7 @@ pub async fn create_task(state: State<'_, AppState>, user_request: String, task_
 
 #[command]
 pub async fn list_tasks(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
-    let config = state.auth_config.lock().await;
-    let backend_url = config.as_ref().map(|c| c.backend_url.clone()).unwrap_or_else(|| "http://127.0.0.1:8000".to_string());
-    let token = config.as_ref().map(|c| c.token.clone());
+    let (backend_url, token) = snapshot_auth(&state).await;
 
     let client = &state.http_client;
     let url = format!("{}/tasks", backend_url);
@@ -191,12 +196,14 @@ pub async fn list_tasks(state: State<'_, AppState>) -> Result<serde_json::Value,
 
 #[command]
 pub async fn cancel_task(state: State<'_, AppState>, task_id: String) -> Result<serde_json::Value, String> {
-    let config = state.auth_config.lock().await;
-    let backend_url = config.as_ref().map(|c| c.backend_url.clone()).unwrap_or_else(|| "http://127.0.0.1:8000".to_string());
-    let token = config.as_ref().map(|c| c.token.clone());
+    let tid = task_id.trim();
+    if tid.is_empty() || !tid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err("Invalid task_id".to_string());
+    }
+    let (backend_url, token) = snapshot_auth(&state).await;
 
     let client = &state.http_client;
-    let url = format!("{}/tasks/{}/cancel", backend_url, task_id);
+    let url = format!("{}/tasks/{}/cancel", backend_url, tid);
 
     let mut request = client.post(&url);
     if let Some(t) = token {

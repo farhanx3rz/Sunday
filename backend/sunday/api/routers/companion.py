@@ -47,7 +47,10 @@ async def get_companion_desktop_health(request: Request) -> Dict[str, Any]:
     from sunday.desktop.fast_actor import _foreground_window_meta
 
     client_host = getattr(getattr(request, "client", None), "host", "") or ""
-    if client_host not in {"127.0.0.1", "::1", "localhost", "testclient", ""}:
+    allowed_hosts = {"127.0.0.1", "::1", "localhost"}
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        allowed_hosts.add("testclient")
+    if client_host not in allowed_hosts:
         raise HTTPException(status_code=403, detail="loopback_only")
 
     hwnd = 0
@@ -113,7 +116,10 @@ async def snapshot_companion_selection(
     from sunday.core.security import validate_provisioning_request
 
     client_host = getattr(getattr(request, "client", None), "host", "") or ""
-    if client_host not in {"127.0.0.1", "::1", "localhost", "testclient", ""}:
+    allowed_hosts = {"127.0.0.1", "::1", "localhost"}
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        allowed_hosts.add("testclient")
+    if client_host not in allowed_hosts:
         raise HTTPException(status_code=403, detail="loopback_only")
     validate_provisioning_request(request)
     res = snapshot_highlighted_selection(allow_clipboard_fallback=False)
@@ -443,7 +449,10 @@ async def save_companion_debug_render(
     from pathlib import Path as _Path
 
     client_host = getattr(getattr(request, "client", None), "host", "") or ""
-    if client_host not in {"127.0.0.1", "::1", "localhost", "testclient", ""}:
+    allowed_hosts = {"127.0.0.1", "::1", "localhost"}
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        allowed_hosts.add("testclient")
+    if client_host not in allowed_hosts:
         raise HTTPException(status_code=403, detail="loopback_only")
 
     if _os.environ.get("SUNDAY_SAVE_DEBUG_RENDERS", "0").strip().lower() not in {"1", "true", "yes", "on"}:
@@ -516,7 +525,10 @@ async def refine_companion_figure3d(
     _log = _logging.getLogger("sunday.api")
 
     client_host = getattr(getattr(request, "client", None), "host", "") or ""
-    if client_host not in {"127.0.0.1", "::1", "localhost", "testclient", ""}:
+    allowed_hosts = {"127.0.0.1", "::1", "localhost"}
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        allowed_hosts.add("testclient")
+    if client_host not in allowed_hosts:
         raise HTTPException(status_code=403, detail="loopback_only")
 
     if _os.environ.get("SUNDAY_3D_VISUAL_CRITIQUE", "1").strip().lower() in {"0", "false", "no", "off"}:

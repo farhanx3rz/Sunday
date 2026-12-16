@@ -262,6 +262,7 @@ def test_credentials_store_no_hardcoded_secret_and_v2_envelope(tmp_path: Path, m
     monkeypatch.setenv("SUNDAY_VAULT_USE_KEYRING", "0")
     for env_k in ("SUNDAY_VAULT_KEY", "SUNDAY_SECRET_KEY", "SECRET_KEY"):
         monkeypatch.delenv(env_k, raising=False)
+    monkeypatch.setattr(config, "_SECRET_KEY_SOURCE", "ephemeral")
     monkeypatch.setattr(config.secret_settings, "secret_key", "")
     EncryptedCredentialStore._fernet_cache.clear()
     EncryptedCredentialStore._payload_cache = None
@@ -351,12 +352,17 @@ def test_device_service_capability_and_idempotency_payload_hash() -> None:
 def test_coding_orchestrator_production_docker_enforcement(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from sunday.cognition.coding_sandbox import DockerCodingSandbox, SandboxUnavailableError
     from sunday.coding_orchestrator.orchestrator import CodingWorkspaceOrchestrator
+    from sunday.coding_orchestrator.store import CodingWorkspaceStore
     from sunday.core.config import is_production_env
 
     monkeypatch.setenv("ENVIRONMENT", "production")
     assert is_production_env() is True
 
-    orch = CodingWorkspaceOrchestrator(approved_roots=[str(tmp_path)], allow_unsandboxed_local=True)
+    orch = CodingWorkspaceOrchestrator(
+        store=CodingWorkspaceStore(tmp_path / "coding.db"),
+        approved_roots=[str(tmp_path)],
+        allow_unsandboxed_local=True,
+    )
     assert orch._sandbox_mode == "docker"
     assert orch._allow_unsandboxed_local is False
 

@@ -44,7 +44,7 @@ def _make_config(device_id: UUID, epoch: int, cache_path: Path) -> WorkerConfig:
 
 @pytest.mark.asyncio
 async def test_worker_crash_recovery_all_five_stages_postgresql(tmp_path: Path) -> None:
-    if not os.environ.get("SUNDAY_DATABASE_URL"):
+    if not os.environ.get("SUNDAY_DATABASE_URL", "").startswith("postgresql"):
         pytest.skip("requires authenticated PostgreSQL SUNDAY_DATABASE_URL")
 
     repo = SqlDeviceRepository(get_session_factory())
@@ -213,7 +213,7 @@ async def test_worker_crash_recovery_all_five_stages_postgresql(tmp_path: Path) 
 
 @pytest.mark.asyncio
 async def test_device_rotation_cancellation_progress_reject_and_scope_postgresql() -> None:
-    if not os.environ.get("SUNDAY_DATABASE_URL"):
+    if not os.environ.get("SUNDAY_DATABASE_URL", "").startswith("postgresql"):
         pytest.skip("requires authenticated PostgreSQL SUNDAY_DATABASE_URL")
 
     token_store.clear()

@@ -1,4 +1,4 @@
-﻿import type { CSSProperties, ReactElement, SVGProps } from "react";
+import type { CSSProperties, ReactElement, SVGProps } from "react";
 
 /**
  * Grid rows / columns that render what `@visx/grid` 4.0.0 `GridRows` and

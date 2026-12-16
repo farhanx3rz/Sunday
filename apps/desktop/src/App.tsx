@@ -1102,15 +1102,17 @@ export function App() {
     const syncLocalDesktopSession = async () => {
       for (let attempt = 0; attempt < 30 && !cancelled; attempt += 1) {
         try {
+          const localTok = localTokenRef.current?.trim() || undefined
           const res = await apiClient.request('/voice/desktop-session', {
             baseUrl: LOCAL_BACKEND_URL,
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               authenticated,
-              issue_local_token: authenticated && !localTokenRef.current,
+              issue_local_token: authenticated && !localTok,
             }),
-            skipAuth: true,
+            ...(localTok ? { token: localTok } : {}),
+            skipAuth: !authenticated,
             skipUnauthorizedHandler: true,
           })
           if (res.ok) {

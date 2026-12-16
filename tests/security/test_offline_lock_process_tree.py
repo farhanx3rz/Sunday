@@ -86,7 +86,7 @@ def _established_connection(pid: int, port: int) -> bool:
 
 @pytest.mark.asyncio
 async def test_worker_disconnects_stays_alive_and_reconnects_from_durable_offline_lock(monkeypatch: pytest.MonkeyPatch) -> None:
-    if not os.environ.get("SUNDAY_DATABASE_URL"):
+    if not os.environ.get("SUNDAY_DATABASE_URL", "").startswith("postgresql"):
         pytest.skip("requires authenticated PostgreSQL SUNDAY_DATABASE_URL")
 
     worker_root = Path(__file__).parents[2] / "apps" / "pc-worker"
@@ -187,7 +187,7 @@ async def test_packaged_worker_exe_disconnects_and_reconnects_from_durable_offli
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verify the packaged sunday-pc-worker.exe PE binary enforces OFFLINE LOCK over TLS/WSS."""
-    if not os.environ.get("SUNDAY_DATABASE_URL"):
+    if not os.environ.get("SUNDAY_DATABASE_URL", "").startswith("postgresql"):
         pytest.skip("requires authenticated PostgreSQL SUNDAY_DATABASE_URL")
 
     from sunday.core.windows_firewall import WindowsFirewallManager

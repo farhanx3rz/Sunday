@@ -13,7 +13,10 @@ import threading
 from typing import Dict, List, Optional
 from uuid import uuid4
 
-import mss
+try:
+    import mss
+except ImportError:
+    mss = None  # type: ignore[assignment]
 from PIL import Image, ImageDraw
 
 from sunday.tools.contracts import ToolError
@@ -207,6 +210,8 @@ class ScreenCaptureManager:
         crop_height: Optional[int] = None,
         redaction_regions: Optional[List[RedactionRegion]] = None,
     ) -> tuple[CaptureRecord, int]:
+        if mss is None:
+            raise ToolError("dependency_missing", "mss is required for screen capture")
         with mss.MSS() as sct:
             mon_idx = monitor_index if 0 <= monitor_index < len(sct.monitors) else (1 if len(sct.monitors) > 1 else 0)
             mon_raw = sct.monitors[mon_idx]

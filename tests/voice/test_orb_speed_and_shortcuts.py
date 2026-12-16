@@ -179,11 +179,16 @@ def test_prewarm_screen_context_cache_hit(monkeypatch: pytest.MonkeyPatch) -> No
         fast_actor._PREWARM_CACHE = None
         fast_actor._PREWARM_INFLIGHT = None
 
-    fast_actor.prewarm_screen_context(force=True)
-    ctx = fast_actor.get_prewarmed_screen_context(max_age_s=5.0, wait_s=1.0)
-    assert ctx is not None
-    assert ctx["app_name"] == "VS Code"
-    assert calls == 1
+    try:
+        fast_actor.prewarm_screen_context(force=True)
+        ctx = fast_actor.get_prewarmed_screen_context(max_age_s=5.0, wait_s=1.0)
+        assert ctx is not None
+        assert ctx["app_name"] == "VS Code"
+        assert calls == 1
+    finally:
+        with fast_actor._PREWARM_LOCK:
+            fast_actor._PREWARM_CACHE = None
+            fast_actor._PREWARM_INFLIGHT = None
 
 
 def test_wake_config_hold_to_talk_and_ptt_endpoints(monkeypatch: pytest.MonkeyPatch) -> None:

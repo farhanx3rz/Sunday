@@ -1822,6 +1822,9 @@ async def test_screen_query_routes_numbered_items_and_negated_visibility_without
 
     app_mod = importlib.import_module("sunday.api.app")
     auth = SimpleNamespace(name="desktop")
+    with fast_actor._PREWARM_LOCK:
+        fast_actor._PREWARM_CACHE = None
+        fast_actor._PREWARM_INFLIGHT = None
     capture_calls: list[bool] = []
     monkeypatch.setattr(
         fast_actor,

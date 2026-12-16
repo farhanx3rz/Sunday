@@ -1,6 +1,7 @@
 """Conversation SSE is a thin authenticated ModelGateway surface, not task intake."""
 
 import importlib
+import sys
 
 import pytest
 from fastapi.testclient import TestClient
@@ -292,6 +293,7 @@ def test_conversation_file_attachment_and_reasoning_route(auth_client, monkeypat
     reset_settings()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Requires Windows WinRT OCR")
 def test_conversation_ocr_hands_off_extracted_image_text_to_qwen(auth_client, monkeypatch, tmp_path):
     """When an attached image contains readable text in LOCAL mode, OCR extracts it and sends it to qwen to answer."""
     import base64
