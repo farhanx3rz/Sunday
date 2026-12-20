@@ -358,6 +358,10 @@ class WorkerRuntime:
 
     async def handle_message(self, data: dict, send: Callable[[dict], Awaitable[None]]) -> None:
         kind = data.get("message_type")
+        if kind == "device.refresh_capabilities":
+            await send(self.capability_report_message())
+            return
+
         if kind == "device.result_ack":
             ack_msg = DeviceResultAck.model_validate(data)
             if str(ack_msg.device_id) != str(self.config.device_id):

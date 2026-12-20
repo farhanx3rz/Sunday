@@ -41,9 +41,15 @@ const CAPABILITY_GROUP_META: Record<
   vision: { title: 'Vision Engine', icon: Eye },
   terminal: { title: 'Terminal & Shell', icon: Terminal },
   process: { title: 'Process Control', icon: Cpu },
-  system: { title: 'System Diagnostics', icon: Wrench },
+  system: { title: 'System & Runtime', icon: Wrench },
   windows: { title: 'Windows Native', icon: HardDrive },
   worker: { title: 'Worker Runtime', icon: Zap },
+  memory: { title: 'Memory & Graph', icon: Cpu },
+  research: { title: 'Web Research', icon: Cloud },
+  skills: { title: 'Skills & Workflows', icon: Zap },
+  automation: { title: 'Scheduled Tasks', icon: Zap },
+  code: { title: 'Code Sandbox', icon: Terminal },
+  channel: { title: 'Channels', icon: Cloud },
   other: { title: 'Other Tools', icon: Wrench },
 }
 
@@ -56,12 +62,29 @@ function groupCapabilities(capabilities: DeviceCapabilityStatus[]) {
     list.push(cap)
     buckets.set(key, list)
   }
-  const order = ['files', 'browser', 'desktop', 'vision', 'terminal', 'process', 'system', 'windows', 'worker', 'other']
+  const order = [
+    'files',
+    'browser',
+    'desktop',
+    'vision',
+    'terminal',
+    'process',
+    'system',
+    'windows',
+    'worker',
+    'memory',
+    'research',
+    'skills',
+    'automation',
+    'code',
+    'channel',
+    'other',
+  ]
   return order
     .filter((k) => buckets.has(k))
     .map((k) => {
       const items = buckets.get(k)!
-      const healthyCount = items.filter((i) => i.healthy).length
+      const healthyCount = items.filter((i) => i.available ?? i.healthy).length
       return {
         key: k,
         title: CAPABILITY_GROUP_META[k].title,
@@ -120,7 +143,19 @@ const DEFAULT_INTEGRATIONS = [
 ] as const
 
 export const DevicesScreen: React.FC = () => {
-  const { devices, tasks, reconcile, loading } = useSundayStore()
+  const {
+    devices,
+    systemCapabilities,
+    capabilitySummary,
+    systemStatus,
+    tasks,
+    reconcile,
+    refreshDevices,
+    loading,
+    refreshingDevices,
+    lastDevicesRefreshedAt,
+    devicesError,
+  } = useSundayStore()
   const [pairing, setPairing] = useState<PairingChallengeResponse | null>(null)
   const [pairingBusy, setPairingBusy] = useState(false)
   const [revokingId, setRevokingId] = useState<string | null>(null)
@@ -138,9 +173,11 @@ export const DevicesScreen: React.FC = () => {
 
   const onlinePc = devices.find((d) => !d.revoked && d.online)
   const targetPc = onlinePc ?? devices.find((d) => !d.revoked)
-  const liveCapabilities = targetPc?.capabilities ?? []
+  const liveCapabilities = systemCapabilities.length > 0 ? systemCapabilities : (targetPc?.capabilities ?? [])
   const capabilityGroups = useMemo(() => groupCapabilities(liveCapabilities), [liveCapabilities])
   const activeBridgeCount = devices.filter((d) => !d.revoked && d.online).length
+  const isRefreshing = loading || refreshingDevices
+  const displayError = error || devicesError
 
   const handleGenerateChallenge = async () => {
     setPairingBusy(true)
@@ -237,6 +274,9 @@ export const DevicesScreen: React.FC = () => {
             </span>
             <span className="font-mono text-[10.5px] text-muted-foreground truncate">
               Sunday Core Bridge · {onlinePc ? onlinePc.name : 'No active PC worker'}
+              {lastDevicesRefreshedAt
+                ? ` · Synced ${new Date(lastDevicesRefreshedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
+                : ''}
             </span>
           </div>
         </div>
@@ -247,18 +287,19 @@ export const DevicesScreen: React.FC = () => {
           </span>
           <button
             type="button"
-            onClick={() => void reconcile()}
+            disabled={isRefreshing}
+            onClick={() => void refreshDevices()}
             aria-label="Refresh devices"
-            className="size-11 rounded-lg bg-secondary hover:bg-[#2a2a2d] border border-border flex items-center justify-center text-secondary-foreground transition-colors"
+            className="size-11 rounded-lg bg-secondary hover:bg-[#2a2a2d] border border-border flex items-center justify-center text-secondary-foreground transition-colors disabled:opacity-60"
           >
-            <RefreshCw size={15} strokeWidth={1.5} className={loading ? 'animate-spin' : ''} />
+            <RefreshCw size={15} strokeWidth={1.5} className={isRefreshing ? 'animate-spin' : ''} />
           </button>
         </div>
       </div>
 
-      {error && (
+      {displayError && (
         <div role="alert" className="rounded-xl border border-destructive/35 bg-destructive/10 p-3 text-xs text-destructive">
-          {error}
+          {displayError}
         </div>
       )}
 
@@ -471,7 +512,15 @@ export const DevicesScreen: React.FC = () => {
             Host Integrations
           </h3>
           <span className="font-mono text-[10px] text-[#94a3b8]">
-            {liveCapabilities.length || DEFAULT_INTEGRATIONS.length} Tools Configured
+            {capabilitySummary
+              ? `${capabilitySummary.available}/${capabilitySummary.total} Active · ${
+                  capabilitySummary.autonomy_mode === 'full_autonomy' ? 'Full Autonomy' : 'Restricted'
+                }${capabilitySummary.offline_lock === 'locked' ? ' (Locked)' : ''}`
+              : systemCapabilities.length > 0
+                ? `${systemCapabilities.filter((c) => c.available ?? c.healthy).length}/${systemCapabilities.length} Active · ${
+                    systemStatus?.autonomy_mode === 'full_autonomy' ? 'Full Autonomy' : 'Restricted'
+                  }`
+                : `${liveCapabilities.length || DEFAULT_INTEGRATIONS.length} Tools Configured`}
           </span>
         </div>
 
@@ -525,19 +574,37 @@ export const DevicesScreen: React.FC = () => {
                   </button>
                   {expanded && (
                     <div className="px-3 pb-3 pt-0.5 flex flex-wrap gap-1.5 border-t border-[#292d33]/60">
-                      {group.items.map((cap) => (
-                        <span
-                          key={cap.capability_id}
-                          className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#141517] border border-[#292d33] font-mono text-[10px] text-[#e3e2e5]"
-                        >
+                      {group.items.map((cap) => {
+                        const isBlocked = cap.policy_decision === 'deny' || cap.available === false
+                        const needsApproval = cap.policy_decision === 'require_approval' || cap.requires_approval
+                        const isAllowed = !isBlocked && (cap.available ?? cap.healthy)
+                        return (
                           <span
-                            className={`size-1.5 rounded-full ${
-                              cap.healthy ? 'bg-[#4edea3]' : 'bg-[#94a3b8]'
+                            key={cap.capability_id}
+                            title={cap.blocked_reason || (needsApproval ? 'Requires explicit approval' : 'Active in current mode')}
+                            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#141517] border font-mono text-[10px] ${
+                              isBlocked
+                                ? 'border-[#93000a]/50 text-[#94a3b8] line-through opacity-65'
+                                : needsApproval
+                                  ? 'border-[#f5a623]/45 text-[#ffb77f]'
+                                  : 'border-[#292d33] text-[#e3e2e5]'
                             }`}
-                          />
-                          {cap.capability_id}
-                        </span>
-                      ))}
+                          >
+                            <span
+                              className={`size-1.5 rounded-full ${
+                                isBlocked
+                                  ? 'bg-[#ffb4ab]'
+                                  : needsApproval
+                                    ? 'bg-[#f5a623]'
+                                    : isAllowed
+                                      ? 'bg-[#4edea3]'
+                                      : 'bg-[#94a3b8]'
+                              }`}
+                            />
+                            {cap.capability_id}
+                          </span>
+                        )
+                      })}
                     </div>
                   )}
                 </div>

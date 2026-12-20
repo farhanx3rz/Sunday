@@ -7,6 +7,8 @@ import type { HoloActivityEvent } from '../components/holocore/HoloCoreControlle
 import {
   isPastLogTask,
   isPriorSessionTask,
+  type CapabilitySummary,
+  type DeviceCapabilityStatus,
   type Mode,
   type PairedDevice,
   type ProposalApproval,
@@ -26,6 +28,8 @@ export interface SundayStoreState {
   tasks: Task[]
   systemStatus: SystemStatus | null
   devices: PairedDevice[]
+  systemCapabilities: DeviceCapabilityStatus[]
+  capabilitySummary: CapabilitySummary | null
   pendingApprovals: ProposalApproval[]
   recentEvents: WsEventEntry[]
   currentOperation: string | null
@@ -37,9 +41,13 @@ export interface SundayStoreState {
   audioLevel: number
   coreEvent: HoloActivityEvent | null
   loading: boolean
+  refreshingDevices: boolean
+  lastDevicesRefreshedAt: string | null
+  devicesError: string | null
   lastSyncedAt: string | null
   pendingOfflineMode: Mode | null
   reconcile: () => Promise<void>
+  refreshDevices: () => Promise<void>
   patchSystemStatus: (patch: Partial<SystemStatus>) => void
   queueOfflineMode: (mode: Mode | null) => void
   pushActivity: (label: string, stage?: string) => void
@@ -90,6 +98,11 @@ export const SundayStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const [tasks, setTasks] = useState<Task[]>([])
   const [systemStatus, setSystemStatus] = useState<SystemStatus | null>(null)
   const [devices, setDevices] = useState<PairedDevice[]>([])
+  const [systemCapabilities, setSystemCapabilities] = useState<DeviceCapabilityStatus[]>([])
+  const [capabilitySummary, setCapabilitySummary] = useState<CapabilitySummary | null>(null)
+  const [refreshingDevices, setRefreshingDevices] = useState(false)
+  const [lastDevicesRefreshedAt, setLastDevicesRefreshedAt] = useState<string | null>(null)
+  const [devicesError, setDevicesError] = useState<string | null>(null)
   const [pendingApprovals, setPendingApprovals] = useState<ProposalApproval[]>([])
   const [recentEvents, setRecentEvents] = useState<WsEventEntry[]>([])
   const [currentOperation, setCurrentOperation] = useState<string | null>(null)
@@ -190,7 +203,11 @@ export const SundayStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
         apiClient.getJson<SystemStatus>('/system/status', { timeoutMs: 5000 }),
         apiClient.getJson<{ tasks: Task[] }>('/tasks', { timeoutMs: 5000 }),
         apiClient
-          .getJson<{ devices: PairedDevice[] }>('/devices', { timeoutMs: 5000 })
+          .getJson<{
+            devices: PairedDevice[]
+            system_capabilities?: DeviceCapabilityStatus[]
+            capability_summary?: CapabilitySummary
+          }>('/devices', { timeoutMs: 5000 })
           .catch(() => ({ devices: [] })),
       ])
 
@@ -202,6 +219,12 @@ export const SundayStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       )
       setTasks(taskList)
       setDevices(devicesRes.devices ?? [])
+      if ('system_capabilities' in devicesRes && Array.isArray(devicesRes.system_capabilities)) {
+        setSystemCapabilities(devicesRes.system_capabilities)
+      }
+      if ('capability_summary' in devicesRes && devicesRes.capability_summary) {
+        setCapabilitySummary(devicesRes.capability_summary)
+      }
 
       const waitingTasks = taskList.filter(
         (t) => !isPriorSessionTask(t) && t.status.toLowerCase() === 'waiting_approval',
@@ -234,6 +257,51 @@ export const SundayStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }
   }, [authenticated, queueOfflineMode, setConnectionState])
 
+  const refreshDevices = useCallback(async () => {
+    if (!authenticated) return
+    setRefreshingDevices(true)
+    setDevicesError(null)
+    try {
+      type DevicesPayload = {
+        devices: PairedDevice[]
+        system_capabilities?: DeviceCapabilityStatus[]
+        capability_summary?: CapabilitySummary
+        refreshed_at?: string
+      }
+      let devRes: DevicesPayload
+      try {
+        devRes = await apiClient.postJson<DevicesPayload>('/devices/refresh', {}, { timeoutMs: 6000 })
+        if (!Array.isArray(devRes?.devices)) {
+          devRes = await apiClient.getJson<DevicesPayload>('/devices', { timeoutMs: 5000 })
+        }
+      } catch (err) {
+        if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
+          devRes = await apiClient.getJson<DevicesPayload>('/devices', { timeoutMs: 5000 })
+        } else {
+          throw err
+        }
+      }
+      const statusRes = await apiClient
+        .getJson<SystemStatus>('/system/status', { timeoutMs: 5000 })
+        .catch(() => null)
+      if (statusRes) {
+        setSystemStatus(pendingModeRef.current ? { ...statusRes, mode: pendingModeRef.current } : statusRes)
+      }
+      setDevices(devRes.devices ?? [])
+      if (Array.isArray(devRes.system_capabilities)) {
+        setSystemCapabilities(devRes.system_capabilities)
+      }
+      if (devRes.capability_summary) {
+        setCapabilitySummary(devRes.capability_summary)
+      }
+      setLastDevicesRefreshedAt(devRes.refreshed_at || new Date().toISOString())
+    } catch (err) {
+      setDevicesError(err instanceof Error ? err.message : 'Failed to refresh devices.')
+    } finally {
+      setRefreshingDevices(false)
+    }
+  }, [authenticated])
+
   const patchSystemStatus = useCallback((patch: Partial<SystemStatus>) => {
     setSystemStatus((prev) =>
       prev
@@ -262,6 +330,10 @@ export const SundayStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       setTasks([])
       setSystemStatus(null)
       setDevices([])
+      setSystemCapabilities([])
+      setCapabilitySummary(null)
+      setDevicesError(null)
+      setLastDevicesRefreshedAt(null)
       setPendingApprovals([])
       setRecentEvents([])
       setCurrentOperation(null)
@@ -374,6 +446,8 @@ export const SundayStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
         tasks,
         systemStatus,
         devices,
+        systemCapabilities,
+        capabilitySummary,
         pendingApprovals,
         recentEvents,
         currentOperation,
@@ -385,9 +459,13 @@ export const SundayStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
         audioLevel,
         coreEvent,
         loading,
+        refreshingDevices,
+        lastDevicesRefreshedAt,
+        devicesError,
         lastSyncedAt,
         pendingOfflineMode,
         reconcile,
+        refreshDevices,
         patchSystemStatus,
         queueOfflineMode,
         pushActivity,

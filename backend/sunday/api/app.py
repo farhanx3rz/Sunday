@@ -4823,18 +4823,180 @@ async def get_device_protocol_schemas(auth: Any = Depends(require_auth)) -> Dict
     return {"protocol_version": "1.0", "schemas": export_protocol_schemas()}
 
 
+def _evaluate_all_capabilities_for_current_mode(account_id: Any = None) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]], dict[str, Any]]:
+    """Evaluate all registered tools against the active autonomy, operating, and offline-lock policies."""
+    from sunday.core.network_policy import network_policy
+    from sunday.core.policies import PolicyDecision
+    from sunday.security.action_gate import resolve_server_approved_roots
+    from sunday.security.approvals import ApprovalStore
+    from sunday.security.permission_broker import PermissionBroker
+    from sunday.tools.registry import create_default_tool_registry
+
+    autonomy_mode = str(getattr(settings, "autonomy_mode", "restricted") or "restricted").lower()
+    if autonomy_mode not in {"restricted", "full_autonomy"}:
+        autonomy_mode = "restricted"
+    operating_mode = str(getattr(settings, "operating_mode", "local") or "local").lower()
+    if operating_mode not in {"local", "online", "auto"}:
+        operating_mode = "local"
+    try:
+        offline_lock = str(network_policy.state_store.load().offline_lock.value).lower()
+    except Exception:
+        offline_lock = "locked"
+
+    try:
+        te = get_tool_executor()
+        reg = te.registry
+        broker = te.broker
+    except Exception:
+        reg = create_default_tool_registry()
+        broker = PermissionBroker(reg, ApprovalStore())
+
+    approved_roots = resolve_server_approved_roots(sys.modules[__name__])
+    acct_str = str(account_id) if account_id is not None else "default"
+    probe_args = {
+        "hwnd": 1,
+        "binding_token": "capability-probe",
+        "candidate": {"confidence": 0.95},
+        "min_confidence": 0.70,
+    }
+
+    system_capabilities: list[dict[str, Any]] = []
+    policy_by_id: dict[str, dict[str, Any]] = {}
+    allow_count = 0
+    approval_count = 0
+    deny_count = 0
+
+    for contract in sorted(reg.list_tools(include_disabled=True), key=lambda c: c.tool_id):
+        loc = getattr(contract.execution_location, "value", str(contract.execution_location))
+        if not contract.enabled:
+            decision_val = PolicyDecision.DENY.value
+            reason: Optional[str] = "Tool disabled in registry"
+        else:
+            dec = broker.check_tool(
+                contract.tool_id,
+                {
+                    "account_id": acct_str,
+                    "owner_id": acct_str,
+                    "autonomy_mode": autonomy_mode,
+                    "operating_mode": operating_mode,
+                    "offline_lock": offline_lock,
+                    "read_only": False,
+                    "approved_roots": approved_roots,
+                    "arguments": probe_args,
+                    "target_binding": "capability-probe",
+                },
+            )
+            decision_val = dec.decision.value
+            reason = dec.reason if decision_val == PolicyDecision.DENY.value else None
+
+        if decision_val == PolicyDecision.ALLOW.value:
+            allow_count += 1
+        elif decision_val == PolicyDecision.REQUIRE_APPROVAL.value:
+            approval_count += 1
+        else:
+            deny_count += 1
+
+        entry = {
+            "capability_id": contract.tool_id,
+            "name": contract.name,
+            "execution_location": loc,
+            "healthy": bool(contract.enabled),
+            "available": decision_val != PolicyDecision.DENY.value,
+            "policy_decision": decision_val,
+            "requires_approval": decision_val == PolicyDecision.REQUIRE_APPROVAL.value,
+            "blocked_reason": reason,
+        }
+        system_capabilities.append(entry)
+        policy_by_id[contract.tool_id] = entry
+
+    summary = {
+        "total": len(system_capabilities),
+        "available": allow_count + approval_count,
+        "allowed": allow_count,
+        "requires_approval": approval_count,
+        "blocked": deny_count,
+        "autonomy_mode": autonomy_mode,
+        "operating_mode": operating_mode,
+        "offline_lock": offline_lock,
+    }
+    return system_capabilities, policy_by_id, summary
+
+
+def _annotate_device_for_mode(item: dict[str, Any], policy_by_id: dict[str, dict[str, Any]]) -> None:
+    annotated_caps: list[dict[str, Any]] = []
+    for cap in item.get("capabilities") or []:
+        cid = str(cap.get("capability_id") or "")
+        healthy = bool(cap.get("healthy", False))
+        pol = policy_by_id.get(cid)
+        if pol is not None:
+            decision = pol["policy_decision"]
+            annotated_caps.append({
+                "capability_id": cid,
+                "name": pol["name"],
+                "execution_location": pol["execution_location"],
+                "healthy": healthy,
+                "available": bool(healthy and decision != "deny"),
+                "policy_decision": decision,
+                "requires_approval": bool(pol["requires_approval"]),
+                "blocked_reason": pol["blocked_reason"],
+            })
+        else:
+            annotated_caps.append({
+                "capability_id": cid,
+                "execution_location": "paired_device",
+                "healthy": healthy,
+                "available": healthy,
+                "policy_decision": "allow" if healthy else "deny",
+                "requires_approval": False,
+                "blocked_reason": None if healthy else "Reported unhealthy by device",
+            })
+    item["capabilities"] = annotated_caps
+
+
 @app.get("/devices")
 async def list_registered_devices(auth: Any = Depends(require_auth)) -> Dict[str, Any]:
     account_id = _account_id(auth)
     await _ensure_local_worker_bound_to_account(account_id)
     devices = await get_device_repository().list_devices_detailed(account_id)
+    system_capabilities, policy_by_id, capability_summary = _evaluate_all_capabilities_for_current_mode(account_id)
     async with _device_connections_lock:
         online_ids = {str(k) for k in _device_connections.keys()}
         envs = {str(k): v for k, v in _device_environments.items()}
     for item in devices:
         item["online"] = item["id"] in online_ids and not item["revoked"]
         item["environment"] = envs.get(item["id"])
-    return {"devices": devices}
+        _annotate_device_for_mode(item, policy_by_id)
+    return {
+        "devices": devices,
+        "system_capabilities": system_capabilities,
+        "capability_summary": capability_summary,
+    }
+
+
+@app.post("/devices/refresh")
+async def refresh_registered_devices(auth: Any = Depends(require_auth)) -> Dict[str, Any]:
+    """Request live capability reports from connected workers and return mode-evaluated device/system capabilities."""
+    account_id = _account_id(auth)
+    await _ensure_local_worker_bound_to_account(account_id)
+    devices = await get_device_repository().list_devices_detailed(account_id)
+    account_device_ids = {uuid.UUID(d["id"]) for d in devices if not d.get("revoked")}
+    pinged = 0
+    async with _device_connections_lock:
+        sockets = [
+            ws for dev_uid, ws in _device_connections.items() if dev_uid in account_device_ids
+        ]
+    for ws in sockets:
+        try:
+            await ws.send_text(json.dumps({"message_type": "device.refresh_capabilities"}))
+            pinged += 1
+        except Exception:
+            pass
+    if pinged > 0:
+        await asyncio.sleep(0.25)
+    payload = await list_registered_devices(auth=auth)
+    payload["refreshed_at"] = datetime.now(timezone.utc).isoformat()
+    payload["workers_pinged"] = pinged
+    return payload
 
 
 @app.get("/devices/{device_id}")
@@ -4845,6 +5007,7 @@ async def get_registered_device(device_id: str, auth: Any = Depends(require_auth
         raise HTTPException(status_code=400, detail="invalid device_id") from exc
     account_id = _account_id(auth)
     devices = await get_device_repository().list_devices_detailed(account_id)
+    _, policy_by_id, _ = _evaluate_all_capabilities_for_current_mode(account_id)
     async with _device_connections_lock:
         online_ids = {str(k) for k in _device_connections.keys()}
         envs = {str(k): v for k, v in _device_environments.items()}
@@ -4852,6 +5015,7 @@ async def get_registered_device(device_id: str, auth: Any = Depends(require_auth
         if item["id"] == device_id:
             item["online"] = item["id"] in online_ids and not item["revoked"]
             item["environment"] = envs.get(item["id"])
+            _annotate_device_for_mode(item, policy_by_id)
             return item
     raise HTTPException(status_code=404, detail="device not found")
 

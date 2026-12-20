@@ -122,6 +122,23 @@ export interface TokenRotateResponse {
 export interface DeviceCapabilityStatus {
   capability_id: string
   healthy: boolean
+  name?: string
+  execution_location?: string
+  available?: boolean
+  policy_decision?: 'allow' | 'require_approval' | 'deny'
+  requires_approval?: boolean
+  blocked_reason?: string | null
+}
+
+export interface CapabilitySummary {
+  total: number
+  available: number
+  allowed: number
+  requires_approval: number
+  blocked: number
+  autonomy_mode: AutonomyMode | string
+  operating_mode: Mode | string
+  offline_lock: OfflineLock | string
 }
 
 export interface DeviceEnvironment {

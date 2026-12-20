@@ -15,6 +15,8 @@ import { cn } from '../lib/utils'
 import { apiClient } from '../services/apiClient'
 import type {
   AutonomyMode,
+  CapabilitySummary,
+  DeviceCapabilityStatus,
   Mode,
   OfflineLock,
   OfflineLockSecurityStatus,
@@ -57,6 +59,11 @@ interface SystemSecurityPanelProps {
   modes: { mode: Mode; offline_lock: OfflineLock; autonomy_mode?: AutonomyMode } | null
   securityStatus: OfflineLockSecurityStatus | null
   pairedDevices?: PairedDevice[]
+  systemCapabilities?: DeviceCapabilityStatus[]
+  capabilitySummary?: CapabilitySummary | null
+  refreshingSecurity?: boolean
+  lastDevicesRefreshedAt?: string | null
+  devicesError?: string | null
   activePairingChallenge?: PairingChallengeResponse | null
   rotatedCredential?: RotatedDeviceCredential | null
   onModeChange: (mode: Mode) => void
@@ -89,6 +96,11 @@ export const SystemSecurityPanel: React.FC<SystemSecurityPanelProps> = ({
   modes,
   securityStatus,
   pairedDevices = [],
+  systemCapabilities = [],
+  capabilitySummary = null,
+  refreshingSecurity = false,
+  lastDevicesRefreshedAt = null,
+  devicesError = null,
   activePairingChallenge = null,
   rotatedCredential = null,
   onModeChange,
@@ -477,11 +489,11 @@ export const SystemSecurityPanel: React.FC<SystemSecurityPanelProps> = ({
                   variant="ghost"
                   size="icon-sm"
                   onClick={onRefreshSecurity}
-                  disabled={!authenticated}
+                  disabled={!authenticated || refreshingSecurity}
                   aria-label="Refresh security status"
                   title="Refresh security status"
                 >
-                  <RefreshCw size={14} strokeWidth={1.5} />
+                  <RefreshCw size={14} strokeWidth={1.5} className={refreshingSecurity ? 'animate-spin' : ''} />
                 </Button>
               </div>
 
@@ -554,18 +566,109 @@ export const SystemSecurityPanel: React.FC<SystemSecurityPanelProps> = ({
                   Outbound-only Windows execution workers authenticated with per-device credentials and leases
                 </p>
               </div>
-              {onCreatePairingChallenge && (
+              <div className="flex items-center gap-2 shrink-0">
+                {lastDevicesRefreshedAt && (
+                  <span className="text-[11px] font-mono text-muted-foreground hidden sm:inline">
+                    Synced {new Date(lastDevicesRefreshedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                  </span>
+                )}
                 <Button
-                  variant="secondary"
+                  variant="ghost"
                   size="sm"
-                  onClick={onCreatePairingChallenge}
-                  disabled={!authenticated}
-                  className="shrink-0"
+                  onClick={onRefreshSecurity}
+                  disabled={!authenticated || refreshingSecurity}
+                  aria-label="Refresh devices"
+                  title="Refresh devices and mode capabilities"
                 >
-                  Generate Pairing Code
+                  <RefreshCw size={13} strokeWidth={1.5} className={cn('mr-1.5', refreshingSecurity && 'animate-spin')} />
+                  {refreshingSecurity ? 'Refreshing…' : 'Refresh'}
                 </Button>
-              )}
+                {onCreatePairingChallenge && (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={onCreatePairingChallenge}
+                    disabled={!authenticated}
+                    className="shrink-0"
+                  >
+                    Generate Pairing Code
+                  </Button>
+                )}
+              </div>
             </div>
+
+            {devicesError && (
+              <Alert variant="destructive" className="mb-4 text-[12px]">
+                {devicesError}
+              </Alert>
+            )}
+
+            {(capabilitySummary || systemCapabilities.length > 0) && (
+              <div className="mb-4 rounded-lg border border-border bg-background p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-[12.5px] font-medium text-foreground">
+                      Capabilities in Current Mode
+                    </span>
+                    <Badge variant="outline" className="font-mono text-[10.5px]">
+                      {(capabilitySummary?.autonomy_mode ?? modes?.autonomy_mode ?? 'restricted') === 'full_autonomy'
+                        ? 'Full Autonomy'
+                        : 'Restricted'}
+                    </Badge>
+                    {(capabilitySummary?.offline_lock ?? modes?.offline_lock) === 'locked' && (
+                      <Badge variant="destructive" className="font-mono text-[10.5px]">
+                        Offline Locked
+                      </Badge>
+                    )}
+                  </div>
+                  <span className="font-mono text-[11.5px] text-foreground tabular-nums">
+                    {capabilitySummary
+                      ? `${capabilitySummary.available}/${capabilitySummary.total} available`
+                      : `${systemCapabilities.filter((c) => c.available ?? c.healthy).length}/${systemCapabilities.length} available`}
+                    {capabilitySummary && (
+                      <span className="text-muted-foreground">
+                        {' '}· {capabilitySummary.allowed} allowed · {capabilitySummary.requires_approval} approval · {capabilitySummary.blocked} blocked
+                      </span>
+                    )}
+                  </span>
+                </div>
+                {systemCapabilities.length > 0 && (
+                  <details className="group">
+                    <summary className="cursor-pointer text-[11.5px] font-mono text-muted-foreground hover:text-foreground select-none">
+                      Inspect all {systemCapabilities.length} registered capabilities ({systemCapabilities.filter((c) => c.policy_decision === 'deny').length} blocked in current mode)
+                    </summary>
+                    <div className="mt-2.5 flex flex-wrap gap-1.5 max-h-56 overflow-y-auto pr-1">
+                      {systemCapabilities.map((cap) => {
+                        const isBlocked = cap.policy_decision === 'deny' || cap.available === false
+                        const needsApproval = cap.policy_decision === 'require_approval' || cap.requires_approval
+                        return (
+                          <span
+                            key={cap.capability_id}
+                            title={cap.blocked_reason || (needsApproval ? 'Requires explicit approval' : 'Allowed in current mode')}
+                            className={cn(
+                              'inline-flex items-center gap-1.5 px-2 py-0.5 rounded border font-mono text-[10.5px]',
+                              isBlocked
+                                ? 'border-destructive/30 bg-destructive/5 text-muted-foreground line-through opacity-75'
+                                : needsApproval
+                                  ? 'border-accent/40 bg-accent/10 text-foreground'
+                                  : 'border-border bg-card text-foreground',
+                            )}
+                          >
+                            <span
+                              className={cn(
+                                'size-1.5 rounded-full',
+                                isBlocked ? 'bg-destructive' : needsApproval ? 'bg-accent' : 'bg-positive',
+                              )}
+                            />
+                            {cap.capability_id}
+                          </span>
+                        )
+                      })}
+                    </div>
+                  </details>
+                )}
+              </div>
+            )}
 
             {activePairingChallenge && (
               <Alert variant="online" className="mb-4 font-mono text-[12px]">

@@ -57,6 +57,8 @@ import {
   AutonomyMode,
   CatalogModel,
   Mode,
+  CapabilitySummary,
+  DeviceCapabilityStatus,
   ModelHealthResponse,
   ModelRoutingInfo,
   NavSection,
@@ -206,6 +208,11 @@ export function App() {
   })
   const [securityStatus, setSecurityStatus] = useState<OfflineLockSecurityStatus | null>(null)
   const [pairedDevices, setPairedDevices] = useState<PairedDevice[]>([])
+  const [systemCapabilities, setSystemCapabilities] = useState<DeviceCapabilityStatus[]>([])
+  const [capabilitySummary, setCapabilitySummary] = useState<CapabilitySummary | null>(null)
+  const [refreshingSecurity, setRefreshingSecurity] = useState(false)
+  const [lastDevicesRefreshedAt, setLastDevicesRefreshedAt] = useState<string | null>(null)
+  const [devicesError, setDevicesError] = useState<string | null>(null)
   const [activePairingChallenge, setActivePairingChallenge] = useState<PairingChallengeResponse | null>(null)
   const [rotatedCredential, setRotatedCredential] = useState<RotatedDeviceCredential | null>(null)
   const [voiceAvailable, setVoiceAvailable] = useState(false)
@@ -435,12 +442,19 @@ export function App() {
         }
       } catch {}
 
-      // Paired PC Worker devices
+      // Paired PC Worker devices & mode-evaluated system capabilities
       try {
         const res = await apiClient.request('/devices', { baseUrl: activeUrl, token: activeToken })
         if (res.ok) {
           const devData = await res.json()
           setPairedDevices(Array.isArray(devData.devices) ? devData.devices : [])
+          if (Array.isArray(devData.system_capabilities)) {
+            setSystemCapabilities(devData.system_capabilities)
+          }
+          if (devData.capability_summary) {
+            setCapabilitySummary(devData.capability_summary)
+          }
+          setLastDevicesRefreshedAt(new Date().toISOString())
         }
       } catch {}
 
@@ -479,17 +493,55 @@ export function App() {
   }, [authStatus.backendUrl])
 
   const refreshSecurityStatus = useCallback(async () => {
+    setRefreshingSecurity(true)
+    setDevicesError(null)
     try {
-      const res = await apiClient.request('/security/offline-lock', { baseUrl: authStatus.backendUrl })
-      if (res.ok) {
-        setSecurityStatus(await res.json())
+      const [secRes, modesRes] = await Promise.all([
+        apiClient.request('/security/offline-lock', { baseUrl: authStatus.backendUrl }).catch(() => null),
+        apiClient.request('/system/modes', { baseUrl: authStatus.backendUrl }).catch(() => null),
+      ])
+      if (secRes && secRes.ok) {
+        setSecurityStatus(await secRes.json())
       }
-      const devRes = await apiClient.request('/devices', { baseUrl: authStatus.backendUrl })
-      if (devRes.ok) {
-        const devData = await devRes.json()
-        setPairedDevices(Array.isArray(devData.devices) ? devData.devices : [])
+      if (modesRes && modesRes.ok) {
+        const mData = await modesRes.json()
+        if (mData?.mode) {
+          setModes((prev) => ({
+            mode: mData.mode,
+            offline_lock: mData.offline_lock ?? prev?.offline_lock ?? 'unlocked',
+            autonomy_mode: mData.autonomy_mode ?? prev?.autonomy_mode ?? 'restricted',
+          }))
+        }
       }
-    } catch {}
+      let devRes = await apiClient.request('/devices/refresh', {
+        baseUrl: authStatus.backendUrl,
+        method: 'POST',
+      })
+      let devData = devRes.ok ? await devRes.json().catch(() => null) : null
+      if (!devRes.ok || !devData || !Array.isArray(devData.devices)) {
+        const fallbackRes = await apiClient.request('/devices', { baseUrl: authStatus.backendUrl })
+        if (fallbackRes.ok) {
+          devRes = fallbackRes
+          devData = await fallbackRes.json().catch(() => null)
+        }
+      }
+      if (devRes.ok && devData && Array.isArray(devData.devices)) {
+        setPairedDevices(devData.devices)
+        if (Array.isArray(devData.system_capabilities)) {
+          setSystemCapabilities(devData.system_capabilities)
+        }
+        if (devData.capability_summary) {
+          setCapabilitySummary(devData.capability_summary)
+        }
+        setLastDevicesRefreshedAt(devData.refreshed_at || new Date().toISOString())
+      } else if (!devRes.ok) {
+        setDevicesError(`Failed to refresh devices (${devRes.status})`)
+      }
+    } catch (err) {
+      setDevicesError(err instanceof Error ? err.message : 'Failed to refresh devices')
+    } finally {
+      setRefreshingSecurity(false)
+    }
   }, [authStatus.backendUrl])
 
   const handleCreatePairingChallenge = useCallback(async () => {
@@ -3028,6 +3080,11 @@ export function App() {
               modes={modes}
               securityStatus={securityStatus}
               pairedDevices={pairedDevices}
+              systemCapabilities={systemCapabilities}
+              capabilitySummary={capabilitySummary}
+              refreshingSecurity={refreshingSecurity}
+              lastDevicesRefreshedAt={lastDevicesRefreshedAt}
+              devicesError={devicesError}
               activePairingChallenge={activePairingChallenge}
               rotatedCredential={rotatedCredential}
               onModeChange={handleModeChange}
