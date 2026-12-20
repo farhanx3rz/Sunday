@@ -32,6 +32,21 @@ const SESSION_BACKEND_URL_KEY = 'sunday_mobile_backend_url'
 const REMEMBERED_SESSION_KEY = 'sunday_mobile_remembered_session'
 const CHAT_STATE_PREFIX = 'sunday_mobile_chat_state_'
 
+function isPrivateLanHost(host: string): boolean {
+  const h = host.toLowerCase()
+  if (h === '127.0.0.1' || h === 'localhost' || h === '::1' || h === '10.0.2.2' || h.endsWith('.local')) {
+    return true
+  }
+  if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h)) return true
+  if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(h)) return true
+  const m172 = /^172\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(h)
+  if (m172) {
+    const second = Number(m172[1])
+    if (second >= 16 && second <= 31) return true
+  }
+  return false
+}
+
 export function isValidMobileBackendUrl(raw: string): boolean {
   const clean = (raw || '').trim()
   if (!clean) return false
@@ -40,9 +55,8 @@ export function isValidMobileBackendUrl(raw: string): boolean {
     const parsed = new URL(clean)
     if (parsed.username || parsed.password) return false
     const host = parsed.hostname.toLowerCase()
-    const isLoopback = host === '127.0.0.1' || host === 'localhost' || host === '::1'
     if (parsed.protocol === 'https:') return true
-    if (parsed.protocol === 'http:' && (isLoopback || Boolean((import.meta as unknown as { env?: Record<string, unknown> }).env?.DEV))) {
+    if (parsed.protocol === 'http:' && isPrivateLanHost(host)) {
       return true
     }
     return false
@@ -71,7 +85,10 @@ function readRememberedSession(): RememberedSessionPayload | null {
   }
 }
 
+let _nativeRememberedHydrated = false
+
 export function isSessionRemembered(): boolean {
+  if (_nativeRememberedHydrated) return true
   if (typeof window === 'undefined' || typeof window.localStorage?.getItem !== 'function') {
     return false
   }
@@ -80,6 +97,51 @@ export function isSessionRemembered(): boolean {
   } catch {
     return false
   }
+}
+
+export async function hydrateRememberedSession(): Promise<boolean> {
+  if (typeof window === 'undefined') return false
+  try {
+    const existing = window.sessionStorage?.getItem(SESSION_TOKEN_KEY)
+    if (existing && existing.trim()) return true
+  } catch {
+    // ignore sessionStorage error
+  }
+
+  if (isNativeAndroid()) {
+    try {
+      const res = await SecureStorage.get({ key: REMEMBERED_SESSION_KEY })
+      if (res?.value) {
+        const parsed = JSON.parse(res.value) as RememberedSessionPayload
+        if (parsed?.token && parsed.token.trim()) {
+          const tok = parsed.token.trim()
+          _nativeRememberedHydrated = true
+          try {
+            window.sessionStorage?.setItem(SESSION_TOKEN_KEY, tok)
+            if (parsed.tokenName) {
+              window.sessionStorage?.setItem(SESSION_TOKEN_NAME_KEY, parsed.tokenName)
+            }
+            if (parsed.backendUrl) {
+              const cleanUrl = parsed.backendUrl.trim().replace(/\/+$/, '')
+              window.sessionStorage?.setItem(SESSION_BACKEND_URL_KEY, cleanUrl)
+              _defaultBaseUrl = cleanUrl
+            }
+          } catch {
+            // ignore sessionStorage write failure
+          }
+          return true
+        }
+      }
+    } catch {
+      return false
+    }
+  }
+
+  const remembered = readRememberedSession()
+  if (remembered?.token && remembered.token.trim()) {
+    return Boolean(getStoredToken())
+  }
+  return false
 }
 
 export class ApiError extends Error {
@@ -118,7 +180,7 @@ function defaultDevBaseUrl(): string {
       return CLOUD_BACKEND_URL || 'http://10.0.2.2:8000'
     }
   }
-  return CLOUD_BACKEND_URL || ''
+  return CLOUD_BACKEND_URL || 'http://127.0.0.1:8000'
 }
 
 let _defaultBaseUrl = defaultDevBaseUrl()
@@ -175,6 +237,7 @@ export function storeSessionToken(
   }
   try {
     if (rememberDevice && isNativeAndroid()) {
+      _nativeRememberedHydrated = true
       void SecureStorage.set({
         key: REMEMBERED_SESSION_KEY,
         value: JSON.stringify({
@@ -199,6 +262,7 @@ export function storeSessionToken(
       window.localStorage.removeItem(REMEMBERED_SESSION_KEY)
     }
     if (!rememberDevice && isNativeAndroid()) {
+      _nativeRememberedHydrated = false
       void SecureStorage.remove({ key: REMEMBERED_SESSION_KEY }).catch(() => {})
     }
   } catch {
@@ -227,6 +291,7 @@ export function clearSessionToken(): void {
     // ignore
   }
   try {
+    _nativeRememberedHydrated = false
     if (isNativeAndroid()) {
       void SecureStorage.remove({ key: REMEMBERED_SESSION_KEY }).catch(() => {})
     }

@@ -2,18 +2,34 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
 from typing import Any, Dict, Iterable, Optional, Sequence
+from uuid import uuid4
 
+from sunday.autonomy.contracts import (
+    BrowserHandleDialogInput,
+    BrowserHandleDialogOutput,
+    BrowserNetworkLogInput,
+    BrowserNetworkLogOutput,
+    BrowserPdfExportInput,
+    BrowserPdfExportOutput,
+    BrowserWaitForInput,
+    BrowserWaitForOutput,
+)
+from sunday.browser.contracts import BrowserLocator
+from sunday.autonomy.registry import PHASE7_BROWSER_TOOL_IDS
 from sunday.browser.network_guard import BrowserNetworkError, BrowserNetworkGuard
 from sunday.browser.registry import PHASE4_BROWSER_TOOL_IDS
 from sunday.browser.verification import sanitize_browser_evidence
+from sunday.files.path_safety import PathSafetyGuard, compute_file_sha256
 from sunday.tools.contracts import ToolError
 from sunday_worker.files.adapter import _resolve_approved_roots
 
 from .accessibility import read_accessibility_tree
-from .actions import click_element, fill_element, find_element, scroll_page, select_option
+from .actions import click_element, fill_element, find_element, resolve_playwright_locator, scroll_page, select_option
+from .dom import inspect_dom_snapshot
 from .downloads import download_to_quarantine
 from .extraction import capture_screenshot, extract_structured_data, get_page_summary
 from .manager import PlaywrightBrowserManager
@@ -32,7 +48,7 @@ def _default_staging_dir() -> Path:
 class LocalBrowserWorkerAdapter:
     """Thread-safe PC worker adapter executing allowlisted browser.* tool leases."""
 
-    SUPPORTED_TOOLS = set(PHASE4_BROWSER_TOOL_IDS)
+    SUPPORTED_TOOLS = set(PHASE4_BROWSER_TOOL_IDS) | set(PHASE7_BROWSER_TOOL_IDS)
 
     def __init__(
         self,
@@ -168,11 +184,95 @@ class LocalBrowserWorkerAdapter:
                 return capture_screenshot(self.sessions, arguments, staging_dir=self.staging_dir)
             if tool_id == "browser.extract_structured_data":
                 return extract_structured_data(self.sessions, arguments)
+            if tool_id == "browser.wait_for":
+                return self._wait_for(arguments)
+            if tool_id == "browser.handle_dialog":
+                return self._handle_dialog(arguments)
+            if tool_id == "browser.network_log":
+                return self._network_log(arguments)
+            if tool_id == "browser.pdf_export":
+                return self._pdf_export(arguments)
             raise ValueError("unregistered tool")
 
         raw_result = self.manager.run(_dispatch)
         cleaned, _ = sanitize_browser_evidence(raw_result)
         return cleaned
+
+    def _wait_for(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        req = BrowserWaitForInput.model_validate(arguments)
+        session = self.sessions.get_session(req.session_id)
+        tab_id, page = self.sessions.resolve_tab(session, req.tab_id)
+        condition = "load_state"
+        if req.locator is not None:
+            pw_loc, strat = resolve_playwright_locator(page, BrowserLocator.model_validate(req.locator))
+            if pw_loc is not None:
+                pw_loc.wait_for(state="visible", timeout=req.timeout_ms)
+            condition = f"locator:{strat}"
+        elif req.text:
+            page.get_by_text(req.text, exact=False).first.wait_for(state="visible", timeout=req.timeout_ms)
+            condition = f"text:{req.text}"
+        elif req.url_contains:
+            page.wait_for_url(f"**/*{req.url_contains}*", timeout=req.timeout_ms)
+            condition = f"url_contains:{req.url_contains}"
+        else:
+            page.wait_for_load_state(req.load_state or "load", timeout=req.timeout_ms)
+            condition = f"load_state:{req.load_state or 'load'}"
+        state, _v, _h, _e, _w = inspect_dom_snapshot(page, session_id=session.session_id, tab_id=tab_id)
+        session.last_states[tab_id] = state
+        return BrowserWaitForOutput(matched=True, condition=condition, state=state).model_dump(mode="json")
+
+    def _handle_dialog(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        req = BrowserHandleDialogInput.model_validate(arguments)
+        session = self.sessions.get_session(req.session_id)
+        if req.action in {"accept", "dismiss"}:
+            session.dialog_policy = {"action": req.action, "prompt_text": req.prompt_text}
+        return BrowserHandleDialogOutput(
+            action=req.action,
+            configured=(req.action in {"accept", "dismiss"}),
+            dialogs=list(session.dialog_events[-25:]),
+        ).model_dump(mode="json")
+
+    def _network_log(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        req = BrowserNetworkLogInput.model_validate(arguments)
+        session = self.sessions.get_session(req.session_id)
+        events = list(session.network_events)
+        if req.failed_only:
+            events = [e for e in events if e.get("blocked") or int(e.get("status") or 0) >= 400 or int(e.get("status") or 0) == 0]
+        return BrowserNetworkLogOutput(
+            session_id=session.session_id,
+            requests=events[-req.limit :],
+            blocked_requests=list(session.blocked_requests[-req.limit :]),
+            total_captured=len(session.network_events),
+        ).model_dump(mode="json")
+
+    def _pdf_export(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        req = BrowserPdfExportInput.model_validate(arguments)
+        session = self.sessions.get_session(req.session_id)
+        tab_id, page = self.sessions.resolve_tab(session, req.tab_id)
+        if req.output_path:
+            guard = PathSafetyGuard(self.approved_roots)
+            target = guard.revalidate_before_operation(req.output_path, must_exist=None)
+            target.parent.mkdir(parents=True, exist_ok=True)
+        else:
+            pdf_dir = self.staging_dir / "browser_pdfs"
+            pdf_dir.mkdir(parents=True, exist_ok=True)
+            target = (pdf_dir / f"page_{uuid4().hex[:12]}.pdf").resolve()
+
+        pdf_bytes = page.pdf(landscape=req.landscape, print_background=req.print_background)
+        if pdf_bytes is not None:
+            target.write_bytes(pdf_bytes)
+        elif not target.is_file():
+            raise ToolError("execution_failed", "Playwright page.pdf did not produce PDF output")
+        sha = compute_file_sha256(target)
+        state, _v, _h, _e, _w = inspect_dom_snapshot(page, session_id=session.session_id, tab_id=tab_id)
+        session.last_states[tab_id] = state
+        return BrowserPdfExportOutput(
+            output_path=str(target),
+            sha256=sha,
+            size_bytes=target.stat().st_size,
+            verified=True,
+            state=state,
+        ).model_dump(mode="json")
 
     def close_session(self, session_id: str) -> bool:
         return self.manager.run(lambda: self.sessions.close_session(session_id))

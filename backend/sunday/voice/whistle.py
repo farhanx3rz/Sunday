@@ -95,17 +95,29 @@ class WhistleService:
             even_len = len(pcm) - (len(pcm) % 2)
             if even_len < 32:
                 return wav_bytes
-            samples = array.array("h")
-            samples.frombytes(pcm[:even_len])
-            peak = max((abs(s) for s in samples), default=0) / 32768.0
-            if peak < 0.005 or peak >= 0.35:
-                return wav_bytes
-            gain = min(10.0, 0.70 / peak)
-            scaled = array.array(
-                "h",
-                (max(-32767, min(32767, int(s * gain))) for s in samples),
-            )
-            return wav_bytes[: data_pos + 8] + scaled.tobytes()
+            try:
+                import numpy as np
+
+                samples_np = np.frombuffer(pcm[:even_len], dtype="<i2")
+                max_abs = int(np.max(np.abs(samples_np)))
+                peak = max_abs / 32768.0
+                if peak < 0.005 or peak >= 0.35:
+                    return wav_bytes
+                gain = min(10.0, 0.70 / peak)
+                scaled_np = np.clip(np.trunc(samples_np.astype(np.float32) * gain), -32767, 32767).astype("<i2")
+                return wav_bytes[: data_pos + 8] + scaled_np.tobytes()
+            except ImportError:
+                samples = array.array("h")
+                samples.frombytes(pcm[:even_len])
+                peak = max((abs(s) for s in samples), default=0) / 32768.0
+                if peak < 0.005 or peak >= 0.35:
+                    return wav_bytes
+                gain = min(10.0, 0.70 / peak)
+                scaled = array.array(
+                    "h",
+                    (max(-32767, min(32767, int(s * gain))) for s in samples),
+                )
+                return wav_bytes[: data_pos + 8] + scaled.tobytes()
         except Exception:
             return wav_bytes
 

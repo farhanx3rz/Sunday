@@ -9,9 +9,19 @@ import shlex
 import subprocess
 import sys
 import threading
+import time
 from typing import Any, Sequence
 from uuid import uuid4
 
+from sunday.autonomy.contracts import BatchExecuteInput, BatchExecuteOutput, BatchStepResult
+from sunday.autonomy.registry import (
+    FULL_AUTONOMY_ONLY_TOOLS,
+    PHASE7_BROWSER_TOOL_IDS,
+    PHASE7_DESKTOP_TOOL_IDS,
+    PHASE7_PROCESS_TOOL_IDS,
+    PHASE7_SYSTEM_TOOL_IDS,
+    PHASE7_TERMINAL_TOOL_IDS,
+)
 from sunday.browser.registry import PHASE4_BROWSER_TOOL_IDS
 from sunday.core.audit import redact_secrets
 from sunday.desktop.registry import PHASE5_DESKTOP_TOOL_IDS
@@ -19,18 +29,29 @@ from sunday.files.path_safety import PathSafetyGuard
 from sunday.tools.contracts import ToolError
 from sunday.vision.registry import PHASE6_VISION_WORKER_TOOL_IDS
 from sunday_worker.files.adapter import LocalFilesystemWorkerAdapter
+from sunday_worker.security import ensure_user_session_for_interactive_tool
 
 FIXTURE_TOOL = "worker.diagnostics"
 RUN_COMMAND_TOOL = "system.run_command"
+BATCH_TOOL = "worker.batch"
 
 _ADAPTER_LOCK = threading.Lock()
+_FILES_ADAPTER: Any = None
 _BROWSER_ADAPTER: Any = None
 _DESKTOP_ADAPTER: Any = None
 _VISION_ADAPTER: Any = None
+_CHECKPOINT_MANAGER: Any = None
+_TERMINAL_MANAGER: Any = None
+_PROCESS_MANAGER: Any = None
+_SYSTEM_ADAPTER: Any = None
 
-_BROWSER_TOOL_SET = set(PHASE4_BROWSER_TOOL_IDS)
-_DESKTOP_TOOL_SET = set(PHASE5_DESKTOP_TOOL_IDS)
+_BROWSER_TOOL_SET = set(PHASE4_BROWSER_TOOL_IDS) | set(PHASE7_BROWSER_TOOL_IDS)
+_DESKTOP_TOOL_SET = set(PHASE5_DESKTOP_TOOL_IDS) | set(PHASE7_DESKTOP_TOOL_IDS)
 _VISION_TOOL_SET = set(PHASE6_VISION_WORKER_TOOL_IDS)
+_CHECKPOINT_TOOL_SET = {"worker.checkpoint_create", "worker.checkpoint_rollback"}
+_TERMINAL_TOOL_SET = set(PHASE7_TERMINAL_TOOL_IDS)
+_PROCESS_TOOL_SET = set(PHASE7_PROCESS_TOOL_IDS)
+_SYSTEM_TOOL_SET = set(PHASE7_SYSTEM_TOOL_IDS)
 
 _ALLOWED_WORKER_ENV_KEYS = frozenset({
     "PATH",
@@ -353,8 +374,9 @@ def _get_adapter_singleton(
 
 
 def reset_worker_adapters() -> None:
-    """Close and reset stateful browser/desktop/vision worker adapters."""
-    global _BROWSER_ADAPTER, _DESKTOP_ADAPTER, _VISION_ADAPTER
+    """Close and reset stateful browser/desktop/vision/files/autonomy worker adapters."""
+    global _FILES_ADAPTER, _BROWSER_ADAPTER, _DESKTOP_ADAPTER, _VISION_ADAPTER
+    global _CHECKPOINT_MANAGER, _TERMINAL_MANAGER, _PROCESS_MANAGER, _SYSTEM_ADAPTER
     with _ADAPTER_LOCK:
         if _BROWSER_ADAPTER is not None:
             try:
@@ -362,8 +384,150 @@ def reset_worker_adapters() -> None:
             except Exception:
                 pass
             _BROWSER_ADAPTER = None
+        if _TERMINAL_MANAGER is not None:
+            try:
+                _TERMINAL_MANAGER.close_all()
+            except Exception:
+                pass
+            _TERMINAL_MANAGER = None
+        if _PROCESS_MANAGER is not None:
+            try:
+                _PROCESS_MANAGER.close_all()
+            except Exception:
+                pass
+            _PROCESS_MANAGER = None
+        _FILES_ADAPTER = None
         _DESKTOP_ADAPTER = None
         _VISION_ADAPTER = None
+        _CHECKPOINT_MANAGER = None
+        _SYSTEM_ADAPTER = None
+
+
+_STEP_REF_RE = re.compile(r"^\{\{\$steps\.([A-Za-z0-9_\-]+)\.([A-Za-z0-9_.\-]+)\}\}$")
+_STEP_INLINE_REF_RE = re.compile(r"\{\{\$steps\.([A-Za-z0-9_\-]+)\.([A-Za-z0-9_.\-]+)\}\}")
+
+
+def _resolve_dotted(obj: Any, dotted_path: str) -> Any:
+    cur = obj
+    for part in dotted_path.split("."):
+        if isinstance(cur, dict) and part in cur:
+            cur = cur[part]
+        elif isinstance(cur, list) and part.isdigit() and int(part) < len(cur):
+            cur = cur[int(part)]
+        else:
+            raise KeyError(dotted_path)
+    return cur
+
+
+def _resolve_batch_value(val: Any, outputs: dict[str, dict[str, Any]]) -> Any:
+    if isinstance(val, dict):
+        return {k: _resolve_batch_value(v, outputs) for k, v in val.items()}
+    if isinstance(val, list):
+        return [_resolve_batch_value(item, outputs) for item in val]
+    if isinstance(val, str):
+        exact = _STEP_REF_RE.match(val.strip())
+        if exact:
+            sid, path = exact.group(1), exact.group(2)
+            if sid in outputs:
+                try:
+                    return _resolve_dotted(outputs[sid], path)
+                except KeyError:
+                    return val
+        def _repl(m: re.Match[str]) -> str:
+            sid, path = m.group(1), m.group(2)
+            if sid in outputs:
+                try:
+                    return str(_resolve_dotted(outputs[sid], path))
+                except KeyError:
+                    return m.group(0)
+            return m.group(0)
+        return _STEP_INLINE_REF_RE.sub(_repl, val)
+    return val
+
+
+def _execute_batch(
+    arguments: dict[str, Any],
+    worker_id: str,
+    protocol_version: str,
+    *,
+    approved_roots: Sequence[str | Path] | None,
+    staging_dir: str | Path | None,
+    autonomy_mode: str,
+) -> dict[str, Any]:
+    req = BatchExecuteInput.model_validate(arguments)
+    results: list[BatchStepResult] = []
+    outputs: dict[str, dict[str, Any]] = {}
+    completed_count = 0
+    failed_count = 0
+    eff_autonomy = str(autonomy_mode or os.environ.get("SUNDAY_AUTONOMY_MODE", "restricted")).lower()
+
+    for step in req.steps:
+        if step.tool_id == BATCH_TOOL:
+            raise ToolError("validation_error", "Nested worker.batch is not allowed")
+        t0 = time.perf_counter()
+        resolved_args = _resolve_batch_value(step.arguments, outputs)
+        try:
+            ensure_user_session_for_interactive_tool(step.tool_id)
+            if step.tool_id in FULL_AUTONOMY_ONLY_TOOLS and eff_autonomy != "full_autonomy":
+                raise ToolError("permission_denied", f"Tool '{step.tool_id}' requires Full Autonomy mode")
+            out = execute(
+                step.tool_id,
+                worker_id,
+                protocol_version,
+                resolved_args,
+                approved_roots=approved_roots,
+                staging_dir=staging_dir,
+                autonomy_mode=autonomy_mode,
+            )
+            dur = round((time.perf_counter() - t0) * 1000.0, 2)
+            outputs[step.step_id] = out
+            results.append(
+                BatchStepResult(
+                    step_id=step.step_id,
+                    tool_id=step.tool_id,
+                    success=True,
+                    output=out,
+                    duration_ms=dur,
+                )
+            )
+            completed_count += 1
+        except ToolError as exc:
+            dur = round((time.perf_counter() - t0) * 1000.0, 2)
+            results.append(
+                BatchStepResult(
+                    step_id=step.step_id,
+                    tool_id=step.tool_id,
+                    success=False,
+                    error_code=exc.detail.code,
+                    error_message=exc.detail.message[:512],
+                    duration_ms=dur,
+                )
+            )
+            failed_count += 1
+            if req.stop_on_error:
+                break
+        except Exception as exc:
+            dur = round((time.perf_counter() - t0) * 1000.0, 2)
+            results.append(
+                BatchStepResult(
+                    step_id=step.step_id,
+                    tool_id=step.tool_id,
+                    success=False,
+                    error_code="execution_error",
+                    error_message=f"{type(exc).__name__}: {exc}"[:512],
+                    duration_ms=dur,
+                )
+            )
+            failed_count += 1
+            if req.stop_on_error:
+                break
+
+    return BatchExecuteOutput(
+        results=results,
+        completed_count=completed_count,
+        failed_count=failed_count,
+        all_succeeded=(failed_count == 0 and completed_count == len(req.steps)),
+    ).model_dump(mode="json")
 
 
 def execute(
@@ -384,6 +548,15 @@ def execute(
             "executed_at": datetime.now(timezone.utc).isoformat(),
             "correlation": str(uuid4()),
         }
+    if tool_id == BATCH_TOOL:
+        return _execute_batch(
+            dict(arguments or {}),
+            worker_id,
+            protocol_version,
+            approved_roots=approved_roots,
+            staging_dir=staging_dir,
+            autonomy_mode=autonomy_mode,
+        )
     if tool_id == RUN_COMMAND_TOOL:
         return _execute_run_command(
             dict(arguments or {}),
@@ -391,12 +564,33 @@ def execute(
             autonomy_mode=autonomy_mode,
         )
     if tool_id in LocalFilesystemWorkerAdapter.SUPPORTED_TOOLS:
-        adapter = LocalFilesystemWorkerAdapter(
-            approved_roots=approved_roots,
-            staging_dir=staging_dir,
-            autonomy_mode=autonomy_mode,
-        )
-        return adapter.execute(tool_id, dict(arguments or {}))
+        return _get_adapter_singleton(
+            "_FILES_ADAPTER", LocalFilesystemWorkerAdapter, approved_roots, staging_dir, autonomy_mode
+        ).execute(tool_id, dict(arguments or {}))
+    if tool_id in _CHECKPOINT_TOOL_SET:
+        from sunday_worker.autonomy.checkpoints import WorkerCheckpointManager
+
+        return _get_adapter_singleton(
+            "_CHECKPOINT_MANAGER", WorkerCheckpointManager, approved_roots, staging_dir, autonomy_mode
+        ).execute(tool_id, dict(arguments or {}))
+    if tool_id in _TERMINAL_TOOL_SET:
+        from sunday_worker.autonomy.terminal import PersistentTerminalManager
+
+        return _get_adapter_singleton(
+            "_TERMINAL_MANAGER", PersistentTerminalManager, approved_roots, staging_dir, autonomy_mode
+        ).execute(tool_id, dict(arguments or {}))
+    if tool_id in _PROCESS_TOOL_SET:
+        from sunday_worker.autonomy.processes import BackgroundProcessManager
+
+        return _get_adapter_singleton(
+            "_PROCESS_MANAGER", BackgroundProcessManager, approved_roots, staging_dir, autonomy_mode
+        ).execute(tool_id, dict(arguments or {}))
+    if tool_id in _SYSTEM_TOOL_SET:
+        from sunday_worker.autonomy.system import LocalSystemAutonomyAdapter
+
+        return _get_adapter_singleton(
+            "_SYSTEM_ADAPTER", LocalSystemAutonomyAdapter, approved_roots, staging_dir, autonomy_mode
+        ).execute(tool_id, dict(arguments or {}), autonomy_mode=autonomy_mode)
     if tool_id in _BROWSER_TOOL_SET:
         from sunday_worker.browser.adapter import LocalBrowserWorkerAdapter
 

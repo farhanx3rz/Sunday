@@ -32,7 +32,7 @@ describe('AuthPage User Interactions & State Machine', () => {
     expect(screen.getByRole('button', { name: 'Change Password' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Advanced \(API Token \/ Device Pairing\)/i })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Rotate Token' })).not.toBeInTheDocument()
-    expect(screen.getByText(/Sunday v0\.1\.0/)).toBeInTheDocument()
+    expect(screen.getByText(/Sunday v1\.1\.0/)).toBeInTheDocument()
   })
 
   it('reveals Device Pairing and Rotate Token inside Advanced and returns to Password Login', () => {

@@ -38,6 +38,7 @@ export default {
           DEFAULT: 'hsl(var(--card))',
           foreground: 'hsl(var(--card-foreground))',
         },
+        sidebar: '#0f0f10',
         positive: 'hsl(var(--positive))',
         online: 'hsl(var(--online))',
         sunday: {

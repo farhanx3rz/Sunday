@@ -238,6 +238,35 @@ def test_ws_scope_pairing_and_pin_hardening(monkeypatch: pytest.MonkeyPatch) -> 
         )
         assert r_comp.status_code == 403
 
+        # Mobile token permitted on mobile-facing control routes
+        r_modes = client.put(
+            "/system/modes",
+            json={"mode": "local"},
+            headers={"Authorization": f"Bearer {mob_tok}"},
+        )
+        assert r_modes.status_code == 200
+
+        r_pin = client.post(
+            "/auth/quick-pin",
+            headers={"Authorization": f"Bearer {mob_tok}"},
+        )
+        assert r_pin.status_code == 200
+
+        # Mobile token rotation succeeds and preserves 'mobile' scope
+        r_rot = client.post(
+            "/auth/rotate",
+            json={"device_name": "phone"},
+            headers={"Authorization": f"Bearer {mob_tok}"},
+        )
+        assert r_rot.status_code == 200
+        rotated_tok = r_rot.json()["token"]
+        r_aut_after_rot = client.post(
+            "/system/autonomy/kill-switch",
+            json={"reason": "test"},
+            headers={"Authorization": f"Bearer {rotated_tok}"},
+        )
+        assert r_aut_after_rot.status_code == 403
+
         # 8-char password minimum enforced
         r_pw = client.post(
             "/auth/password",

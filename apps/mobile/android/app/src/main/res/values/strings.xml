@@ -4,4 +4,6 @@
     <string name="title_activity_main">Sunday</string>
     <string name="package_name">com.sunday.mobile</string>
     <string name="custom_url_scheme">com.sunday.mobile</string>
+    <string name="quick_tile_label">Sunday Voice</string>
+    <string name="widget_description">Quick access to Sunday mode, voice, and offline lock</string>
 </resources>

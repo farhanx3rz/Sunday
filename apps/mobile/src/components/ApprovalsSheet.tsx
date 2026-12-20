@@ -1,28 +1,78 @@
-import React, { useState } from 'react'
-import { Check, ShieldAlert, X } from 'lucide-react'
+import React, { useEffect, useState } from 'react'
+import { BellRing, Check, CheckCheck, ShieldAlert, X, XCircle } from 'lucide-react'
 import { apiClient } from '../api/apiClient'
 import { parseUtcDate } from '../api/types'
+import {
+  authenticateFingerprint,
+  isFingerprintForSensitiveActionsEnabled,
+  isFingerprintLockEnabled,
+  triggerHaptic,
+} from '../lib/nativeBridge'
 import { useSundayStore } from '../state/store'
 
 interface ApprovalsSheetProps {
   onClose: () => void
 }
 
+interface DeviceNotificationItem {
+  id?: string
+  title?: string
+  body?: string
+  created_at?: string
+}
+
 export const ApprovalsSheet: React.FC<ApprovalsSheetProps> = ({ onClose }) => {
-  const { pendingApprovals, reconcile } = useSundayStore()
+  const { pendingApprovals, devices, reconcile } = useSundayStore()
   const [rejectReasons, setRejectReasons] = useState<Record<string, string>>({})
   const [busyId, setBusyId] = useState<string | null>(null)
+  const [batchBusy, setBatchBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [notifications, setNotifications] = useState<DeviceNotificationItem[]>([])
+  const [showNotifs, setShowNotifs] = useState(false)
+
+  const activeDeviceId = devices.find((d) => !d.revoked)?.id
+
+  useEffect(() => {
+    if (!activeDeviceId) return
+    let active = true
+    apiClient
+      .getJson<{ notifications?: DeviceNotificationItem[] }>(
+        `/devices/${activeDeviceId}/notifications`,
+        { timeoutMs: 4000 },
+      )
+      .then((res) => {
+        if (active) setNotifications(res.notifications ?? [])
+      })
+      .catch(() => undefined)
+    return () => {
+      active = false
+    }
+  }, [activeDeviceId])
+
+  const verifyFingerprintIfRequired = async (): Promise<boolean> => {
+    if (isFingerprintLockEnabled() && isFingerprintForSensitiveActionsEnabled()) {
+      const fp = await authenticateFingerprint('Verify fingerprint to approve Sunday action')
+      if (!fp.ok) {
+        triggerHaptic('error')
+        setError(fp.error || 'Fingerprint verification cancelled.')
+        return false
+      }
+    }
+    return true
+  }
 
   const handleApprove = async (taskId: string, approvalId: string) => {
+    if (!(await verifyFingerprintIfRequired())) return
     setBusyId(approvalId)
     setError(null)
     try {
       await apiClient.postJson(`/tasks/${taskId}/approvals/${approvalId}/approve`, {
         client_id: 'sunday-mobile',
       })
+      triggerHaptic('success')
       await reconcile()
     } catch (err) {
+      triggerHaptic('error')
       setError(err instanceof Error ? err.message : 'Approval rejected by Permission Broker.')
     } finally {
       setBusyId(null)
@@ -36,11 +86,46 @@ export const ApprovalsSheet: React.FC<ApprovalsSheetProps> = ({ onClose }) => {
       await apiClient.postJson(`/tasks/${taskId}/approvals/${approvalId}/reject`, {
         reason: rejectReasons[approvalId]?.trim() || 'Rejected from Sunday Mobile',
       })
+      triggerHaptic('warning')
       await reconcile()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to reject proposal.')
     } finally {
       setBusyId(null)
+    }
+  }
+
+  const handleBatch = async (action: 'approve' | 'reject') => {
+    if (pendingApprovals.length === 0) return
+    if (action === 'approve' && !(await verifyFingerprintIfRequired())) return
+    setBatchBusy(true)
+    setError(null)
+    try {
+      const byTask = new Map<string, typeof pendingApprovals>()
+      for (const item of pendingApprovals) {
+        const list = byTask.get(item.task_id) ?? []
+        list.push(item)
+        byTask.set(item.task_id, list)
+      }
+      for (const [taskId, items] of byTask.entries()) {
+        await apiClient.postJson(`/tasks/${taskId}/approvals/batch`, {
+          actor: 'sunday-mobile',
+          decisions: items.map((item) => ({
+            approval_id: item.approval_id,
+            action,
+            expected_proposal_hash: item.proposal_hash,
+            expected_bound_hash: item.bound_hash,
+            ...(action === 'reject' ? { reason: 'Batch rejected from Sunday Mobile' } : {}),
+          })),
+        })
+      }
+      triggerHaptic(action === 'approve' ? 'success' : 'warning')
+      await reconcile()
+    } catch (err) {
+      triggerHaptic('error')
+      setError(err instanceof Error ? err.message : `Batch ${action} failed.`)
+    } finally {
+      setBatchBusy(false)
     }
   }
 
@@ -76,6 +161,27 @@ export const ApprovalsSheet: React.FC<ApprovalsSheetProps> = ({ onClose }) => {
       {error && (
         <div className="rounded-xl border border-[#e5484d]/30 bg-[#e5484d]/10 p-3 text-xs text-[#f5b8ba]">
           {error}
+        </div>
+      )}
+
+      {pendingApprovals.length > 1 && (
+        <div className="flex gap-2">
+          <button
+            type="button"
+            disabled={batchBusy}
+            onClick={() => void handleBatch('approve')}
+            className="flex-1 h-10 rounded-xl bg-positive/15 border border-positive/35 text-positive font-medium text-xs flex items-center justify-center gap-1.5 disabled:opacity-50"
+          >
+            <CheckCheck size={14} /> Approve All ({pendingApprovals.length})
+          </button>
+          <button
+            type="button"
+            disabled={batchBusy}
+            onClick={() => void handleBatch('reject')}
+            className="flex-1 h-10 rounded-xl bg-destructive/15 border border-destructive/35 text-destructive font-medium text-xs flex items-center justify-center gap-1.5 disabled:opacity-50"
+          >
+            <XCircle size={14} /> Reject All
+          </button>
         </div>
       )}
 
@@ -156,6 +262,34 @@ export const ApprovalsSheet: React.FC<ApprovalsSheetProps> = ({ onClose }) => {
               </div>
             )
           })}
+        </div>
+      )}
+
+      {notifications.length > 0 && (
+        <div className="rounded-xl border border-border bg-card p-3 space-y-2">
+          <button
+            type="button"
+            onClick={() => setShowNotifs((v) => !v)}
+            className="w-full flex items-center justify-between text-xs font-medium text-foreground"
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <BellRing size={14} className="text-[#87ceff]" />
+              Recent Device Notifications ({notifications.length})
+            </span>
+            <span className="font-mono text-[10px] text-muted-foreground">
+              {showNotifs ? 'Hide' : 'Show'}
+            </span>
+          </button>
+          {showNotifs && (
+            <div className="space-y-1.5 pt-1 border-t border-border">
+              {notifications.slice(0, 8).map((n, idx) => (
+                <div key={n.id || idx} className="text-[11px] text-secondary-foreground">
+                  <span className="font-medium text-foreground">{n.title || 'Update'}: </span>
+                  <span>{n.body || ''}</span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </div>

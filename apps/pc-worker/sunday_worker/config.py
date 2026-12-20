@@ -29,6 +29,8 @@ class WorkerConfig:
     )
     execution_timeout_seconds: float = 30.0
     approved_roots: tuple[str, ...] = field(default_factory=tuple)
+    max_concurrent_tasks: int = 8
+    ws_max_message_size: int = 1024 * 1024
 
     def resolved_cache_path(self) -> Path:
         return self.cache_path if self.cache_path is not None else default_worker_cache_path(self.device_id)

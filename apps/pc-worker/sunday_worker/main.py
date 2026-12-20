@@ -8,6 +8,7 @@ import inspect
 import os
 import platform
 import sys
+import threading
 from typing import Any, Awaitable, Callable, Sequence
 
 from sunday.device_protocol.contracts import (
@@ -24,6 +25,16 @@ from sunday.device_protocol.contracts import (
     DeviceTaskResult,
     register_protocol_tool,
 )
+from sunday.autonomy.registry import (
+    PHASE7_AUTONOMY_TOOL_IDS,
+    PHASE7_BROWSER_TOOL_IDS,
+    PHASE7_DESKTOP_TOOL_IDS,
+    PHASE7_FILES_TOOL_IDS,
+    PHASE7_PROCESS_TOOL_IDS,
+    PHASE7_SYSTEM_TOOL_IDS,
+    PHASE7_TERMINAL_TOOL_IDS,
+    PHASE7_WORKER_TOOL_IDS,
+)
 from sunday.browser.registry import PHASE4_BROWSER_TOOL_IDS
 from sunday.desktop.registry import PHASE5_DESKTOP_TOOL_IDS
 from sunday.files.registry import PHASE3_FILESYSTEM_TOOL_IDS
@@ -35,6 +46,7 @@ for _fs_tool in (
     *PHASE4_BROWSER_TOOL_IDS,
     *PHASE5_DESKTOP_TOOL_IDS,
     *PHASE6_VISION_WORKER_TOOL_IDS,
+    *PHASE7_AUTONOMY_TOOL_IDS,
 ):
     register_protocol_tool(_fs_tool)
 register_protocol_tool("system.run_command")
@@ -111,11 +123,42 @@ def _maybe_inject_upload_fail_after_send_once() -> bool:
     return False
 
 
+_OFFLINE_LOCK_CACHE_LOCK = threading.Lock()
+_OFFLINE_LOCK_CACHE: tuple[str, str, int, int, bool] | None = None
+
+
 def _offline_locked() -> bool:
-    """Consult Sunday's durable lock signal on every transport iteration."""
+    """Consult Sunday's durable lock signal with fast mtime/size stat caching."""
+    global _OFFLINE_LOCK_CACHE
     try:
         from sunday.core.network_policy import network_policy
-        return network_policy.state_store.load().offline_lock.value == "locked"
+
+        active_path = str(network_policy.state_store._active_path())
+        env_override = os.environ.get("SUNDAY_SECURITY_STATE_FILE", "")
+        try:
+            st = os.stat(active_path)
+            mtime_ns = int(st.st_mtime_ns)
+            st_size = int(st.st_size)
+        except OSError:
+            mtime_ns = -1
+            st_size = -1
+
+        with _OFFLINE_LOCK_CACHE_LOCK:
+            cached = _OFFLINE_LOCK_CACHE
+            if (
+                cached is not None
+                and cached[0] == active_path
+                and cached[1] == env_override
+                and cached[2] == mtime_ns
+                and cached[3] == st_size
+                and mtime_ns >= 0
+            ):
+                return cached[4]
+
+        locked = network_policy.state_store.load().offline_lock.value == "locked"
+        with _OFFLINE_LOCK_CACHE_LOCK:
+            _OFFLINE_LOCK_CACHE = (active_path, env_override, mtime_ns, st_size, locked)
+        return locked
     except Exception:
         # A worker cannot make a network decision without readable lock state.
         # Explicit installer lock remains a conservative fallback.
@@ -150,6 +193,14 @@ class WorkerRuntime:
         else:
             self.cache = cache
         self.executor = executor or execute
+        sig = inspect.signature(self.executor)
+        params = sig.parameters
+        self._exec_simple_3arg = len(params) <= 3 and not any(
+            p.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+            for p in params.values()
+        )
+        self._exec_has_approved_roots = "approved_roots" in params
+        self._exec_has_autonomy_mode = "autonomy_mode" in params
         self._cancelled_invocations: set[str] = set()
         self._active_tasks: dict[str, asyncio.Task[dict]] = {}
 
@@ -158,11 +209,28 @@ class WorkerRuntime:
 
     def advertised_capabilities(self) -> list[str]:
         interactive = is_interactive_user_session()
-        caps = ["worker.diagnostics"]
+        caps = ["worker.diagnostics", "worker.batch", "system.info", "system.packages"]
+        if sys.platform == "win32":
+            caps.extend(["system.services", "windows.registry", "windows.task_schedule"])
         if self._has_approved_roots():
-            caps.extend(["system.run_command", *PHASE3_FILESYSTEM_TOOL_IDS])
+            caps.extend([
+                "system.run_command",
+                "worker.checkpoint_create",
+                "worker.checkpoint_rollback",
+                *PHASE3_FILESYSTEM_TOOL_IDS,
+                *PHASE7_FILES_TOOL_IDS,
+                *PHASE7_TERMINAL_TOOL_IDS,
+                *PHASE7_PROCESS_TOOL_IDS,
+            ])
         if interactive:
-            caps.extend([*PHASE4_BROWSER_TOOL_IDS, *PHASE5_DESKTOP_TOOL_IDS, *PHASE6_VISION_WORKER_TOOL_IDS])
+            caps.extend([
+                *PHASE4_BROWSER_TOOL_IDS,
+                *PHASE7_BROWSER_TOOL_IDS,
+                *PHASE5_DESKTOP_TOOL_IDS,
+                *PHASE7_DESKTOP_TOOL_IDS,
+                *PHASE6_VISION_WORKER_TOOL_IDS,
+                "system.notify",
+            ])
         return caps
 
     def hello_message(self) -> dict:
@@ -227,6 +295,44 @@ class WorkerRuntime:
                 CapabilityStatus(
                     capability=tool_id,
                     healthy=interactive,
+                    version="1",
+                    details={"interactive_session": interactive},
+                )
+            )
+        for tool_id in (*PHASE7_WORKER_TOOL_IDS, *PHASE7_FILES_TOOL_IDS, *PHASE7_TERMINAL_TOOL_IDS, *PHASE7_PROCESS_TOOL_IDS):
+            caps.append(
+                CapabilityStatus(
+                    capability=tool_id,
+                    healthy=has_roots,
+                    version="1",
+                    details={"approved_roots_configured": has_roots},
+                )
+            )
+        for tool_id in PHASE7_BROWSER_TOOL_IDS:
+            caps.append(
+                CapabilityStatus(
+                    capability=tool_id,
+                    healthy=interactive and not _offline_locked(),
+                    version="1",
+                    details={"interactive_session": interactive, "offline_locked": _offline_locked()},
+                )
+            )
+        for tool_id in PHASE7_DESKTOP_TOOL_IDS:
+            caps.append(
+                CapabilityStatus(
+                    capability=tool_id,
+                    healthy=interactive and sys.platform == "win32",
+                    version="1",
+                    details={"interactive_session": interactive},
+                )
+            )
+        for tool_id in PHASE7_SYSTEM_TOOL_IDS:
+            win_only = tool_id in {"system.services", "windows.registry", "windows.task_schedule"}
+            needs_ui = tool_id == "system.notify"
+            caps.append(
+                CapabilityStatus(
+                    capability=tool_id,
+                    healthy=(not win_only or sys.platform == "win32") and (not needs_ui or interactive),
                     version="1",
                     details={"interactive_session": interactive},
                 )
@@ -332,12 +438,7 @@ class WorkerRuntime:
             await send(ack_payload)
 
             async def _run_tool() -> dict:
-                sig = inspect.signature(self.executor)
-                params = sig.parameters
-                if len(params) <= 3 and not any(
-                    p.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
-                    for p in params.values()
-                ):
+                if self._exec_simple_3arg:
                     return await asyncio.to_thread(
                         self.executor,
                         envelope.tool_id,
@@ -345,9 +446,9 @@ class WorkerRuntime:
                         envelope.protocol_version,
                     )
                 kwargs: dict[str, Any] = {}
-                if "approved_roots" in params and self.approved_roots:
+                if self._exec_has_approved_roots and self.approved_roots:
                     kwargs["approved_roots"] = self.approved_roots
-                if "autonomy_mode" in params:
+                if self._exec_has_autonomy_mode:
                     kwargs["autonomy_mode"] = getattr(envelope, "autonomy_mode", "restricted")
                 return await asyncio.to_thread(
                     self.executor,
@@ -533,6 +634,7 @@ def main(argv: list[str] | None = None) -> int:
             *PHASE4_BROWSER_TOOL_IDS,
             *PHASE5_DESKTOP_TOOL_IDS,
             *PHASE6_VISION_WORKER_TOOL_IDS,
+            *PHASE7_AUTONOMY_TOOL_IDS,
         ]
     )
 

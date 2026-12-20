@@ -17,6 +17,7 @@ import { ApiError, apiClient } from '../api/apiClient'
 import { useSession } from '../api/session'
 import { isPastLogTask, parseUtcDate, type MobileSubView, type MobileTab, type Mode } from '../api/types'
 import { CoreSphere, type CoreAvailability, type CoreVisualState } from '../components/CoreSphere'
+import { triggerHaptic } from '../lib/nativeBridge'
 import { useSundayStore } from '../state/store'
 
 interface HomeScreenProps {
@@ -187,6 +188,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     const targetRoute = systemStatus?.mode_routing?.[nextMode]
     const defaultOfflineProvider = nextMode === 'local' ? 'ollama' : nextMode === 'online' ? 'grok' : 'auto'
     setOptimisticMode(nextMode)
+    triggerHaptic('light')
     patchSystemStatus({
       mode: nextMode,
       active_provider: targetRoute?.provider ?? defaultOfflineProvider,

@@ -15,6 +15,19 @@ from .shadow_mode import (
     get_shadow_runner,
 )
 from .trust_ledger import AutonomyLevel, EarnedAutonomyLedger, VerifiedOutcomeRecord, get_autonomy_ledger
+from .registry import (
+    FULL_AUTONOMY_ONLY_TOOLS,
+    PHASE7_AUTONOMY_TOOL_IDS,
+    PHASE7_BROWSER_TOOL_IDS,
+    PHASE7_DESKTOP_TOOL_IDS,
+    PHASE7_FILES_TOOL_IDS,
+    PHASE7_PROCESS_TOOL_IDS,
+    PHASE7_SYSTEM_TOOL_IDS,
+    PHASE7_TERMINAL_TOOL_IDS,
+    PHASE7_WORKER_TOOL_IDS,
+    build_autonomy_tool_contracts,
+    register_autonomy_tools,
+)
 
 __all__ = [
     "AutonomyLevel",
@@ -32,5 +45,16 @@ __all__ = [
     "get_execution_chain_ledger",
     "get_shadow_runner",
     "verify_chain_export",
+    "FULL_AUTONOMY_ONLY_TOOLS",
+    "PHASE7_AUTONOMY_TOOL_IDS",
+    "PHASE7_BROWSER_TOOL_IDS",
+    "PHASE7_DESKTOP_TOOL_IDS",
+    "PHASE7_FILES_TOOL_IDS",
+    "PHASE7_PROCESS_TOOL_IDS",
+    "PHASE7_SYSTEM_TOOL_IDS",
+    "PHASE7_TERMINAL_TOOL_IDS",
+    "PHASE7_WORKER_TOOL_IDS",
+    "build_autonomy_tool_contracts",
+    "register_autonomy_tools",
 ]
 

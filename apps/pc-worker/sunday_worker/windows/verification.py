@@ -24,6 +24,7 @@ def capture_window_state(
     max_depth: int = 4,
     pre_ident: Optional[WindowIdentity] = None,
     pre_controls: Optional[List[ControlInfo]] = None,
+    skip_controls: bool = False,
 ) -> Tuple[DesktopStateSnapshot, List[ControlInfo]]:
     """Capture current window identity, foreground HWND, session ID, controls, and deterministic state hash."""
     ident = pre_ident if pre_ident is not None else driver.get_window_identity(hwnd)
@@ -36,7 +37,9 @@ def capture_window_state(
         eff_backend = resolve_application_profile(ident.process_name).preferred_backend
 
     controls: List[ControlInfo] = []
-    if pre_controls is not None:
+    if skip_controls:
+        controls = []
+    elif pre_controls is not None:
         controls = list(pre_controls[:max_controls])
     else:
         with com_initialized():

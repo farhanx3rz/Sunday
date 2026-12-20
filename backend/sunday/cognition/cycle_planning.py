@@ -494,6 +494,17 @@ class CyclePlanningMixin:
         if is_memory:
             domains.add("memory")
 
+        if re.search(r"\b(?:terminal|shell|pty|repl|console)\b", req):
+            domains.add("terminal")
+        if re.search(r"\b(?:background\s+process|daemon|server|job|pid|logs)\b", req):
+            domains.add("process")
+        if re.search(r"\b(?:cpu|ram|memory|disk|battery|port|service|winget|pip|npm|notify|toast|system\s+info)\b", req):
+            domains.add("system")
+        if re.search(r"\b(?:registry|hkcu|hklm|schtasks|scheduled\s+task)\b", req):
+            domains.add("windows")
+        if re.search(r"\b(?:batch|checkpoint|rollback)\b", req):
+            domains.add("worker")
+
         if not domains or len(domains) >= 3:
             return None
         return domains
@@ -502,17 +513,22 @@ class CyclePlanningMixin:
         """Format enabled allowlisted tools and their compact input signatures for planning."""
         if not self._has_live_tool_executor():
             return ""
+        from sunday.autonomy.registry import FULL_AUTONOMY_ONLY_TOOLS
+
         autonomy_mode = str(self._current_task_context().get("autonomy_mode", "restricted")).lower()
         selected_domains = self._select_tool_domains(user_request)
         lines: List[str] = []
         for contract in self.tool_executor.registry.list_tools(include_disabled=False):
             if contract.tool_id == "system.restricted_action":
                 continue
-            if contract.tool_id == "system.run_command" and autonomy_mode != "full_autonomy":
+            if contract.tool_id in FULL_AUTONOMY_ONLY_TOOLS and autonomy_mode != "full_autonomy":
                 continue
             if selected_domains is not None:
                 ns = contract.tool_id.split(".", 1)[0]
-                if ns in {"files", "browser", "desktop", "vision", "memory"} and ns not in selected_domains:
+                if (
+                    ns in {"files", "browser", "desktop", "vision", "memory", "terminal", "process", "system", "windows", "worker"}
+                    and ns not in selected_domains
+                ):
                     continue
             req_fields: List[str] = []
             opt_fields: List[str] = []

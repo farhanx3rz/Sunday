@@ -401,6 +401,9 @@ class SecretSettings(BaseSettings):
         env_val = (os.environ.get("SUNDAY_SECRET_KEY") or os.environ.get("SECRET_KEY") or "").strip()
         if env_val and v == env_val:
             _SECRET_KEY_SOURCE = "env"
+        elif v and v.strip() and _SECRET_KEY_SOURCE == "unset":
+            # Loaded from .env via pydantic-settings rather than default_factory file fallback.
+            _SECRET_KEY_SOURCE = "env"
         return v
     auth_token_ttl_seconds: int = Field(
         default=0,

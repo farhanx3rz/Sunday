@@ -51,15 +51,31 @@ class WorkerTransport:
                     if self.config.tls_ca_file
                     else (ssl.create_default_context() if self.config.cloud_url.lower().startswith("wss://") else None)
                 )
-                connect_kwargs: dict = {"additional_headers": headers, "max_size": 64 * 1024}
+                max_size = int(getattr(self.config, "ws_max_message_size", 1024 * 1024) or 1024 * 1024)
+                connect_kwargs: dict = {"additional_headers": headers, "max_size": max_size}
                 if tls_context is not None:
                     connect_kwargs["ssl"] = tls_context
                 async with websockets.connect(self.config.cloud_url, **connect_kwargs) as socket:
                     self.connected, delay = True, 1.0
+                    send_lock = asyncio.Lock()
+                    sem = asyncio.Semaphore(max(1, int(getattr(self.config, "max_concurrent_tasks", 8) or 8)))
+                    pending_tasks: set[asyncio.Task[None]] = set()
+
                     async def send(payload: dict) -> None:
                         # Protocol objects only; callers never receive a socket or
                         # a general network primitive.
-                        await socket.send(json.dumps(payload, separators=(",", ":"), default=str))
+                        encoded = json.dumps(payload, separators=(",", ":"), default=str)
+                        async with send_lock:
+                            await socket.send(encoded)
+
+                    async def _dispatch_task(msg_data: dict) -> None:
+                        async with sem:
+                            try:
+                                await self.on_message(msg_data, send)
+                            except asyncio.CancelledError:
+                                raise
+                            except Exception:
+                                logger.exception("unhandled exception in concurrent worker task")
 
                     if self.on_connected:
                         await self.on_connected(send)
@@ -67,19 +83,32 @@ class WorkerTransport:
                     # Poll the durable lock signal while the control channel
                     # is idle.  Waiting solely for an inbound frame leaves an
                     # established connection alive indefinitely after lock.
-                    while True:
-                        if self.offline_locked():
+                    try:
+                        while True:
+                            if self.offline_locked():
+                                try:
+                                    await socket.close(code=1008, reason="OFFLINE LOCK")
+                                finally:
+                                    self.connected = False
+                                    self._trigger_offline_lock_cleanup()
+                                break
                             try:
-                                await socket.close(code=1008, reason="OFFLINE LOCK")
-                            finally:
-                                self.connected = False
-                                self._trigger_offline_lock_cleanup()
-                            break
-                        try:
-                            message = await asyncio.wait_for(socket.recv(), timeout=1.0)
-                        except asyncio.TimeoutError:
-                            continue
-                        await self.on_message(json.loads(message), send)
+                                message = await asyncio.wait_for(socket.recv(), timeout=1.0)
+                            except asyncio.TimeoutError:
+                                continue
+                            parsed_msg = json.loads(message)
+                            if isinstance(parsed_msg, dict) and parsed_msg.get("message_type") == "device.task":
+                                task = asyncio.create_task(_dispatch_task(parsed_msg))
+                                pending_tasks.add(task)
+                                task.add_done_callback(pending_tasks.discard)
+                            else:
+                                await self.on_message(parsed_msg, send)
+                    finally:
+                        if pending_tasks:
+                            for t in list(pending_tasks):
+                                if not t.done():
+                                    t.cancel()
+                            await asyncio.gather(*pending_tasks, return_exceptions=True)
             except (OSError, websockets.WebSocketException, json.JSONDecodeError) as exc:
                 self.connected = False
                 logger.warning("device control channel unavailable (%s: %s); reconnecting if permitted", type(exc).__name__, exc)

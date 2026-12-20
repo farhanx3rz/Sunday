@@ -43,6 +43,9 @@ class BrowserSessionRecord:
     allow_local_files: bool = False
     approved_roots: List[str] = field(default_factory=list)
     blocked_requests: List[dict[str, str]] = field(default_factory=list)
+    network_events: List[dict[str, Any]] = field(default_factory=list)
+    dialog_events: List[dict[str, Any]] = field(default_factory=list)
+    dialog_policy: Dict[str, Any] = field(default_factory=lambda: {"action": "dismiss", "prompt_text": None})
     policy_version: int = 0
     account_id: Optional[str] = None
     task_id: Optional[str] = None
@@ -89,6 +92,30 @@ class BrowserSessionManager:
                 return tid
         tab_id = f"tab_{len(session.tabs) + 1}_{uuid4().hex[:6]}"
         session.tabs[tab_id] = page
+        if hasattr(page, "on"):
+            def _on_dialog(dialog: Any) -> None:
+                entry = {
+                    "tab_id": tab_id,
+                    "type": str(getattr(dialog, "type", "") or ""),
+                    "message": str(getattr(dialog, "message", "") or "")[:512],
+                    "action": session.dialog_policy.get("action", "dismiss"),
+                }
+                session.dialog_events.append(entry)
+                if len(session.dialog_events) > 50:
+                    del session.dialog_events[:-50]
+                try:
+                    if session.dialog_policy.get("action") == "accept":
+                        pt = session.dialog_policy.get("prompt_text")
+                        dialog.accept(pt) if pt is not None else dialog.accept()
+                    else:
+                        dialog.dismiss()
+                except Exception:
+                    pass
+
+            try:
+                page.on("dialog", _on_dialog)
+            except Exception:
+                pass
         if make_active or session.active_tab_id is None:
             session.active_tab_id = tab_id
         return tab_id
@@ -194,6 +221,7 @@ class BrowserSessionManager:
             context,
             lambda: self.build_network_guard(rec),
             blocked_log=rec.blocked_requests,
+            network_log=rec.network_events,
         )
 
         def _on_new_page(page: Any) -> None:

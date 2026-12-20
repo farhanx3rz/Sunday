@@ -5,33 +5,40 @@ import { apiRequest } from '../api/apiClient'
 export interface VoicePreferences {
   autoSpeak: boolean
   language: string
+  preferPhoneMic: boolean
 }
 
 const VOICE_PREFS_KEY = 'sunday_mobile_voice_prefs'
 
 export function getVoicePreferences(): VoicePreferences {
   try {
-    if (typeof window !== 'undefined' && window.sessionStorage) {
-      const raw = window.sessionStorage.getItem(VOICE_PREFS_KEY)
-      if (raw) {
-        const parsed = JSON.parse(raw) as Partial<VoicePreferences>
-        return {
-          autoSpeak: Boolean(parsed.autoSpeak),
-          language: typeof parsed.language === 'string' && parsed.language ? parsed.language : 'en',
-        }
+    const raw =
+      (typeof window !== 'undefined' && window.localStorage?.getItem(VOICE_PREFS_KEY)) ||
+      (typeof window !== 'undefined' && window.sessionStorage?.getItem(VOICE_PREFS_KEY)) ||
+      null
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<VoicePreferences>
+      return {
+        autoSpeak: Boolean(parsed.autoSpeak),
+        language: typeof parsed.language === 'string' && parsed.language ? parsed.language : 'en',
+        preferPhoneMic: parsed.preferPhoneMic !== false,
       }
     }
   } catch {
     // ignore storage errors
   }
-  return { autoSpeak: false, language: 'en' }
+  return { autoSpeak: false, language: 'en', preferPhoneMic: true }
 }
 
 export function setVoicePreferences(patch: Partial<VoicePreferences>): VoicePreferences {
   const next = { ...getVoicePreferences(), ...patch }
+  const serialized = JSON.stringify(next)
   try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(VOICE_PREFS_KEY, serialized)
+    }
     if (typeof window !== 'undefined' && window.sessionStorage) {
-      window.sessionStorage.setItem(VOICE_PREFS_KEY, JSON.stringify(next))
+      window.sessionStorage.setItem(VOICE_PREFS_KEY, serialized)
     }
   } catch {
     // ignore storage errors
@@ -259,6 +266,19 @@ export async function speakText(
   }
 }
 
+export async function bargeInVoice(sessionId = 'mobile'): Promise<void> {
+  stopSpeaking()
+  try {
+    await apiRequest('/voice/barge-in', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_id: sessionId, interrupted_at_ms: Date.now() }),
+    })
+  } catch {
+    // local TTS already stopped
+  }
+}
+
 interface InlineVoiceComposerProps {
   onSendTranscript: (text: string) => void
   onCancel: () => void
@@ -279,7 +299,7 @@ export const InlineVoiceComposer: React.FC<InlineVoiceComposerProps> = ({
 
   const streamRef = useRef<MediaStream | null>(null)
   const ctxRef = useRef<AudioContext | null>(null)
-  const procRef = useRef<ScriptProcessorNode | null>(null)
+  const procRef = useRef<AudioNode | null>(null)
   const gainRef = useRef<GainNode | null>(null)
   const srcRef = useRef<MediaStreamAudioSourceNode | null>(null)
   const analyserRef = useRef<AnalyserNode | null>(null)
@@ -287,7 +307,8 @@ export const InlineVoiceComposer: React.FC<InlineVoiceComposerProps> = ({
   const rafRef = useRef<number | null>(null)
   const liveActiveRef = useRef(false)
   const cancelledRef = useRef(false)
-  const languageRef = useRef(getVoicePreferences().language || 'en')
+  const prefsRef = useRef(getVoicePreferences())
+  const languageRef = useRef(prefsRef.current.language || 'en')
 
   const releaseLocalAudio = () => {
     if (rafRef.current !== null) {
@@ -317,24 +338,11 @@ export const InlineVoiceComposer: React.FC<InlineVoiceComposerProps> = ({
     let liveBrowserBusy = false
 
     const startCapture = async () => {
-      // 1. Start host live mic capture on Sunday Core for emulator & low-latency Whistle STT
-      try {
-        const res = await apiRequest(`/voice/live/start?language=${encodeURIComponent(lang)}`, {
-          method: 'POST',
-        })
-        if (!cancelledRef.current && res.ok) {
-          const data = (await res.json()) as { started?: boolean; available?: boolean }
-          if (data.started && data.available) {
-            liveActiveRef.current = true
-            onListeningChange?.(true, 0.25)
-          }
-        }
-      } catch {
-        // Fall through to browser WebAudio capture
-      }
+      let phoneMicCaptured = false
+      const preferPhone = prefsRef.current.preferPhoneMic !== false
 
-      // 2. Also start browser getUserMedia capture when available (silent GainNode avoids echo)
-      if (navigator.mediaDevices?.getUserMedia) {
+      // 1. Prefer phone microphone capture first when available
+      if (preferPhone && navigator.mediaDevices?.getUserMedia) {
         try {
           const stream = await navigator.mediaDevices.getUserMedia({
             audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
@@ -350,25 +358,57 @@ export const InlineVoiceComposer: React.FC<InlineVoiceComposerProps> = ({
           const source = context.createMediaStreamSource(stream)
           const analyser = context.createAnalyser()
           analyser.fftSize = 64
-          const processor = context.createScriptProcessor(4096, 1, 1)
           const silentGain = context.createGain()
           silentGain.gain.value = 0
 
           samplesRef.current = []
-          processor.onaudioprocess = (ev) => {
-            samplesRef.current.push(new Float32Array(ev.inputBuffer.getChannelData(0)))
+          let processorNode: AudioNode | null = null
+          if (
+            typeof AudioWorkletNode !== 'undefined' &&
+            context.audioWorklet &&
+            typeof URL.createObjectURL === 'function'
+          ) {
+            try {
+              const workletCode =
+                'class PcmCap extends AudioWorkletProcessor{process(inputs){const c=inputs[0]?.[0];if(c)this.port.postMessage(new Float32Array(c));return true;}}registerProcessor("sunday-pcm",PcmCap);'
+              const blobUrl = URL.createObjectURL(
+                new Blob([workletCode], { type: 'application/javascript' }),
+              )
+              try {
+                await context.audioWorklet.addModule(blobUrl)
+                const worklet = new AudioWorkletNode(context, 'sunday-pcm')
+                worklet.port.onmessage = (ev) => {
+                  if (ev.data instanceof Float32Array) samplesRef.current.push(ev.data)
+                }
+                processorNode = worklet
+              } finally {
+                URL.revokeObjectURL(blobUrl)
+              }
+            } catch {
+              processorNode = null
+            }
           }
+
+          if (!processorNode) {
+            const legacyProc = context.createScriptProcessor(4096, 1, 1)
+            legacyProc.onaudioprocess = (ev) => {
+              samplesRef.current.push(new Float32Array(ev.inputBuffer.getChannelData(0)))
+            }
+            processorNode = legacyProc
+          }
+
           source.connect(analyser)
-          analyser.connect(processor)
-          processor.connect(silentGain)
+          analyser.connect(processorNode)
+          processorNode.connect(silentGain)
           silentGain.connect(context.destination)
 
           streamRef.current = stream
           ctxRef.current = context
           srcRef.current = source
           analyserRef.current = analyser
-          procRef.current = processor
+          procRef.current = processorNode
           gainRef.current = silentGain
+          phoneMicCaptured = true
           onListeningChange?.(true, 0.2)
 
           const freq = new Uint8Array(analyser.frequencyBinCount)
@@ -391,13 +431,30 @@ export const InlineVoiceComposer: React.FC<InlineVoiceComposerProps> = ({
           }
           rafRef.current = requestAnimationFrame(tick)
         } catch {
-          if (!liveActiveRef.current) {
-            setError('Microphone capture unavailable. Allow mic permission or check Sunday Core host audio.')
-            setStatus('ready')
-          }
+          phoneMicCaptured = false
         }
-      } else if (!liveActiveRef.current) {
-        setError('Microphone capture unavailable in this environment.')
+      }
+
+      // 2. Fallback to host live mic capture on Sunday Core (emulator / desktop mic mode)
+      if (!phoneMicCaptured && !cancelledRef.current) {
+        try {
+          const res = await apiRequest(`/voice/live/start?language=${encodeURIComponent(lang)}`, {
+            method: 'POST',
+          })
+          if (!cancelledRef.current && res.ok) {
+            const data = (await res.json()) as { started?: boolean; available?: boolean }
+            if (data.started && data.available) {
+              liveActiveRef.current = true
+              onListeningChange?.(true, 0.25)
+            }
+          }
+        } catch {
+          // ignore host fallback error
+        }
+      }
+
+      if (!phoneMicCaptured && !liveActiveRef.current && !cancelledRef.current) {
+        setError('Microphone capture unavailable. Allow mic permission or check Sunday Core host audio.')
         setStatus('ready')
       }
 

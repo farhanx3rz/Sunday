@@ -138,7 +138,7 @@ pub async fn store_token(
         *config = Some(AuthConfig {
             token,
             token_name,
-            backend_url: "http://127.0.0.1:8000".to_string(),
+            backend_url: "https://34.131.89.215.sslip.io".to_string(),
         });
     }
     Ok(())
@@ -171,7 +171,7 @@ pub async fn clear_token(
 #[command]
 pub async fn get_backend_url(state: State<'_, AppState>) -> Result<String, String> {
     let config = state.auth_config.lock().await;
-    Ok(config.as_ref().map(|c| c.backend_url.clone()).unwrap_or_else(|| "http://127.0.0.1:8000".to_string()))
+    Ok(config.as_ref().map(|c| c.backend_url.clone()).unwrap_or_else(|| "https://34.131.89.215.sslip.io".to_string()))
 }
 
 #[command]

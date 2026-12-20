@@ -6,6 +6,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
+import io
 import os
 from pathlib import Path
 import sys
@@ -276,8 +277,11 @@ class ScreenCaptureManager:
         now = datetime.now(timezone.utc)
         sid = f"vshot_{uuid4().hex[:12]}"
         out_path = self.captures_dir / f"{sid}.png"
-        img.save(out_path, format="PNG")
-        sha = hashlib.sha256(out_path.read_bytes()).hexdigest()
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        png_bytes = buf.getvalue()
+        out_path.write_bytes(png_bytes)
+        sha = hashlib.sha256(png_bytes).hexdigest()
         dhash = compute_dhash(img)
 
         rec = CaptureRecord(

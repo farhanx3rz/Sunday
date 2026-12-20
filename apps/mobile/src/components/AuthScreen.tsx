@@ -1,9 +1,13 @@
 import React, { useEffect, useState } from 'react'
-import { AlertCircle, CheckCircle2, ChevronDown, ChevronUp, KeyRound, Lock, Server, ShieldCheck } from 'lucide-react'
+import { AlertCircle, CheckCircle2, ChevronDown, ChevronUp, KeyRound, Lock, QrCode, Server, ShieldCheck } from 'lucide-react'
 import { apiClient } from '../api/apiClient'
 import { useSession } from '../api/session'
 import type { PasswordStatusResponse, PasswordUpdateResponse } from '../api/types'
+import { getPendingNativeIntent, subscribeNativeIntents } from '../lib/nativeBridge'
+import { QrScannerModal } from './QrScannerModal'
 import { SundayLogo } from './SundayLogo'
+
+const MOBILE_APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.1.0'
 
 export const AuthScreen: React.FC = () => {
   const { backendUrl, authError, busy, loginWithToken, loginWithPassword, clearError } =
@@ -20,6 +24,28 @@ export const AuthScreen: React.FC = () => {
   const [pwFeedback, setPwFeedback] = useState<string | null>(null)
   const [pwError, setPwError] = useState<string | null>(null)
   const [passwordStatus, setPasswordStatus] = useState<PasswordStatusResponse | null>(null)
+  const [showQrScanner, setShowQrScanner] = useState(false)
+
+  useEffect(() => {
+    const applyPair = (url?: string, pin?: string) => {
+      if (!url) return
+      setUrlInput(url)
+      if (pin) {
+        setPasswordInput(pin)
+        void loginWithPassword(url, pin, { rememberDevice })
+      }
+    }
+    void getPendingNativeIntent().then((pending) => {
+      if (pending?.pairUrl) {
+        applyPair(pending.pairUrl, pending.pairPin)
+      }
+    })
+    return subscribeNativeIntents((ev) => {
+      if (ev.pairUrl) {
+        applyPair(ev.pairUrl, ev.pairPin)
+      }
+    })
+  }, [loginWithPassword, rememberDevice])
 
   useEffect(() => {
     const cleanUrl = urlInput.trim().replace(/\/+$/, '')
@@ -68,8 +94,8 @@ export const AuthScreen: React.FC = () => {
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault()
     const cleanNew = nextPw.trim()
-    if (cleanNew.length < 4) {
-      setPwError('New password must be at least 4 characters long.')
+    if (cleanNew.length < 8) {
+      setPwError('New password must be at least 8 characters long.')
       return
     }
     const cleanUrl = urlInput.trim().replace(/\/+$/, '') || backendUrl
@@ -196,7 +222,7 @@ export const AuthScreen: React.FC = () => {
                 <span className="text-[11px] text-[#f5a623]">
                   {passwordStatus.password_configured
                     ? passwordStatus.quick_pin_active
-                      ? 'Password or PIN'
+                      ? 'Password or 8-digit PIN'
                       : 'Password active'
                     : 'First login sets password'}
                 </span>
@@ -227,14 +253,25 @@ export const AuthScreen: React.FC = () => {
             <span>Remember this phone across app restarts</span>
           </label>
 
-          <button
-            type="submit"
-            disabled={busy || (!passwordInput.trim() && !tokenInput.trim())}
-            className="sunday-btn-primary w-full h-11 rounded-xl text-[14px] flex items-center justify-center gap-2 disabled:opacity-45"
-          >
-            <Lock size={15} strokeWidth={1.5} />
-            <span>{busy ? 'Validating…' : 'Connect'}</span>
-          </button>
+          <div className="flex gap-2">
+            <button
+              type="submit"
+              disabled={busy || (!passwordInput.trim() && !tokenInput.trim())}
+              className="sunday-btn-primary flex-1 h-11 rounded-xl text-[14px] flex items-center justify-center gap-2 disabled:opacity-45"
+            >
+              <Lock size={15} strokeWidth={1.5} />
+              <span>{busy ? 'Validating…' : 'Connect'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowQrScanner(true)}
+              aria-label="Scan QR Code"
+              className="h-11 px-3.5 rounded-xl border border-border bg-secondary hover:bg-[#2a2a2d] text-[13px] font-medium text-foreground flex items-center justify-center gap-1.5 shrink-0"
+            >
+              <QrCode size={15} strokeWidth={1.5} />
+              <span>Scan QR</span>
+            </button>
+          </div>
         </form>
 
         <div className="flex flex-col gap-2.5 pt-2 border-t border-border">
@@ -283,13 +320,13 @@ export const AuthScreen: React.FC = () => {
               />
               <input
                 type="password"
-                aria-label="New Password (min 4 chars)"
+                aria-label="New Password (min 8 chars)"
                 value={nextPw}
                 onChange={(e) => {
                   setPwError(null)
                   setNextPw(e.target.value)
                 }}
-                placeholder="New Password (min 4 chars)"
+                placeholder="New Password (min 8 chars)"
                 className="w-full h-10 rounded-lg border border-border bg-card px-3 text-[13px] text-foreground placeholder:text-muted-foreground focus:border-[rgba(237,237,237,0.3)] focus:outline-none"
                 autoCapitalize="none"
                 autoCorrect="off"
@@ -297,7 +334,7 @@ export const AuthScreen: React.FC = () => {
               {pwError && <div className="text-[12px] text-[#f28b8f]">{pwError}</div>}
               <button
                 type="submit"
-                disabled={pwBusy || nextPw.trim().length < 4}
+                disabled={pwBusy || nextPw.trim().length < 8}
                 className="w-full h-10 rounded-lg bg-secondary hover:bg-[#2a2a2d] border border-border font-medium text-[13px] text-foreground disabled:opacity-45 transition-colors"
               >
                 {pwBusy ? 'Updating…' : 'Update Password'}
@@ -325,8 +362,24 @@ export const AuthScreen: React.FC = () => {
             </label>
           )}
         </div>
+
+        <div className="text-center font-mono text-[10.5px] text-muted-foreground pt-1">
+          Sunday Mobile v{MOBILE_APP_VERSION}
+        </div>
         </div>
       </div>
+
+      {showQrScanner && (
+        <QrScannerModal
+          onClose={() => setShowQrScanner(false)}
+          onPaired={({ url, pin }) => {
+            setShowQrScanner(false)
+            setUrlInput(url)
+            setPasswordInput(pin)
+            void loginWithPassword(url, pin, { rememberDevice })
+          }}
+        />
+      )}
     </div>
   )
 }

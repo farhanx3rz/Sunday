@@ -21,6 +21,8 @@ import {
   KeyRound,
 } from 'lucide-react'
 import { storeToken, getStoredToken, getUserDisplayName, isTauriEnvironment } from './credentialService'
+
+const DESKTOP_APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.1.0'
 import { apiClient } from './services/apiClient'
 import { cn } from './lib/utils'
 import { SundayBrandMark } from './components/Sidebar'
@@ -1176,7 +1178,7 @@ export function AuthPage({
           </Card>
 
           <p className="text-center text-[12px] text-muted-foreground mt-4 font-mono tabular-nums">
-            Sunday v0.1.0 · {backendUrl}
+            Sunday v{DESKTOP_APP_VERSION} · {backendUrl}
           </p>
         </div>
       </div>

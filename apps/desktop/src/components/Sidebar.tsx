@@ -74,6 +74,8 @@ export const SundayBrandMark: React.FC<{ size?: number; tone?: 'local' | 'online
   />
 )
 
+const DESKTOP_APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.1.0'
+
 export const Sidebar: React.FC<SidebarProps> = React.memo(
   ({
     activeSection,
@@ -245,8 +247,13 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
           ) : (
             <div className="flex items-start gap-2.5 rounded-lg bg-card border border-border p-3">
               <span className={cn('mt-1.5 size-1.5 shrink-0 rounded-full', dotClass)} />
-              <div className="min-w-0">
-                <div className="text-[12.5px] font-medium text-foreground truncate">{statusLabel}</div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="text-[12.5px] font-medium text-foreground truncate">{statusLabel}</span>
+                  <span className="font-mono text-[10px] text-muted-foreground shrink-0">
+                    v{DESKTOP_APP_VERSION}
+                  </span>
+                </div>
                 <div className="text-[12px] text-muted-foreground truncate mt-0.5">{statusSub}</div>
               </div>
             </div>

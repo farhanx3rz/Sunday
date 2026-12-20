@@ -648,11 +648,17 @@ class TokenStore:
         name: str = "default",
         ttl_seconds: Optional[int] = None,
         request_id: Optional[str] = None,
+        scope: Optional[str] = None,
     ) -> str:
         """Atomically revoke the old token and generate a new token."""
         async with self._get_loop_lock(self._loop_locks):
             await self.revoke_token_async(name, request_id=request_id)
-            new_token = await self.generate_token_async(name, ttl_seconds, request_id=request_id)
+            new_token = await self.generate_token_async(
+                name,
+                ttl_seconds,
+                scope=scope or "desktop",
+                request_id=request_id,
+            )
             log_token_rotated(name, name, request_id=request_id)
             return new_token
 
@@ -661,9 +667,12 @@ class TokenStore:
         name: str = "default",
         ttl_seconds: Optional[int] = None,
         request_id: Optional[str] = None,
+        scope: Optional[str] = None,
     ) -> str:
         """Synchronous wrapper for rotate_token_async."""
-        return self._run_async(self.rotate_token_async(name, ttl_seconds=ttl_seconds, request_id=request_id))
+        return self._run_async(
+            self.rotate_token_async(name, ttl_seconds=ttl_seconds, request_id=request_id, scope=scope)
+        )
 
     async def list_tokens_async(self) -> dict[str, dict]:
         """List all tokens with metadata (excluding cryptographic hashes)."""

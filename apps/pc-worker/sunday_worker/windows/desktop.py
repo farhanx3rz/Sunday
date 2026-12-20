@@ -20,6 +20,18 @@ except ImportError:
     mss = None  # type: ignore[assignment]
 from PIL import Image
 
+from sunday.autonomy.contracts import (
+    ClipboardInput,
+    ClipboardOutput,
+    GlobalHotkeyInput,
+    GlobalHotkeyOutput,
+    PointerActionInput,
+    PointerActionOutput,
+    WindowManageInput,
+    WindowManageOutput,
+)
+from sunday.autonomy.registry import PHASE7_DESKTOP_TOOL_IDS
+from sunday.core.audit import redact_secrets
 from sunday.desktop.contracts import (
     AutomationBackend,
     ControlScrollDirection,
@@ -82,7 +94,7 @@ def _query_window_dpi_scale(hwnd: Optional[int]) -> float:
 class LocalWindowsDesktopAdapter:
     """Executes allowlisted desktop.* tools exclusively inside the interactive Windows user session."""
 
-    SUPPORTED_TOOLS = set(PHASE5_DESKTOP_TOOL_IDS)
+    SUPPORTED_TOOLS = set(PHASE5_DESKTOP_TOOL_IDS) | set(PHASE7_DESKTOP_TOOL_IDS)
 
     def __init__(
         self,
@@ -98,6 +110,7 @@ class LocalWindowsDesktopAdapter:
         except Exception:
             resolved_roots = [os.getcwd()]
         self.approved_roots = [str(r) for r in resolved_roots]
+        self.autonomy_mode = str(autonomy_mode or "restricted").lower()
         self.staging_dir = Path(staging_dir) if staging_dir else _default_desktop_staging_dir()
         self.staging_dir.mkdir(parents=True, exist_ok=True)
         self.driver = driver or Win32WindowDriver()
@@ -114,6 +127,7 @@ class LocalWindowsDesktopAdapter:
             self.approved_roots = [str(r) for r in _resolve_approved_roots(approved_roots, autonomy_mode=autonomy_mode)]
         except Exception:
             pass
+        self.autonomy_mode = str(autonomy_mode or "restricted").lower()
         if staging_dir is not None:
             self.staging_dir = Path(staging_dir)
             self.staging_dir.mkdir(parents=True, exist_ok=True)
@@ -225,7 +239,8 @@ class LocalWindowsDesktopAdapter:
         if tool_id == "desktop.click_control":
             hwnd = int(arguments["hwnd"])
             backend = AutomationBackend(str(arguments.get("backend") or "auto"))
-            pre_state, _ = capture_window_state(self.driver, hwnd, backend=backend)
+            fast_mode = bool(arguments.get("fast_mode", False))
+            pre_state, _ = capture_window_state(self.driver, hwnd, backend=backend, skip_controls=fast_mode)
             selector = ControlSelector.model_validate(arguments["selector"])
             method = click_control(
                 self.driver,
@@ -240,7 +255,7 @@ class LocalWindowsDesktopAdapter:
                 allow_coordinate_fallback=bool(arguments.get("allow_coordinate_fallback", False)),
                 double_click=bool(arguments.get("double_click", False)),
             )
-            post_state, _ = capture_window_state(self.driver, hwnd, backend=backend)
+            post_state, _ = capture_window_state(self.driver, hwnd, backend=backend, skip_controls=fast_mode)
             return {
                 "clicked": True,
                 "method_used": method,
@@ -254,6 +269,7 @@ class LocalWindowsDesktopAdapter:
         if tool_id == "desktop.fill_control":
             hwnd = int(arguments["hwnd"])
             backend = AutomationBackend(str(arguments.get("backend") or "auto"))
+            fast_mode = bool(arguments.get("fast_mode", False))
             selector = ControlSelector.model_validate(arguments["selector"])
             raw_text = str(arguments["text"])
             method, verified_len, masked = fill_control(
@@ -270,7 +286,7 @@ class LocalWindowsDesktopAdapter:
                 is_sensitive_input=bool(arguments.get("is_sensitive_input", False)),
                 verified_field=bool(arguments.get("verified_field", False)),
             )
-            post_state, _ = capture_window_state(self.driver, hwnd, backend=backend, max_controls=40, max_depth=3)
+            post_state, _ = capture_window_state(self.driver, hwnd, backend=backend, max_controls=40, max_depth=3, skip_controls=fast_mode)
             return {
                 "filled": True,
                 "method_used": method,
@@ -284,6 +300,7 @@ class LocalWindowsDesktopAdapter:
 
         if tool_id == "desktop.send_keys":
             hwnd = int(arguments["hwnd"])
+            fast_mode = bool(arguments.get("fast_mode", False))
             send_window_keys(
                 self.driver,
                 self.focus_guard,
@@ -296,7 +313,7 @@ class LocalWindowsDesktopAdapter:
                 is_shortcut=bool(arguments.get("is_shortcut", True)),
                 verified_field=bool(arguments.get("verified_field", False)),
             )
-            post_state, _ = capture_window_state(self.driver, hwnd)
+            post_state, _ = capture_window_state(self.driver, hwnd, skip_controls=fast_mode)
             return {
                 "sent": True,
                 "focus_lost": False,
@@ -307,6 +324,7 @@ class LocalWindowsDesktopAdapter:
 
         if tool_id == "desktop.scroll_control":
             hwnd = int(arguments["hwnd"])
+            fast_mode = bool(arguments.get("fast_mode", False))
             direction = ControlScrollDirection(str(arguments.get("direction") or "down"))
             amount = int(arguments.get("amount") or 3)
             selector = ControlSelector.model_validate(arguments["selector"]) if arguments.get("selector") else None
@@ -323,7 +341,7 @@ class LocalWindowsDesktopAdapter:
                 expected_process_name=arguments.get("expected_process_name"),
                 binding_token=arguments.get("binding_token"),
             )
-            post_state, _ = capture_window_state(self.driver, hwnd, backend=backend)
+            post_state, _ = capture_window_state(self.driver, hwnd, backend=backend, skip_controls=fast_mode)
             return {
                 "scrolled": True,
                 "direction": direction.value,
@@ -418,7 +436,144 @@ class LocalWindowsDesktopAdapter:
         if tool_id == "desktop.launch_app":
             return self._launch_app(LaunchAppInput.model_validate(arguments))
 
+        if tool_id == "desktop.clipboard":
+            return self._clipboard(ClipboardInput.model_validate(arguments))
+
+        if tool_id == "desktop.window_manage":
+            return self._window_manage(WindowManageInput.model_validate(arguments))
+
+        if tool_id == "desktop.pointer_action":
+            return self._pointer_action(PointerActionInput.model_validate(arguments))
+
+        if tool_id == "desktop.hotkey_global":
+            return self._hotkey_global(GlobalHotkeyInput.model_validate(arguments))
+
         raise ValueError("unregistered tool")
+
+    def _clipboard(self, req: ClipboardInput) -> Dict[str, Any]:
+        if sys.platform != "win32":
+            raise ToolError("platform_unsupported", "desktop.clipboard requires Windows")
+        import win32clipboard
+        import win32con
+
+        if req.action == "get":
+            win32clipboard.OpenClipboard()
+            try:
+                if win32clipboard.IsClipboardFormatAvailable(win32con.CF_UNICODETEXT):
+                    raw = str(win32clipboard.GetClipboardData(win32con.CF_UNICODETEXT) or "")
+                else:
+                    raw = ""
+            finally:
+                win32clipboard.CloseClipboard()
+            truncated = len(raw) > req.max_chars
+            text = redact_secrets(raw[: req.max_chars])
+            return ClipboardOutput(action="get", text=text, length=len(raw), truncated=truncated).model_dump(mode="json")
+
+        if req.text is None:
+            raise ToolError("validation_error", "desktop.clipboard set requires 'text'")
+        win32clipboard.OpenClipboard()
+        try:
+            win32clipboard.EmptyClipboard()
+            win32clipboard.SetClipboardData(win32con.CF_UNICODETEXT, req.text)
+        finally:
+            win32clipboard.CloseClipboard()
+        return ClipboardOutput(
+            action="set",
+            text=redact_secrets(req.text[:256]),
+            length=len(req.text),
+            truncated=False,
+        ).model_dump(mode="json")
+
+    def _window_manage(self, req: WindowManageInput) -> Dict[str, Any]:
+        if sys.platform != "win32":
+            raise ToolError("platform_unsupported", "desktop.window_manage requires Windows")
+        import win32con
+        import win32gui
+
+        ident = verify_window_binding(
+            self.driver,
+            req.hwnd,
+            expected_pid=req.expected_pid,
+            expected_process_name=req.expected_process_name,
+            binding_token=req.binding_token,
+        )
+        if req.action == "minimize":
+            win32gui.ShowWindow(req.hwnd, win32con.SW_MINIMIZE)
+        elif req.action == "maximize":
+            win32gui.ShowWindow(req.hwnd, win32con.SW_MAXIMIZE)
+        elif req.action == "restore":
+            win32gui.ShowWindow(req.hwnd, win32con.SW_RESTORE)
+        elif req.action == "close":
+            win32gui.PostMessage(req.hwnd, win32con.WM_CLOSE, 0, 0)
+            return WindowManageOutput(hwnd=req.hwnd, action="close", applied=True, window=None).model_dump(mode="json")
+        elif req.action == "move_resize":
+            nx = req.x if req.x is not None else ident.rect.left
+            ny = req.y if req.y is not None else ident.rect.top
+            nw = req.width if req.width is not None else ident.rect.width
+            nh = req.height if req.height is not None else ident.rect.height
+            win32gui.MoveWindow(req.hwnd, int(nx), int(ny), int(nw), int(nh), True)
+
+        updated_ident = self.driver.get_window_identity(req.hwnd)
+        return WindowManageOutput(
+            hwnd=req.hwnd,
+            action=req.action,
+            applied=True,
+            window=updated_ident,
+        ).model_dump(mode="json")
+
+    def _pointer_action(self, req: PointerActionInput) -> Dict[str, Any]:
+        if sys.platform != "win32":
+            raise ToolError("platform_unsupported", "desktop.pointer_action requires Windows")
+        ident = self.focus_guard.assert_window_focused(
+            req.hwnd,
+            expected_pid=req.expected_pid,
+            expected_process_name=req.expected_process_name,
+            binding_token=req.binding_token,
+            tool_id="desktop.pointer_action",
+        )
+        r = ident.rect
+        if not (r.left <= req.x <= r.right and r.top <= req.y <= r.bottom):
+            raise ToolError("out_of_window_bounds", f"Point ({req.x}, {req.y}) outside window rect")
+        if req.action == "drag":
+            if req.to_x is None or req.to_y is None:
+                raise ToolError("validation_error", "desktop.pointer_action drag requires to_x and to_y")
+            if not (r.left <= req.to_x <= r.right and r.top <= req.to_y <= r.bottom):
+                raise ToolError("out_of_window_bounds", f"Target ({req.to_x}, {req.to_y}) outside window rect")
+
+        import pywinauto.mouse
+
+        if req.action == "right_click":
+            pywinauto.mouse.right_click(coords=(int(req.x), int(req.y)))
+        elif req.action == "middle_click":
+            pywinauto.mouse.click(button="middle", coords=(int(req.x), int(req.y)))
+        elif req.action == "double_click":
+            pywinauto.mouse.double_click(button="left", coords=(int(req.x), int(req.y)))
+        elif req.action == "move":
+            pywinauto.mouse.move(coords=(int(req.x), int(req.y)))
+        elif req.action == "drag":
+            pywinauto.mouse.press(button="left", coords=(int(req.x), int(req.y)))
+            pywinauto.mouse.move(coords=(int(req.to_x), int(req.to_y)))
+            pywinauto.mouse.release(button="left", coords=(int(req.to_x), int(req.to_y)))
+        return PointerActionOutput(
+            hwnd=req.hwnd,
+            action=req.action,
+            performed=True,
+            x=req.x,
+            y=req.y,
+        ).model_dump(mode="json")
+
+    def _hotkey_global(self, req: GlobalHotkeyInput) -> Dict[str, Any]:
+        if self.autonomy_mode != "full_autonomy" and os.environ.get("SUNDAY_AUTONOMY_MODE", "").lower() != "full_autonomy":
+            raise ToolError("permission_denied", "desktop.hotkey_global requires Full Autonomy mode")
+        low = req.keys.lower().replace(" ", "")
+        if "ctrl+alt+del" in low or "^%{delete}" in low:
+            raise ToolError("permission_denied", "Blocked dangerous OS keystroke sequence: ctrl+alt+del")
+        if sys.platform != "win32":
+            raise ToolError("platform_unsupported", "desktop.hotkey_global requires Windows")
+        import pywinauto.keyboard
+
+        pywinauto.keyboard.send_keys(req.keys)
+        return GlobalHotkeyOutput(keys=req.keys, sent=True).model_dump(mode="json")
 
     @staticmethod
     def _resolve_launch_app_executable(app_name: str) -> tuple[str, str]:

@@ -140,7 +140,7 @@ def test_a1_b1_b2_a2_and_permission_broker_security_gates(tmp_path: Path, monkey
 
     # 2. PermissionBroker rejects revoked/rejected receipts explicitly (no fallthrough) and respects A1 kill-switch
     reg = create_default_tool_registry()
-    assert len(reg.list_tools(include_disabled=True)) == 66
+    assert len(reg.list_tools(include_disabled=True)) == 96
     app_store = ApprovalStore()
     broker = PermissionBroker(reg, app_store, autonomy_ledger=a1)
     tid = uuid.uuid4()

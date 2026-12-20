@@ -1582,7 +1582,7 @@ async def test_scenario5_optimizations_single_uia_crawl_cached_dom_parallel_dag_
 
         # Compact catalog across all registered tools stays concise
         catalog_prompt = ctrl._build_live_tool_catalog_prompt()
-        assert len(catalog_prompt) < 4800
+        assert len(catalog_prompt) < 6000
         assert "browser.open_url(" in catalog_prompt
         assert "desktop.click_control(" in catalog_prompt
         assert "vision.ground_element(" in catalog_prompt

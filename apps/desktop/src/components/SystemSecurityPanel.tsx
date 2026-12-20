@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import {
   Activity,
+  Copy,
   KeyRound,
   Lock,
   LockOpen,
@@ -9,6 +10,7 @@ import {
   ShieldAlert,
   ShieldCheck,
 } from 'lucide-react'
+import { buildPairingUri, QrCodeSvg } from '../lib/qrCode'
 import { cn } from '../lib/utils'
 import { apiClient } from '../services/apiClient'
 import type {
@@ -74,6 +76,8 @@ interface SystemSecurityPanelProps {
   onRotateDeviceCredential?: (deviceId: string) => void
   onLogout: () => void
 }
+
+const DESKTOP_APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.1.0'
 
 export const SystemSecurityPanel: React.FC<SystemSecurityPanelProps> = ({
   authenticated,
@@ -697,14 +701,14 @@ export const SystemSecurityPanel: React.FC<SystemSecurityPanelProps> = ({
                       if (passwordFeedback) setPasswordFeedback(null)
                       if (passwordError) setPasswordError(null)
                     }}
-                    placeholder="Set or change Sunday password (min 4 chars)"
+                    placeholder="Set or change Sunday password (min 8 chars)"
                     disabled={!authenticated || savingPassword}
                     className="flex-1"
                   />
                   <Button
                     type="submit"
                     variant="default"
-                    disabled={!authenticated || savingPassword || newPassword.trim().length < 4}
+                    disabled={!authenticated || savingPassword || newPassword.trim().length < 8}
                     className="shrink-0"
                   >
                     {savingPassword ? 'Saving…' : 'Save Password'}
@@ -725,7 +729,7 @@ export const SystemSecurityPanel: React.FC<SystemSecurityPanelProps> = ({
               <div className="flex flex-col gap-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <div>
-                    <div className="text-[12.5px] font-medium text-foreground">6-Digit Phone Quick PIN</div>
+                    <div className="text-[12.5px] font-medium text-foreground">8-Digit Phone Quick PIN</div>
                     <p className="text-[12px] text-muted-foreground">
                       One-time 5-minute code to sign in a phone using the same Sunday account.
                     </p>
@@ -737,17 +741,40 @@ export const SystemSecurityPanel: React.FC<SystemSecurityPanelProps> = ({
                     disabled={!authenticated || generatingPin}
                     className="shrink-0"
                   >
-                    {generatingPin ? 'Generating…' : 'Generate 6-Digit PIN'}
+                    {generatingPin ? 'Generating…' : 'Generate 8-Digit PIN'}
                   </Button>
                 </div>
                 {quickPinInfo && (
-                  <Alert variant="online" className="font-mono text-[12px] flex flex-col gap-1">
+                  <Alert variant="online" className="font-mono text-[12px] flex flex-col gap-2">
                     <div className="flex items-center justify-between">
                       <span>Quick PIN ({Math.round(quickPinInfo.expires_in_seconds / 60)}m TTL)</span>
                       <span className="text-base font-semibold tracking-[0.2em] text-positive tabular-nums">
                         {quickPinInfo.pin}
                       </span>
                     </div>
+                    {(() => {
+                      const pairUrl = quickPinInfo.lan_urls?.[0] || backendUrl || 'http://127.0.0.1:8000'
+                      const uri = buildPairingUri(pairUrl, quickPinInfo.pin)
+                      return (
+                        <div className="flex items-center gap-3 pt-1">
+                          <QrCodeSvg value={uri} size={112} label="Phone Pairing QR Code" />
+                          <div className="flex flex-col gap-1.5 min-w-0">
+                            <span className="text-[11px] text-muted-foreground">
+                              Scan from Sunday Mobile to pair automatically
+                            </span>
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="sm"
+                              onClick={() => void navigator.clipboard?.writeText(uri)}
+                              className="w-fit gap-1.5 text-[11px]"
+                            >
+                              <Copy size={12} /> Copy Pairing Link
+                            </Button>
+                          </div>
+                        </div>
+                      )
+                    })()}
                     {quickPinInfo.lan_urls?.length > 0 && (
                       <div className="text-[11.5px] text-muted-foreground break-all">
                         URLs: {quickPinInfo.lan_urls.join(' · ')}
@@ -755,6 +782,9 @@ export const SystemSecurityPanel: React.FC<SystemSecurityPanelProps> = ({
                     )}
                   </Alert>
                 )}
+                <div className="text-[11px] font-mono text-muted-foreground pt-1">
+                  Sunday Desktop v{DESKTOP_APP_VERSION}
+                </div>
               </div>
             </div>
           </Card>

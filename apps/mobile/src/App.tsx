@@ -1,11 +1,22 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { AudioLines, Bell, User } from 'lucide-react'
+import { AudioLines, Bell, RefreshCw, Share2, User, WifiOff, X } from 'lucide-react'
+import { apiClient } from './api/apiClient'
 import { SessionProvider, useSession } from './api/session'
 import type { MobileSubView, MobileTab } from './api/types'
 import { ApprovalsSheet } from './components/ApprovalsSheet'
 import { AuthScreen } from './components/AuthScreen'
 import { BottomNav } from './components/BottomNav'
+import { FingerprintLockGate } from './components/FingerprintLockGate'
 import { SundayLogo } from './components/SundayLogo'
+import {
+  getPendingNativeIntent,
+  isFingerprintLockEnabled,
+  requestNotificationPermission,
+  showLocalNotification,
+  subscribeNativeIntents,
+  triggerHaptic,
+  type NativeSharePayload,
+} from './lib/nativeBridge'
 import { ChatScreen } from './screens/ChatScreen'
 import { DevicesScreen } from './screens/DevicesScreen'
 import { HomeScreen } from './screens/HomeScreen'
@@ -14,41 +25,161 @@ import { SettingsScreen } from './screens/SettingsScreen'
 import { TasksScreen } from './screens/TasksScreen'
 import { SundayStoreProvider, useSundayStore } from './state/store'
 
+const NOTIFS_PREF_KEY = 'sunday_mobile_notifications_enabled'
+
 export const MobileShell: React.FC = () => {
-  const { authenticated, connectionState } = useSession()
-  const { systemStatus, pendingApprovals, recentEvents } = useSundayStore()
+  const { authenticated, hydrating, connectionState, logout } = useSession()
+  const {
+    systemStatus,
+    devices,
+    pendingApprovals,
+    recentEvents,
+    pendingOfflineMode,
+    reconcile,
+  } = useSundayStore()
   const [activeTab, setActiveTab] = useState<MobileTab>('home')
   const [subView, setSubView] = useState<MobileSubView>(null)
-  const [notificationsEnabled, setNotificationsEnabled] = useState(false)
+  const [notificationsEnabled, setNotificationsEnabled] = useState<boolean>(() => {
+    try {
+      return window.localStorage?.getItem(NOTIFS_PREF_KEY) === '1'
+    } catch {
+      return false
+    }
+  })
+  const [fingerprintLocked, setFingerprintLocked] = useState<boolean>(() =>
+    isFingerprintLockEnabled(),
+  )
+  const [sharedPayload, setSharedPayload] = useState<NativeSharePayload | null>(null)
+  const [shareBusy, setShareBusy] = useState(false)
   const lastNotifiedEventRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    if (!authenticated) {
+      setFingerprintLocked(false)
+      return
+    }
+    if (isFingerprintLockEnabled()) {
+      setFingerprintLocked(true)
+    }
+    const onVisChange = () => {
+      if (document.visibilityState === 'visible' && isFingerprintLockEnabled()) {
+        setFingerprintLocked(true)
+      }
+    }
+    document.addEventListener('visibilitychange', onVisChange)
+    return () => document.removeEventListener('visibilitychange', onVisChange)
+  }, [authenticated])
+
+  useEffect(() => {
+    const handleNative = (payload: { share?: NativeSharePayload; action?: string }) => {
+      if (payload.share) {
+        setSharedPayload(payload.share)
+      }
+      if (payload.action === 'voice') {
+        setSubView(null)
+        setActiveTab('sunday')
+        window.dispatchEvent(new CustomEvent('sunday:open-voice'))
+      } else if (payload.action === 'chat') {
+        setSubView(null)
+        setActiveTab('sunday')
+      } else if (payload.action === 'approvals') {
+        setSubView('approvals')
+      } else if (payload.action === 'offline-lock') {
+        setSubView(null)
+        setActiveTab('settings')
+      }
+    }
+    void getPendingNativeIntent().then((pending) => {
+      if (pending) handleNative(pending)
+    })
+    return subscribeNativeIntents(handleNative)
+  }, [])
 
   useEffect(() => {
     if (!notificationsEnabled || recentEvents.length === 0) return
     const latest = recentEvents[0]
     if (latest.id === lastNotifiedEventRef.current) return
     lastNotifiedEventRef.current = latest.id
-    if (
-      typeof Notification !== 'undefined' &&
-      Notification.permission === 'granted' &&
-      ['task.completed', 'task.failed', 'task.approval_requested'].includes(latest.type)
-    ) {
-      new Notification('Sunday Update', {
-        body: `${latest.type.replace('task.', 'Task ')} — open Sunday to view details.`,
-      })
+    if (['task.completed', 'task.failed', 'task.approval_requested'].includes(latest.type)) {
+      void showLocalNotification(
+        'Sunday Update',
+        `${latest.type.replace('task.', 'Task ')} — open Sunday to view details.`,
+      )
     }
   }, [recentEvents, notificationsEnabled])
 
   const handleToggleNotifications = async () => {
     if (notificationsEnabled) {
       setNotificationsEnabled(false)
+      try {
+        window.localStorage?.removeItem(NOTIFS_PREF_KEY)
+      } catch {
+        // ignore
+      }
       return
     }
-    if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
-      const perm = await Notification.requestPermission()
-      if (perm === 'granted') setNotificationsEnabled(true)
-    } else if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+    const granted = await requestNotificationPermission()
+    if (granted) {
       setNotificationsEnabled(true)
+      try {
+        window.localStorage?.setItem(NOTIFS_PREF_KEY, '1')
+      } catch {
+        // ignore
+      }
+      const activeDev = devices.find((d) => !d.revoked)
+      if (activeDev) {
+        void apiClient
+          .postJson(`/devices/${activeDev.id}/push-subscription`, {
+            platform: 'android',
+            endpoint_or_token: `local-android:${activeDev.id}`,
+          })
+          .catch(() => undefined)
+      }
     }
+  }
+
+  const handleSendShareToChat = () => {
+    if (!sharedPayload) return
+    const text = [sharedPayload.subject, sharedPayload.text].filter(Boolean).join('\n')
+    setSubView(null)
+    setActiveTab('sunday')
+    window.setTimeout(() => {
+      window.dispatchEvent(
+        new CustomEvent('sunday:shared-chat', {
+          detail: {
+            text,
+            imageBase64: sharedPayload.imageBase64,
+            mimeType: sharedPayload.mimeType,
+          },
+        }),
+      )
+    }, 50)
+    setSharedPayload(null)
+  }
+
+  const handleSaveShareToMemory = async () => {
+    if (!sharedPayload) return
+    const content = [sharedPayload.subject, sharedPayload.text].filter(Boolean).join(' — ').trim()
+    if (!content) {
+      setSharedPayload(null)
+      return
+    }
+    setShareBusy(true)
+    try {
+      await apiClient.postJson('/memory/items', { content, memory_type: 'semantic' })
+      triggerHaptic('success')
+      setSharedPayload(null)
+    } finally {
+      setShareBusy(false)
+    }
+  }
+
+  if (hydrating) {
+    return (
+      <div className="min-h-full bg-background text-foreground flex items-center justify-center">
+        <span className="font-mono text-xs text-muted-foreground">Restoring Sunday session…</span>
+      </div>
+    )
   }
 
   if (!authenticated) {
@@ -145,6 +276,81 @@ export const MobileShell: React.FC = () => {
             : 'flex-1 overflow-x-hidden mx-auto w-full max-w-md px-4 pt-3 pb-[calc(5.25rem+env(safe-area-inset-bottom,0px))]'
         }
       >
+        {(connectionState === 'offline' ||
+          connectionState === 'disconnected' ||
+          connectionState === 'reconnecting') && (
+          <div
+            role="status"
+            data-testid="offline-banner"
+            className="mb-2.5 rounded-xl border border-[#f5a623]/35 bg-[#f5a623]/10 px-3 py-2 flex items-center justify-between gap-2 text-[11.5px]"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <WifiOff size={14} className="text-[#f5a623] shrink-0" />
+              <span className="text-foreground truncate">
+                {connectionState === 'offline'
+                  ? 'Device offline'
+                  : connectionState === 'reconnecting'
+                    ? 'Reconnecting to Sunday Core…'
+                    : 'Sunday Core unreachable'}
+                {pendingOfflineMode ? ` · Queued: ${pendingOfflineMode.toUpperCase()}` : ''}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void reconcile()}
+              className="px-2.5 py-1 rounded-lg border border-[#f5a623]/40 bg-background/70 font-mono text-[10.5px] text-[#f5a623] inline-flex items-center gap-1 shrink-0"
+            >
+              <RefreshCw size={11} /> Reconnect
+            </button>
+          </div>
+        )}
+
+        {sharedPayload && (
+          <div
+            role="dialog"
+            aria-label="Shared to Sunday"
+            className="mb-3 rounded-xl border border-[#87ceff]/35 bg-card p-3 space-y-2"
+          >
+            <div className="flex items-center justify-between">
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#87ceff]">
+                <Share2 size={14} /> Shared to Sunday
+              </span>
+              <button
+                type="button"
+                onClick={() => setSharedPayload(null)}
+                aria-label="Dismiss shared item"
+                className="text-muted-foreground hover:text-foreground"
+              >
+                <X size={14} />
+              </button>
+            </div>
+            {(sharedPayload.subject || sharedPayload.text) && (
+              <div className="text-xs text-foreground line-clamp-3">
+                {sharedPayload.subject ? `${sharedPayload.subject}: ` : ''}
+                {sharedPayload.text || ''}
+              </div>
+            )}
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={handleSendShareToChat}
+                className="flex-1 h-9 rounded-lg bg-foreground text-background text-xs font-medium"
+              >
+                Send to Chat
+              </button>
+              {sharedPayload.text && (
+                <button
+                  type="button"
+                  disabled={shareBusy}
+                  onClick={() => void handleSaveShareToMemory()}
+                  className="flex-1 h-9 rounded-lg border border-border bg-secondary text-foreground text-xs font-medium disabled:opacity-50"
+                >
+                  {shareBusy ? 'Saving…' : 'Save to Memory'}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
         <div
           hidden={!isChatVisible}
           aria-hidden={!isChatVisible}
@@ -186,6 +392,16 @@ export const MobileShell: React.FC = () => {
         onSelect={selectTab}
         pendingApprovalsCount={pendingApprovals.length}
       />
+
+      {fingerprintLocked && (
+        <FingerprintLockGate
+          onUnlocked={() => setFingerprintLocked(false)}
+          onSignOut={() => {
+            setFingerprintLocked(false)
+            void logout()
+          }}
+        />
+      )}
     </div>
   )
 }

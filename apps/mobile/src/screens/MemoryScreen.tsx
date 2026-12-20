@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
-import { Brain, Check, Cpu, Database, List, Pencil, Plus, RefreshCw, Search, Trash2, X } from 'lucide-react'
+import { Brain, Check, Cpu, Database, Download, History, List, Pencil, Plus, RefreshCw, Search, Trash2, X } from 'lucide-react'
 import { apiClient } from '../api/apiClient'
 import { useSession } from '../api/session'
 import type { MemoryGraphNode, MemoryGraphResponse, MemoryItem } from '../api/types'
@@ -15,7 +15,15 @@ interface ProfileResponse {
   project_summaries?: Record<string, string>
 }
 
-type MemoryViewMode = 'atlas' | 'list' | 'hermes'
+type MemoryViewMode = 'atlas' | 'list' | 'hermes' | 'sessions'
+
+interface SessionRecallHit {
+  session_id?: string
+  role?: string
+  content?: string
+  summary?: string
+  created_at?: string
+}
 
 function inferHubForType(memType: string): string {
   const t = memType.toLowerCase()
@@ -52,6 +60,12 @@ export const MemoryScreen: React.FC<MemoryScreenProps> = ({ onClose }) => {
     scratchpad: '',
   })
   const [hermesSavingKey, setHermesSavingKey] = useState<string | null>(null)
+  const [sessionQuery, setSessionQuery] = useState('')
+  const [sessionHits, setSessionHits] = useState<SessionRecallHit[]>([])
+  const [sessionSearching, setSessionSearching] = useState(false)
+  const [sessionSummaries, setSessionSummaries] = useState<Record<string, string>>({})
+  const [exportingMd, setExportingMd] = useState(false)
+  const [exportFeedback, setExportFeedback] = useState<string | null>(null)
 
   const loadMemory = useCallback(
     async (search = query, memType = typeFilter) => {
@@ -174,6 +188,77 @@ export const MemoryScreen: React.FC<MemoryScreenProps> = ({ onClose }) => {
     }
   }
 
+  const handleSearchSessions = async (e?: React.FormEvent) => {
+    e?.preventDefault()
+    const clean = sessionQuery.trim()
+    if (!clean) return
+    setSessionSearching(true)
+    setError(null)
+    try {
+      const res = await apiClient.getJson<{ results?: SessionRecallHit[] }>(
+        `/memory/sessions/search?q=${encodeURIComponent(clean)}&limit=15`,
+      )
+      setSessionHits(res.results ?? [])
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Session search failed.')
+    } finally {
+      setSessionSearching(false)
+    }
+  }
+
+  const handleSummarizeSession = async (sessionId: string) => {
+    setError(null)
+    try {
+      const res = await apiClient.getJson<{ summary?: string }>(
+        `/memory/sessions/${encodeURIComponent(sessionId)}/summary`,
+      )
+      setSessionSummaries((prev) => ({
+        ...prev,
+        [sessionId]: res.summary || 'No summary available.',
+      }))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to summarize session.')
+    }
+  }
+
+  const handleExportMarkdown = async () => {
+    setExportingMd(true)
+    setExportFeedback(null)
+    setError(null)
+    try {
+      const res = await apiClient.getJson<{
+        available?: boolean
+        user_md?: string
+        memory_md?: string
+        daily_md?: string
+      }>('/memory/export/markdown')
+      const md = [
+        res.user_md ? `# USER.md\n${res.user_md}` : '',
+        res.memory_md ? `# MEMORY.md\n${res.memory_md}` : '',
+        res.daily_md ? `# DAILY.md\n${res.daily_md}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n\n')
+      if (!md) {
+        setExportFeedback('No memory content to export yet.')
+        return
+      }
+      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+        await navigator.share({ title: 'Sunday Memory Export', text: md }).catch(() => undefined)
+        setExportFeedback('Memory Markdown shared.')
+      } else if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(md)
+        setExportFeedback('Memory Markdown copied to clipboard.')
+      } else {
+        setExportFeedback('Memory Markdown exported.')
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to export Markdown.')
+    } finally {
+      setExportingMd(false)
+    }
+  }
+
   const atlasModel = useMemo(() => {
     const resolvedName = graph?.user_name || tokenName || 'Sunday'
     const allNodes = graph?.nodes ?? []
@@ -260,6 +345,16 @@ export const MemoryScreen: React.FC<MemoryScreenProps> = ({ onClose }) => {
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
+            onClick={() => void handleExportMarkdown()}
+            disabled={exportingMd}
+            aria-label="Export memory markdown"
+            className="sunday-btn-secondary min-h-[44px] px-2.5 rounded-xl font-mono text-[11px] inline-flex items-center gap-1 disabled:opacity-50"
+          >
+            <Download size={12} className="text-online" />
+            <span>Export</span>
+          </button>
+          <button
+            type="button"
             onClick={() => void handleCognify()}
             disabled={cognifying}
             className="sunday-btn-secondary min-h-[44px] px-3 rounded-xl font-mono text-[11px] inline-flex items-center gap-1.5 disabled:opacity-50"
@@ -277,8 +372,14 @@ export const MemoryScreen: React.FC<MemoryScreenProps> = ({ onClose }) => {
         </div>
       </div>
 
-      {/* View Mode Segmented Control: Atlas | List | Hermes */}
-      <div className="rounded-xl border border-border bg-card p-1 grid grid-cols-3 gap-1" role="group" aria-label="Memory view mode">
+      {exportFeedback && (
+        <div className="rounded-xl border border-[#4cc38a]/35 bg-[#4cc38a]/12 px-3 py-2 text-xs text-[#4cc38a]">
+          {exportFeedback}
+        </div>
+      )}
+
+      {/* View Mode Segmented Control: Atlas | List | Hermes | Sessions */}
+      <div className="rounded-xl border border-border bg-card p-1 grid grid-cols-4 gap-1" role="group" aria-label="Memory view mode">
         <button
           type="button"
           onClick={() => setViewMode('atlas')}
@@ -315,9 +416,78 @@ export const MemoryScreen: React.FC<MemoryScreenProps> = ({ onClose }) => {
           <Brain size={12} className={viewMode === 'hermes' ? 'text-online' : ''} />
           <span>Hermes</span>
         </button>
+        <button
+          type="button"
+          onClick={() => setViewMode('sessions')}
+          className={`min-h-[44px] rounded-lg font-mono text-[11px] flex items-center justify-center gap-1.5 transition-colors ${
+            viewMode === 'sessions'
+              ? 'bg-secondary border border-white/[0.14] text-foreground font-medium'
+              : 'text-muted-foreground'
+          }`}
+        >
+          <History size={12} className={viewMode === 'sessions' ? 'text-accent' : ''} />
+          <span>Sessions</span>
+        </button>
       </div>
 
-      {viewMode === 'hermes' ? (
+      {viewMode === 'sessions' ? (
+        <div className="space-y-3" data-testid="mobile-session-recall">
+          <form onSubmit={(e) => void handleSearchSessions(e)} className="flex gap-2">
+            <input
+              type="text"
+              value={sessionQuery}
+              onChange={(e) => setSessionQuery(e.target.value)}
+              placeholder="Search past conversations..."
+              aria-label="Search past conversations"
+              className="flex-1 min-h-[42px] rounded-xl border border-white/[0.1] bg-black/45 px-3 text-sm text-foreground placeholder:text-muted-foreground focus:border-white/[0.25] focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={sessionSearching || !sessionQuery.trim()}
+              className="sunday-btn-secondary min-h-[42px] px-4 rounded-xl font-mono text-xs disabled:opacity-45"
+            >
+              {sessionSearching ? 'Searching…' : 'Recall'}
+            </button>
+          </form>
+
+          {sessionHits.length === 0 ? (
+            <div className="rounded-2xl border border-border bg-card p-6 text-center text-xs text-muted-foreground">
+              {sessionSearching ? 'Searching session recall…' : 'Search past conversation turns by topic or keyword.'}
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {sessionHits.map((hit, idx) => {
+                const sid = hit.session_id || `session-${idx}`
+                return (
+                  <div key={`${sid}-${idx}`} className="rounded-2xl border border-border bg-card p-3.5 space-y-2">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="font-mono text-online uppercase">{hit.role || 'turn'}</span>
+                      {hit.session_id && (
+                        <button
+                          type="button"
+                          onClick={() => void handleSummarizeSession(hit.session_id!)}
+                          className="font-mono text-[10.5px] text-accent hover:underline"
+                        >
+                          Summarize
+                        </button>
+                      )}
+                    </div>
+                    <div className="text-[13px] text-foreground/90 leading-relaxed break-words">
+                      {hit.content || hit.summary || ''}
+                    </div>
+                    {hit.session_id && sessionSummaries[hit.session_id] && (
+                      <div className="rounded-lg border border-border bg-background p-2 text-[11.5px] text-muted-foreground">
+                        <span className="font-mono text-[10px] text-foreground block mb-0.5">Session Summary</span>
+                        {sessionSummaries[hit.session_id]}
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </div>
+      ) : viewMode === 'hermes' ? (
         <div className="space-y-3" data-testid="mobile-hermes-blocks">
           {[
             { key: 'human', title: 'Human Block', desc: 'Core owner identity & facts.' },

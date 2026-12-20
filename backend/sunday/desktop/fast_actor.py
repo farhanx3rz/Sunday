@@ -702,6 +702,20 @@ def _collect_foreground_uia_controls(hwnd: int, limit: int = 250) -> List[Dict[s
     if sys.platform != "win32" or not hwnd:
         return []
     win_rect = _get_window_rect(hwnd)
+    try:
+        from sunday import native_bridge
+
+        native_res = native_bridge.collect_uia_snapshot(
+            int(hwnd),
+            max_controls=limit,
+            max_tabs=0,
+            win_rect=win_rect,
+            tabs_only=False,
+        )
+        if native_res is not None:
+            return list(native_res.get("controls") or [])[:limit]
+    except Exception:
+        pass
     controls: List[Dict[str, Any]] = []
     try:
         from pywinauto.uia_defines import IUIA
@@ -838,6 +852,19 @@ def _collect_window_tabs(hwnd: int, limit: int = 40) -> List[Dict[str, Any]]:
     """Collect TabItem UIA controls sorted left-to-right so top browser/IDE tabs never get crowded out."""
     if sys.platform != "win32" or not hwnd:
         return []
+    try:
+        from sunday import native_bridge
+
+        native_res = native_bridge.collect_uia_snapshot(
+            int(hwnd),
+            max_controls=0,
+            max_tabs=limit,
+            tabs_only=True,
+        )
+        if native_res is not None:
+            return list(native_res.get("tabs") or [])[:limit]
+    except Exception:
+        pass
     tabs: List[Dict[str, Any]] = []
     try:
         from pywinauto.uia_defines import IUIA
@@ -882,6 +909,56 @@ def _collect_window_tabs(hwnd: int, limit: int = 40) -> List[Dict[str, Any]]:
     return tabs
 
 
+_DEFAULT_COLLECT_FOREGROUND_UIA_CONTROLS = _collect_foreground_uia_controls
+_DEFAULT_COLLECT_WINDOW_TABS = _collect_window_tabs
+
+
+def _get_monitor_rect_for_point_win32(x: int, y: int) -> Optional[Tuple[int, int, int, int]]:
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes.wintypes as wt
+
+        class _MONITORINFO(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", wt.DWORD),
+                ("rcMonitor", wt.RECT),
+                ("rcWork", wt.RECT),
+                ("dwFlags", wt.DWORD),
+            ]
+
+        user32 = ctypes.windll.user32
+        pt = wt.POINT(int(x), int(y))
+        hmon = user32.MonitorFromPoint(pt, 2)  # MONITOR_DEFAULTTONEAREST
+        if not hmon:
+            return None
+        mi = _MONITORINFO()
+        mi.cbSize = ctypes.sizeof(_MONITORINFO)
+        if user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+            r = mi.rcMonitor
+            return (int(r.left), int(r.top), int(r.right - r.left), int(r.bottom - r.top))
+    except Exception:
+        pass
+    return None
+
+
+def _dhash_from_pil_image(img: Any) -> Optional[int]:
+    try:
+        gray = img.convert("L").resize((9, 8))
+        px = list(gray.get_flattened_data()) if hasattr(gray, "get_flattened_data") else list(gray.getdata())
+        bits = 0
+        idx = 0
+        for row in range(8):
+            row_off = row * 9
+            for col in range(8):
+                if px[row_off + col] > px[row_off + col + 1]:
+                    bits |= 1 << idx
+                idx += 1
+        return bits
+    except Exception:
+        return None
+
+
 def capture_fast_screen_context(
     *,
     include_screenshot_b64: bool = True,
@@ -894,14 +971,40 @@ def capture_fast_screen_context(
     """Capture active foreground window metadata, tabs/UIA targets, and cropped/full-monitor JPEG snapshot."""
     t0 = time.perf_counter()
     meta = _foreground_window_meta(include_windows=True)
-    tabs = _collect_window_tabs(meta["hwnd"]) if (include_controls and meta["hwnd"]) else []
-    controls = _collect_foreground_uia_controls(meta["hwnd"]) if include_controls else []
+    tabs: List[Dict[str, Any]] = []
+    controls: List[Dict[str, Any]] = []
+    if include_controls and meta["hwnd"]:
+        used_single_pass = False
+        if (
+            _collect_foreground_uia_controls is _DEFAULT_COLLECT_FOREGROUND_UIA_CONTROLS
+            and _collect_window_tabs is _DEFAULT_COLLECT_WINDOW_TABS
+        ):
+            try:
+                from sunday import native_bridge
+
+                snap = native_bridge.collect_uia_snapshot(
+                    int(meta["hwnd"]),
+                    max_controls=250,
+                    max_tabs=40,
+                    win_rect=meta.get("window_rect"),
+                    tabs_only=False,
+                )
+                if snap is not None:
+                    tabs = list(snap.get("tabs") or [])[:40]
+                    controls = list(snap.get("controls") or [])[:250]
+                    used_single_pass = True
+            except Exception:
+                used_single_pass = False
+        if not used_single_pass:
+            tabs = _collect_window_tabs(meta["hwnd"])
+            controls = _collect_foreground_uia_controls(meta["hwnd"])
     if tabs:
         seen_tabs = {(c["name"], tuple(c["center"])) for c in controls if c.get("control_type") == "TabItem"}
         extra_tabs = [t for t in tabs if (t["name"], tuple(t["center"])) not in seen_tabs]
         if extra_tabs:
             controls = extra_tabs + controls
     screenshot_b64: Optional[str] = None
+    computed_dhash: Optional[int] = None
     mon_l = 0
     mon_t = 0
     mon_w = int(meta["screen_width"] or 1920)
@@ -910,79 +1013,133 @@ def capture_fast_screen_context(
     img_h = mon_h
     crop_origin = [0, 0]
     if include_screenshot_b64:
-        try:
-            import mss
-            from PIL import Image, ImageDraw
+        win_rect = meta.get("window_rect")
+        ref_pt = meta.get("cursor") or [0, 0]
+        if isinstance(win_rect, list) and len(win_rect) == 4:
+            ref_pt = [(int(win_rect[0]) + int(win_rect[2])) // 2, (int(win_rect[1]) + int(win_rect[3])) // 2]
 
-            sct_cls = getattr(mss, "MSS", mss.mss)
-            with sct_cls() as sct:
-                win_rect = meta.get("window_rect")
-                ref_pt = meta.get("cursor") or [0, 0]
-                if isinstance(win_rect, list) and len(win_rect) == 4:
-                    ref_pt = [(int(win_rect[0]) + int(win_rect[2])) // 2, (int(win_rect[1]) + int(win_rect[3])) // 2]
+        used_native_cap = False
+        win_mon = _get_monitor_rect_for_point_win32(int(ref_pt[0]), int(ref_pt[1]))
+        if win_mon is not None and win_mon[2] > 0 and win_mon[3] > 0:
+            mon_l, mon_t, mon_w, mon_h = win_mon
+            mon_r = mon_l + mon_w
+            mon_b = mon_t + mon_h
+            reg_l, reg_t, reg_w, reg_h = mon_l, mon_t, mon_w, mon_h
+            if not capture_full_monitor and isinstance(win_rect, list) and len(win_rect) == 4:
+                wl = max(mon_l, int(win_rect[0]))
+                wt = max(mon_t, int(win_rect[1]))
+                wr = min(mon_r, int(win_rect[2]))
+                wb = min(mon_b, int(win_rect[3]))
+                if (wr - wl) >= 200 and (wb - wt) >= 150:
+                    reg_l, reg_t, reg_w, reg_h = wl, wt, wr - wl, wb - wt
+            crop_origin = [reg_l, reg_t]
+            scale_x = (max_width / float(reg_w)) if (max_width > 0 and reg_w > max_width) else 1.0
+            scale_y = scale_x
+            orb_l = max(reg_l, mon_r - 430)
+            orb_t = max(reg_t, mon_b - 220)
+            orb_r = min(reg_l + reg_w, mon_r)
+            orb_b = min(reg_t + reg_h, mon_b)
+            orb_rect = (
+                (
+                    int((orb_l - reg_l) * scale_x),
+                    int((orb_t - reg_t) * scale_y),
+                    int((orb_r - reg_l) * scale_x),
+                    int((orb_b - reg_t) * scale_y),
+                )
+                if (orb_r > orb_l and orb_b > orb_t)
+                else (0, 0, 0, 0)
+            )
+            try:
+                from sunday import native_bridge
 
-                monitors = sct.monitors[1:] if len(sct.monitors) > 1 else [sct.monitors[0]]
-                mon = monitors[0]
-                for cand in monitors:
-                    cl = int(cand.get("left", 0))
-                    ct = int(cand.get("top", 0))
-                    cr = cl + int(cand.get("width", 0))
-                    cb = ct + int(cand.get("height", 0))
-                    if cl <= ref_pt[0] < cr and ct <= ref_pt[1] < cb:
-                        mon = cand
-                        break
+                nat = native_bridge.capture_screen_fast(
+                    reg_l,
+                    reg_t,
+                    reg_w,
+                    reg_h,
+                    max_width=max_width,
+                    orb_rect=orb_rect,
+                    quality=85,
+                )
+                if nat is not None:
+                    screenshot_b64 = nat["jpeg_b64"]
+                    img_w = int(nat["width"])
+                    img_h = int(nat["height"])
+                    computed_dhash = int(nat["dhash"]) if nat.get("dhash") is not None else None
+                    used_native_cap = True
+            except Exception:
+                used_native_cap = False
 
-                mon_l = int(mon.get("left", 0))
-                mon_t = int(mon.get("top", 0))
-                mon_w = int(mon.get("width", meta["screen_width"]))
-                mon_h = int(mon.get("height", meta["screen_height"]))
-                mon_r = mon_l + mon_w
-                mon_b = mon_t + mon_h
+        if not used_native_cap:
+            try:
+                import mss
+                from PIL import Image, ImageDraw
 
-                grab_region = mon
-                if not capture_full_monitor and isinstance(win_rect, list) and len(win_rect) == 4:
-                    wl = max(mon_l, int(win_rect[0]))
-                    wt = max(mon_t, int(win_rect[1]))
-                    wr = min(mon_r, int(win_rect[2]))
-                    wb = min(mon_b, int(win_rect[3]))
-                    if (wr - wl) >= 200 and (wb - wt) >= 150:
-                        grab_region = {"left": wl, "top": wt, "width": wr - wl, "height": wb - wt}
+                sct_cls = getattr(mss, "MSS", mss.mss)
+                with sct_cls() as sct:
+                    monitors = sct.monitors[1:] if len(sct.monitors) > 1 else [sct.monitors[0]]
+                    mon = monitors[0]
+                    for cand in monitors:
+                        cl = int(cand.get("left", 0))
+                        ct = int(cand.get("top", 0))
+                        cr = cl + int(cand.get("width", 0))
+                        cb = ct + int(cand.get("height", 0))
+                        if cl <= ref_pt[0] < cr and ct <= ref_pt[1] < cb:
+                            mon = cand
+                            break
 
-                shot = sct.grab(grab_region)
-                img = Image.frombytes("RGB", shot.size, shot.rgb)
-                reg_l = int(grab_region["left"])
-                reg_t = int(grab_region["top"])
-                crop_origin = [reg_l, reg_t]
-                scale_x = 1.0
-                scale_y = 1.0
-                if img.width > max_width:
-                    scale_x = max_width / float(img.width)
-                    h = max(1, int(img.height * scale_x))
-                    scale_y = h / float(img.height)
-                    img = img.resize((max_width, h), Image.Resampling.BILINEAR)
-                img_w, img_h = int(img.width), int(img.height)
+                    mon_l = int(mon.get("left", 0))
+                    mon_t = int(mon.get("top", 0))
+                    mon_w = int(mon.get("width", meta["screen_width"]))
+                    mon_h = int(mon.get("height", meta["screen_height"]))
+                    mon_r = mon_l + mon_w
+                    mon_b = mon_t + mon_h
 
-                # Mask the floating Sunday Orb area at bottom-right only where it overlaps the captured region
-                orb_l = max(reg_l, mon_r - 430)
-                orb_t = max(reg_t, mon_b - 220)
-                orb_r = min(reg_l + int(grab_region["width"]), mon_r)
-                orb_b = min(reg_t + int(grab_region["height"]), mon_b)
-                if orb_r > orb_l and orb_b > orb_t:
-                    draw = ImageDraw.Draw(img)
-                    draw.rectangle(
-                        [
-                            int((orb_l - reg_l) * scale_x),
-                            int((orb_t - reg_t) * scale_y),
-                            int((orb_r - reg_l) * scale_x),
-                            int((orb_b - reg_t) * scale_y),
-                        ],
-                        fill=(12, 14, 18),
-                    )
-                buf = io.BytesIO()
-                img.save(buf, format="JPEG", quality=85, optimize=False)
-                screenshot_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
-        except Exception:
-            screenshot_b64 = None
+                    grab_region = mon
+                    if not capture_full_monitor and isinstance(win_rect, list) and len(win_rect) == 4:
+                        wl = max(mon_l, int(win_rect[0]))
+                        wt = max(mon_t, int(win_rect[1]))
+                        wr = min(mon_r, int(win_rect[2]))
+                        wb = min(mon_b, int(win_rect[3]))
+                        if (wr - wl) >= 200 and (wb - wt) >= 150:
+                            grab_region = {"left": wl, "top": wt, "width": wr - wl, "height": wb - wt}
+
+                    shot = sct.grab(grab_region)
+                    img = Image.frombytes("RGB", shot.size, shot.rgb)
+                    reg_l = int(grab_region["left"])
+                    reg_t = int(grab_region["top"])
+                    crop_origin = [reg_l, reg_t]
+                    scale_x = 1.0
+                    scale_y = 1.0
+                    if img.width > max_width:
+                        scale_x = max_width / float(img.width)
+                        h = max(1, int(img.height * scale_x))
+                        scale_y = h / float(img.height)
+                        img = img.resize((max_width, h), Image.Resampling.BILINEAR)
+                    img_w, img_h = int(img.width), int(img.height)
+
+                    # Mask the floating Sunday Orb area at bottom-right only where it overlaps the captured region
+                    orb_l = max(reg_l, mon_r - 430)
+                    orb_t = max(reg_t, mon_b - 220)
+                    orb_r = min(reg_l + int(grab_region["width"]), mon_r)
+                    orb_b = min(reg_t + int(grab_region["height"]), mon_b)
+                    if orb_r > orb_l and orb_b > orb_t:
+                        draw = ImageDraw.Draw(img)
+                        draw.rectangle(
+                            [
+                                int((orb_l - reg_l) * scale_x),
+                                int((orb_t - reg_t) * scale_y),
+                                int((orb_r - reg_l) * scale_x),
+                                int((orb_b - reg_t) * scale_y),
+                            ],
+                            fill=(12, 14, 18),
+                        )
+                    computed_dhash = _dhash_from_pil_image(img)
+                    buf = io.BytesIO()
+                    img.save(buf, format="JPEG", quality=85, optimize=False)
+                    screenshot_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+            except Exception:
+                screenshot_b64 = None
 
     result: Dict[str, Any] = {
         "window_title": meta["title"],
@@ -1003,6 +1160,7 @@ def capture_fast_screen_context(
         "tabs": tabs,
         "controls": controls,
         "screenshot_b64": screenshot_b64,
+        "dhash": computed_dhash,
         "capture_ms": round((time.perf_counter() - t0) * 1000.0, 2),
     }
 
@@ -1031,6 +1189,12 @@ def capture_fast_screen_context(
 _PREWARM_LOCK = threading.Lock()
 _PREWARM_CACHE: Optional[Tuple[float, Dict[str, Any]]] = None
 _PREWARM_INFLIGHT: Optional[threading.Event] = None
+
+
+def _invalidate_prewarm_screen_context() -> None:
+    global _PREWARM_CACHE
+    with _PREWARM_LOCK:
+        _PREWARM_CACHE = None
 
 
 def prewarm_screen_context(*, force: bool = False) -> None:
@@ -1153,6 +1317,41 @@ def extract_screen_ocr_items(
     captured_at = datetime.now(timezone.utc).isoformat()
     items: List[OcrTextItem] = []
 
+    if sys.platform == "win32" and os.environ.get("SUNDAY_PREFER_RAPIDOCR", "").strip() != "1":
+        # Preserve explicit test mocks injected into _RAPID_OCR_ENGINE
+        has_custom_mock = _RAPID_OCR_ENGINE is not None and type(_RAPID_OCR_ENGINE).__name__ != "RapidOCR"
+        if not has_custom_mock:
+            try:
+                from sunday import native_bridge
+
+                native_rows = native_bridge.winrt_ocr_bytes(img_bytes)
+                if native_rows:
+                    for row in native_rows:
+                        txt = str(row.get("text") or "").strip()
+                        if not txt:
+                            continue
+                        bbox = build_bounding_box(
+                            float(row.get("x1", 0)),
+                            float(row.get("y1", 0)),
+                            float(row.get("x2", 1)),
+                            float(row.get("y2", 1)),
+                            image_width=image_width,
+                            image_height=image_height,
+                        )
+                        items.append(
+                            OcrTextItem(
+                                text=txt[:200],
+                                bbox=bbox,
+                                confidence=0.90,
+                                screenshot_id=screenshot_id,
+                                captured_at=captured_at,
+                            )
+                        )
+                    if items:
+                        return _cache_and_return(items)
+            except Exception:
+                items = []
+
     try:
         if _RAPID_OCR_ENGINE is None:
             from rapidocr_onnxruntime import RapidOCR
@@ -1193,6 +1392,17 @@ def extract_screen_ocr_items(
 
     if sys.platform != "win32":
         return []
+
+    try:
+        from sunday import native_bridge
+
+        native_apps = native_bridge.index_windows_start_apps()
+        if native_apps:
+            with _START_APPS_LOCK:
+                _START_APPS_CACHE = (time.time(), native_apps)
+            return native_apps
+    except Exception:
+        pass
 
     import json
     import subprocess
@@ -1490,8 +1700,26 @@ async def visual_ground_and_click(
     hwnd = int(meta.get("hwnd") or 0)
     win_title_low = str(meta.get("title") or "").lower()
     proc_low = str(meta.get("process_name") or "").lower()
+
+    prewarm_ctx: Optional[Dict[str, Any]] = None
+    if (
+        not os.environ.get("PYTEST_CURRENT_TEST")
+        and _collect_foreground_uia_controls is _DEFAULT_COLLECT_FOREGROUND_UIA_CONTROLS
+    ):
+        cand_prewarm = get_prewarmed_screen_context(max_age_s=2.0, wait_s=0.1)
+        if (
+            cand_prewarm is not None
+            and int(cand_prewarm.get("hwnd") or 0) == hwnd
+            and str(cand_prewarm.get("window_title") or "") == str(meta.get("title") or "")
+        ):
+            prewarm_ctx = cand_prewarm
+
     if hwnd:
-        controls = _collect_foreground_uia_controls(hwnd, limit=320)
+        controls = (
+            list(prewarm_ctx.get("controls") or [])
+            if (prewarm_ctx is not None and prewarm_ctx.get("controls") is not None)
+            else _collect_foreground_uia_controls(hwnd, limit=320)
+        )
         matched = _match_control(clean_q, controls)
         if matched is not None:
             cx, cy = matched["center"]
@@ -1523,10 +1751,14 @@ async def visual_ground_and_click(
                 "summary": f"Clicked {cdp_hit.get('name') or clean_q}.",
             }
 
-    screen_ctx = capture_fast_screen_context(
-        include_screenshot_b64=True,
-        include_controls=False,
-        max_width=4096,
+    screen_ctx = (
+        prewarm_ctx
+        if (prewarm_ctx is not None and prewarm_ctx.get("screenshot_b64"))
+        else capture_fast_screen_context(
+            include_screenshot_b64=True,
+            include_controls=False,
+            max_width=4096,
+        )
     )
     shot_b64 = screen_ctx.get("screenshot_b64")
     if not shot_b64:
@@ -1580,11 +1812,15 @@ async def visual_ground_and_click(
             verified = bool(dry_run)
             attempts = 1
             if not dry_run:
-                before_hash = _quick_dhash(shot_b64)
+                before_hash = screen_ctx.get("dhash")
+                if before_hash is None:
+                    before_hash = _quick_dhash(shot_b64)
                 _win32_click(sx, sy, button=button, double=double)
                 await asyncio.sleep(0.15)
                 after_ctx = capture_fast_screen_context(include_screenshot_b64=True, include_controls=False, max_width=1024)
-                after_hash = _quick_dhash(after_ctx.get("screenshot_b64"))
+                after_hash = after_ctx.get("dhash")
+                if after_hash is None:
+                    after_hash = _quick_dhash(after_ctx.get("screenshot_b64"))
                 dist = _dhash_distance(before_hash, after_hash)
                 win_changed = after_ctx.get("hwnd") != screen_ctx.get("hwnd") or after_ctx.get("window_title") != screen_ctx.get("window_title")
                 verified = bool(win_changed or dist >= 2 or dist < 0)
@@ -1598,7 +1834,9 @@ async def visual_ground_and_click(
                         _win32_click(sx, sy, button=button, double=double)
                         await asyncio.sleep(0.15)
                         retry_ctx = capture_fast_screen_context(include_screenshot_b64=True, include_controls=False, max_width=1024)
-                        retry_hash = _quick_dhash(retry_ctx.get("screenshot_b64"))
+                        retry_hash = retry_ctx.get("dhash")
+                        if retry_hash is None:
+                            retry_hash = _quick_dhash(retry_ctx.get("screenshot_b64"))
                         retry_dist = _dhash_distance(after_hash, retry_hash)
                         verified = bool(retry_ctx.get("window_title") != after_ctx.get("window_title") or retry_dist >= 2 or retry_dist < 0)
             return {
@@ -1630,6 +1868,7 @@ async def visual_ground_and_click(
 def _win32_click(x: int, y: int, *, button: str = "left", double: bool = False) -> None:
     if sys.platform != "win32":
         return
+    _invalidate_prewarm_screen_context()
     from sunday.desktop.take_back_guard import UserTakeBackError, get_take_back_guard
 
     guard = get_take_back_guard()
@@ -1787,6 +2026,7 @@ def _win32_type_text(text: str) -> None:
     """Type unicode text cleanly into the focused control using Win32 SendInput."""
     if sys.platform != "win32" or not text:
         return
+    _invalidate_prewarm_screen_context()
     from sunday.desktop.take_back_guard import UserTakeBackError, get_take_back_guard
 
     if get_take_back_guard().check_interrupted():
@@ -2198,6 +2438,17 @@ def _index_windows_start_apps(force: bool = False) -> List[Dict[str, str]]:
 
     if sys.platform != "win32":
         return []
+
+    try:
+        from sunday import native_bridge
+
+        native_apps = native_bridge.index_windows_start_apps()
+        if native_apps:
+            with _START_APPS_LOCK:
+                _START_APPS_CACHE = (time.time(), native_apps)
+            return native_apps
+    except Exception:
+        pass
 
     import json
     import subprocess

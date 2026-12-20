@@ -251,10 +251,10 @@ describe('Sunday Mobile Phase A — Auth, Token Rotation & Logout', () => {
       expect(screen.getByTestId('core-sphere')).toBeInTheDocument()
     })
 
-    // Navigate to Settings -> set password, generate 6-digit PIN, manage provider key
+    // Navigate to Settings -> set password, generate 8-digit PIN, manage provider key
     await user.click(screen.getByRole('button', { name: 'Settings' }))
     await user.type(
-      screen.getByPlaceholderText('Set or change Sunday password (min 4 chars)'),
+      screen.getByPlaceholderText('Set or change Sunday password (min 8 chars)'),
       'new-pass-99',
     )
     await user.click(screen.getByRole('button', { name: /Save Password/i }))
@@ -262,9 +262,10 @@ describe('Sunday Mobile Phase A — Auth, Token Rotation & Logout', () => {
       expect(screen.getByText('Sunday password updated.')).toBeInTheDocument()
     })
 
-    await user.click(screen.getByRole('button', { name: /Generate 6-Digit PIN/i }))
+    await user.click(screen.getByRole('button', { name: /Generate 8-Digit PIN/i }))
     await waitFor(() => {
       expect(screen.getByText('482910')).toBeInTheDocument()
+      expect(screen.getByRole('img', { name: 'Quick PIN QR Code' })).toBeInTheDocument()
     })
 
     // Open routing modal -> Online tab -> connect & remove Gemini key
@@ -397,7 +398,7 @@ describe('Sunday Mobile Phase A — Auth, Token Rotation & Logout', () => {
 
     await user.click(screen.getByRole('button', { name: 'Change Password' }))
     await user.type(screen.getByPlaceholderText('Current Password'), 'old-pw')
-    await user.type(screen.getByPlaceholderText('New Password (min 4 chars)'), 'new-pw-42')
+    await user.type(screen.getByPlaceholderText('New Password (min 8 chars)'), 'new-pw-42')
     await user.click(screen.getByRole('button', { name: /Update Password/i }))
 
     await waitFor(() => {
@@ -436,5 +437,30 @@ describe('Sunday Mobile Phase A — Auth, Token Rotation & Logout', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('validates private LAN HTTP URLs, parses QR pairing payloads, and enforces fingerprint-only lock gate', async () => {
+    const { isValidMobileBackendUrl } = await import('../api/apiClient')
+    const { buildPairingUri, parsePairingPayload } = await import('../lib/qrCode')
+    const { FingerprintLockGate } = await import('../components/FingerprintLockGate')
+
+    expect(isValidMobileBackendUrl('http://192.168.1.50:8000')).toBe(true)
+    expect(isValidMobileBackendUrl('http://10.0.0.12:8000')).toBe(true)
+    expect(isValidMobileBackendUrl('http://172.16.4.2:8000')).toBe(true)
+    expect(isValidMobileBackendUrl('https://sunday.example.com')).toBe(true)
+    expect(isValidMobileBackendUrl('http://example.com')).toBe(false)
+
+    const uri = buildPairingUri('http://192.168.1.50:8000', '12345678')
+    expect(parsePairingPayload(uri)).toEqual({ url: 'http://192.168.1.50:8000', pin: '12345678' })
+
+    const onUnlocked = vi.fn()
+    const onSignOut = vi.fn()
+    render(<FingerprintLockGate onUnlocked={onUnlocked} onSignOut={onSignOut} />)
+
+    await waitFor(() => {
+      expect(onUnlocked).toHaveBeenCalled()
+    })
+    expect(screen.queryByText(/face/i)).not.toBeInTheDocument()
+    expect(screen.getByText(/Fingerprint Lock Active/i)).toBeInTheDocument()
   })
 })

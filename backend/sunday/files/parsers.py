@@ -15,11 +15,6 @@ from xml.sax.saxutils import escape as xml_escape
 import xml.etree.ElementTree as ET
 import zipfile
 
-from bs4 import BeautifulSoup
-from pypdf import PdfReader
-from reportlab.lib.pagesizes import letter
-from reportlab.pdfgen import canvas
-
 from sunday.core.config import settings
 from sunday.tools.contracts import ToolError
 
@@ -102,6 +97,8 @@ class PdfDocumentAdapter:
         meta: Dict[str, Any] = {}
 
         try:
+            from pypdf import PdfReader
+
             reader = PdfReader(str(path), strict=False)
         except Exception as exc:
             raise ToolError("malformed_document", f"Failed to parse PDF '{path.name}': {exc}") from exc
@@ -158,6 +155,9 @@ class PdfDocumentAdapter:
 
     @staticmethod
     def generate(req: GenerateDocumentInput, staged_path: Path) -> None:
+        from reportlab.lib.pagesizes import letter
+        from reportlab.pdfgen import canvas
+
         c = canvas.Canvas(str(staged_path), pagesize=letter)
         c.setTitle(req.title)
         width, height = letter
@@ -874,6 +874,8 @@ class HtmlDocumentAdapter:
         warnings: List[str] = []
         chunks: List[DocumentChunk] = []
         links: List[str] = []
+
+        from bs4 import BeautifulSoup
 
         raw = path.read_text(encoding="utf-8", errors="replace")
         soup = BeautifulSoup(raw, "html.parser")

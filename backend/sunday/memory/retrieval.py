@@ -21,6 +21,11 @@ import re
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Union
 import uuid
 
+try:
+    import numpy as np
+except ImportError:
+    np = None  # type: ignore[assignment]
+
 from pydantic import BaseModel, Field
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -100,12 +105,21 @@ class MemoryBundle(BaseModel):
 # ---------------------------------------------------------------------------
 
 def cosine_similarity(v1: Sequence[float], v2: Sequence[float]) -> float:
-    """Hermetic pure-Python cosine similarity computation.
+    """Hermetic cosine similarity computation (NumPy-accelerated with pure-Python fallback).
 
     Returns value in range [0.0, 1.0]. Clamped to [0.0, 1.0].
     """
     if not v1 or not v2 or len(v1) != len(v2):
         return 0.0
+    if np is not None:
+        a = np.asarray(v1, dtype=np.float64)
+        b = np.asarray(v2, dtype=np.float64)
+        norm1 = float(np.linalg.norm(a))
+        norm2 = float(np.linalg.norm(b))
+        if norm1 == 0.0 or norm2 == 0.0:
+            return 0.0
+        raw_sim = float(np.dot(a, b) / (norm1 * norm2))
+        return max(0.0, min(1.0, raw_sim))
     dot = sum(a * b for a, b in zip(v1, v2))
     norm1 = math.sqrt(sum(a * a for a in v1))
     norm2 = math.sqrt(sum(b * b for b in v2))
@@ -123,11 +137,47 @@ def _cosine_similarity_with_norm(
     """Fast cosine similarity reusing a pre-computed norm for v1."""
     if norm1 == 0.0 or not v1 or not v2 or len(v1) != len(v2):
         return 0.0
+    if np is not None:
+        a = np.asarray(v1, dtype=np.float64)
+        b = np.asarray(v2, dtype=np.float64)
+        norm2 = float(np.linalg.norm(b))
+        if norm2 == 0.0:
+            return 0.0
+        return max(0.0, min(1.0, float(np.dot(a, b) / (norm1 * norm2))))
     dot = sum(a * b for a, b in zip(v1, v2))
     norm2 = math.sqrt(sum(b * b for b in v2))
     if norm2 == 0.0:
         return 0.0
     return max(0.0, min(1.0, dot / (norm1 * norm2)))
+
+
+def batch_cosine_similarities(
+    query: Sequence[float],
+    vectors: Sequence[Sequence[float]],
+) -> List[float]:
+    """Compute cosine similarities between `query` and all `vectors` in one vectorized pass."""
+    if not query or not vectors:
+        return [0.0] * len(vectors)
+    q_dim = len(query)
+    if np is not None:
+        q_arr = np.asarray(query, dtype=np.float64)
+        q_norm = float(np.linalg.norm(q_arr))
+        if q_norm == 0.0:
+            return [0.0] * len(vectors)
+        valid_indices = [i for i, v in enumerate(vectors) if v and len(v) == q_dim]
+        if not valid_indices:
+            return [0.0] * len(vectors)
+        mat = np.asarray([vectors[i] for i in valid_indices], dtype=np.float64)
+        row_norms = np.linalg.norm(mat, axis=1)
+        denom = row_norms * q_norm
+        sims = np.where(denom > 0.0, (mat @ q_arr) / np.where(denom > 0.0, denom, 1.0), 0.0)
+        sims = np.clip(sims, 0.0, 1.0)
+        out = [0.0] * len(vectors)
+        for idx, val in zip(valid_indices, sims.tolist()):
+            out[idx] = float(val)
+        return out
+    q_norm = math.sqrt(sum(a * a for a in query))
+    return [_cosine_similarity_with_norm(query, q_norm, v) for v in vectors]
 
 
 # ---------------------------------------------------------------------------
@@ -365,17 +415,35 @@ class HybridRetriever:
         query_norm = math.sqrt(sum(a * a for a in query_embedding)) if query_embedding is not None else 0.0
         doc_tokens_by_id: Dict[str, List[str]] = {}
 
+        # Batch-compute vector similarities in one vectorized NumPy pass when available
+        batch_vec_scores: Dict[str, float] = {}
+        if query_embedding is not None and query_norm > 0.0 and embeddings_by_memory_id:
+            q_dim = len(query_embedding)
+            vec_ids: List[str] = []
+            vec_rows: List[Sequence[float]] = []
+            for item in candidates:
+                emb_rec = embeddings_by_memory_id.get(item.id)
+                if emb_rec is not None and emb_rec.embedding is not None and len(emb_rec.embedding) == q_dim:
+                    vec_ids.append(item.id)
+                    vec_rows.append(emb_rec.embedding)
+            if vec_rows:
+                for vid, sim_val in zip(vec_ids, batch_cosine_similarities(query_embedding, vec_rows)):
+                    batch_vec_scores[vid] = sim_val
+
         for idx, item in enumerate(candidates):
             # 1. Lexical score (hyperbolic saturation to [0.0, 1.0])
             raw_bm25 = raw_bm25_scores[idx] if idx < len(raw_bm25_scores) else 0.0
             lexical_score = raw_bm25 / (raw_bm25 + 1.0) if raw_bm25 > 0.0 else 0.0
 
-            # 2. Vector score (reuses pre-computed query_norm)
+            # 2. Vector score (reuses batch NumPy pass or pre-computed query_norm)
             emb_record = embeddings_by_memory_id.get(item.id)
             item_vector = emb_record.embedding if emb_record is not None else None
-            vector_score = 0.0
-            if query_embedding is not None and item_vector is not None:
+            if item.id in batch_vec_scores:
+                vector_score = batch_vec_scores[item.id]
+            elif query_embedding is not None and item_vector is not None:
                 vector_score = _cosine_similarity_with_norm(query_embedding, query_norm, item_vector)
+            else:
+                vector_score = 0.0
 
             # 3. Recency decay factor
             created_at = item.created_at
@@ -444,6 +512,7 @@ class HybridRetriever:
         # STAGE 5: Deduplication (Content Hash & Cosine Similarity >= 0.95)
         selected_records: List[Tuple[MemoryItem, float, float, float, float, float]] = []
         selected_vectors: List[List[float]] = []
+        selected_unit_vecs: List[Any] = []
         seen_content_hashes: Set[str] = set()
 
         for item, comp_score, lex_score, vec_score, rec_factor, ent_score, item_vec in scored_candidates:
@@ -456,11 +525,24 @@ class HybridRetriever:
 
             # 2. Vector near-duplicate dedup (cosine >= 0.95)
             is_near_duplicate = False
+            unit_vec: Any = None
             if item_vec is not None:
-                for existing_vec in selected_vectors:
-                    if cosine_similarity(item_vec, existing_vec) >= self.dedup_cosine_threshold:
-                        is_near_duplicate = True
-                        break
+                if np is not None:
+                    v_arr = np.asarray(item_vec, dtype=np.float64)
+                    v_norm = float(np.linalg.norm(v_arr))
+                    if v_norm > 0.0:
+                        unit_vec = v_arr / v_norm
+                        if selected_unit_vecs:
+                            same_dim = [sv for sv in selected_unit_vecs if sv.shape == unit_vec.shape]
+                            if same_dim:
+                                max_sim = float(np.max(np.vstack(same_dim) @ unit_vec))
+                                if max_sim >= self.dedup_cosine_threshold:
+                                    is_near_duplicate = True
+                else:
+                    for existing_vec in selected_vectors:
+                        if cosine_similarity(item_vec, existing_vec) >= self.dedup_cosine_threshold:
+                            is_near_duplicate = True
+                            break
 
             if is_near_duplicate:
                 continue
@@ -468,7 +550,10 @@ class HybridRetriever:
             # Retain unique candidate
             seen_content_hashes.add(content_hash)
             if item_vec is not None:
-                selected_vectors.append(item_vec)
+                if unit_vec is not None:
+                    selected_unit_vecs.append(unit_vec)
+                else:
+                    selected_vectors.append(item_vec)
             selected_records.append((item, comp_score, lex_score, vec_score, rec_factor, ent_score))
 
             if len(selected_records) >= limit:

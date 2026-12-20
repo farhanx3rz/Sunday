@@ -133,6 +133,7 @@ class LocalVisionWorkerAdapter:
                 captured_at=rec.captured_at,
                 min_confidence=float(arguments.get("min_confidence") or 0.35),
                 max_items=int(arguments.get("max_items") or 200),
+                max_dimension=int(arguments["max_dimension"]) if arguments.get("max_dimension") is not None else None,
             )
             return {
                 "screenshot_id": rec.screenshot_id,

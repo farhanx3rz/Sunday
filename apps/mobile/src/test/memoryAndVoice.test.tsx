@@ -324,4 +324,94 @@ describe('Sunday Mobile Phase F — Memory Sync, Voice & Attachment Guards', () 
     await user.click(screen.getByRole('button', { name: /semantic/i }))
     expect(within(ringCard).getByTestId('mobile-composition-label')).toHaveTextContent('semantic')
   })
+
+  it('supports session recall search, markdown export, and voice barge-in + localStorage prefs', async () => {
+    window.sessionStorage.setItem('sunday_mobile_token', 'tok_mem_sess_1')
+    window.sessionStorage.setItem('sunday_mobile_token_name', 'Mobile')
+
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    })
+
+    let bargeInCalled = false
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      const method = (init?.method || 'GET').toUpperCase()
+      if (url.endsWith('/auth/validate')) {
+        return new Response(JSON.stringify({ valid: true, name: 'Mobile', scope: 'mobile' }), { status: 200 })
+      }
+      if (url.endsWith('/system/status')) {
+        return new Response(
+          JSON.stringify({
+            mode: 'local',
+            autonomy_mode: 'restricted',
+            offline_lock: 'unlocked',
+            tasks: { total: 0, running: 0, by_status: {} },
+          }),
+          { status: 200 },
+        )
+      }
+      if (url.endsWith('/tasks') || url.endsWith('/devices')) {
+        return new Response(JSON.stringify({ tasks: [], devices: [] }), { status: 200 })
+      }
+      if (url.includes('/memory/items')) {
+        return new Response(JSON.stringify({ available: true, items: [] }), { status: 200 })
+      }
+      if (url.endsWith('/memory/profile') || url.endsWith('/memory/graph')) {
+        return new Response(JSON.stringify({ available: true, nodes: [], edges: [] }), { status: 200 })
+      }
+      if (url.includes('/memory/sessions/search')) {
+        return new Response(
+          JSON.stringify({
+            results: [{ session_id: 'sess-9', role: 'assistant', content: 'Configured Android fingerprint unlock.' }],
+          }),
+          { status: 200 },
+        )
+      }
+      if (url.endsWith('/memory/sessions/sess-9/summary')) {
+        return new Response(JSON.stringify({ summary: 'Summary: Fingerprint unlock configured.' }), { status: 200 })
+      }
+      if (url.endsWith('/memory/export/markdown')) {
+        return new Response(
+          JSON.stringify({ available: true, user_md: 'Owner: Farhan', memory_md: '- Prefers fingerprint', daily_md: '' }),
+          { status: 200 },
+        )
+      }
+      if (url.endsWith('/voice/barge-in') && method === 'POST') {
+        bargeInCalled = true
+        return new Response(JSON.stringify({ interrupted: true }), { status: 200 })
+      }
+      return new Response(JSON.stringify({}), { status: 200 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const user = userEvent.setup()
+    render(<App />)
+
+    await user.click(screen.getByRole('button', { name: 'Settings' }))
+    await user.click(screen.getByRole('button', { name: 'Shared Memory' }))
+    await user.click(screen.getByRole('button', { name: 'Sessions' }))
+    await user.type(screen.getByPlaceholderText('Search past conversations...'), 'fingerprint')
+    await user.click(screen.getByRole('button', { name: 'Recall' }))
+    await waitFor(() => {
+      expect(screen.getByText(/Configured Android fingerprint unlock/i)).toBeInTheDocument()
+    })
+    await user.click(screen.getByRole('button', { name: 'Summarize' }))
+    await waitFor(() => {
+      expect(screen.getByText(/Summary: Fingerprint unlock configured/i)).toBeInTheDocument()
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Export memory markdown' }))
+    await waitFor(() => {
+      expect(screen.getByText(/Memory Markdown copied to clipboard/i)).toBeInTheDocument()
+    })
+
+    const { bargeInVoice, setVoicePreferences, getVoicePreferences } = await import('../components/VoiceSheet')
+    setVoicePreferences({ autoSpeak: true, preferPhoneMic: true })
+    expect(getVoicePreferences().autoSpeak).toBe(true)
+    await bargeInVoice('sess-9')
+    expect(bargeInCalled).toBe(true)
+  })
 })

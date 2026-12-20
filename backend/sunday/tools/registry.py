@@ -284,6 +284,7 @@ def create_default_tool_registry(*, freeze: bool = False, model_gateway: Optiona
     from sunday.research.registry import register_research_tools
     from sunday.automation.registry import register_scheduler_tools
     from sunday.skills.registry import register_skill_tools
+    from sunday.autonomy.registry import register_autonomy_tools
 
     register_filesystem_tools(reg)
     register_browser_tools(reg)
@@ -293,6 +294,7 @@ def create_default_tool_registry(*, freeze: bool = False, model_gateway: Optiona
     register_research_tools(reg, model_gateway=model_gateway)
     register_scheduler_tools(reg)
     register_skill_tools(reg)
+    register_autonomy_tools(reg)
     if freeze:
         reg.freeze()
     return reg

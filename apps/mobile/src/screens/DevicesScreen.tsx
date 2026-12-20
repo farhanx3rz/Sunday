@@ -1,9 +1,12 @@
-import React, { useState } from 'react'
+import React, { useMemo, useState } from 'react'
 import {
   Camera,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Cloud,
   Cpu,
+  Eye,
   FolderKanban,
   HardDrive,
   KeyRound,
@@ -14,12 +17,60 @@ import {
   RefreshCw,
   ShieldOff,
   Terminal,
+  Wrench,
   X,
   Zap,
 } from 'lucide-react'
 import { apiClient } from '../api/apiClient'
-import { parseUtcDate, type PairingChallengeResponse, type RotatedDeviceCredential, type Task } from '../api/types'
+import {
+  parseUtcDate,
+  type DeviceCapabilityStatus,
+  type PairingChallengeResponse,
+  type RotatedDeviceCredential,
+  type Task,
+} from '../api/types'
 import { useSundayStore } from '../state/store'
+
+const CAPABILITY_GROUP_META: Record<
+  string,
+  { title: string; icon: React.ComponentType<{ size?: number | string; className?: string }> }
+> = {
+  files: { title: 'File System', icon: FolderKanban },
+  browser: { title: 'Browser Control', icon: Monitor },
+  desktop: { title: 'Desktop Automation', icon: MousePointerClick },
+  vision: { title: 'Vision Engine', icon: Eye },
+  terminal: { title: 'Terminal & Shell', icon: Terminal },
+  process: { title: 'Process Control', icon: Cpu },
+  system: { title: 'System Diagnostics', icon: Wrench },
+  windows: { title: 'Windows Native', icon: HardDrive },
+  worker: { title: 'Worker Runtime', icon: Zap },
+  other: { title: 'Other Tools', icon: Wrench },
+}
+
+function groupCapabilities(capabilities: DeviceCapabilityStatus[]) {
+  const buckets = new Map<string, DeviceCapabilityStatus[]>()
+  for (const cap of capabilities) {
+    const rawPrefix = (cap.capability_id.split('.')[0] || '').toLowerCase()
+    const key = rawPrefix in CAPABILITY_GROUP_META ? rawPrefix : 'other'
+    const list = buckets.get(key) ?? []
+    list.push(cap)
+    buckets.set(key, list)
+  }
+  const order = ['files', 'browser', 'desktop', 'vision', 'terminal', 'process', 'system', 'windows', 'worker', 'other']
+  return order
+    .filter((k) => buckets.has(k))
+    .map((k) => {
+      const items = buckets.get(k)!
+      const healthyCount = items.filter((i) => i.healthy).length
+      return {
+        key: k,
+        title: CAPABILITY_GROUP_META[k].title,
+        icon: CAPABILITY_GROUP_META[k].icon,
+        items,
+        healthyCount,
+      }
+    })
+}
 
 function extractScreenshotSrc(resultText: string | null): string | null {
   if (!resultText) return null
@@ -83,8 +134,12 @@ export const DevicesScreen: React.FC = () => {
     summary: string
   } | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({})
 
   const onlinePc = devices.find((d) => !d.revoked && d.online)
+  const targetPc = onlinePc ?? devices.find((d) => !d.revoked)
+  const liveCapabilities = targetPc?.capabilities ?? []
+  const capabilityGroups = useMemo(() => groupCapabilities(liveCapabilities), [liveCapabilities])
   const activeBridgeCount = devices.filter((d) => !d.revoked && d.online).length
 
   const handleGenerateChallenge = async () => {
@@ -416,33 +471,102 @@ export const DevicesScreen: React.FC = () => {
             Host Integrations
           </h3>
           <span className="font-mono text-[10px] text-[#94a3b8]">
-            {onlinePc?.capabilities?.length || DEFAULT_INTEGRATIONS.length} Tools Configured
+            {liveCapabilities.length || DEFAULT_INTEGRATIONS.length} Tools Configured
           </span>
         </div>
 
         <div className="space-y-1.5">
-          {DEFAULT_INTEGRATIONS.map((item) => {
-            const Icon = item.icon
-            return (
-              <div
-                key={item.id}
-                className="flex items-center justify-between p-3 rounded-lg bg-[#1f2022] border border-[#292d33] shadow-sm"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-8 h-8 rounded bg-[#292a2c] flex items-center justify-center shrink-0 text-[#ffb77f]">
-                    <Icon size={16} />
-                  </div>
-                  <div className="min-w-0">
-                    <p className="text-[13px] text-[#e3e2e5] font-medium truncate">{item.title}</p>
-                    <p className="font-mono text-[10px] text-[#94a3b8] truncate">{item.desc}</p>
-                  </div>
+          {capabilityGroups.length > 0 ? (
+            capabilityGroups.map((group) => {
+              const Icon = group.icon
+              const expanded = !collapsedGroups[group.key]
+              const allHealthy = group.healthyCount === group.items.length
+              const badgeCls =
+                group.healthyCount === 0
+                  ? 'bg-[#292a2c] text-[#94a3b8]'
+                  : allHealthy
+                    ? 'bg-[#20bf86]/20 text-[#4edea3]'
+                    : 'bg-[#343537] text-[#ffb77f]'
+              return (
+                <div
+                  key={group.key}
+                  className="rounded-lg bg-[#1f2022] border border-[#292d33] shadow-sm overflow-hidden"
+                >
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCollapsedGroups((prev) => ({ ...prev, [group.key]: !prev[group.key] }))
+                    }
+                    className="w-full flex items-center justify-between p-3 text-left"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-8 h-8 rounded bg-[#292a2c] flex items-center justify-center shrink-0 text-[#ffb77f]">
+                        <Icon size={16} />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-[13px] text-[#e3e2e5] font-medium truncate">
+                          {group.title}
+                        </p>
+                        <p className="font-mono text-[10px] text-[#94a3b8] truncate">
+                          {group.items.length} capability{group.items.length === 1 ? '' : 'ies'}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className={`px-2 py-0.5 rounded font-mono text-[10px] ${badgeCls}`}>
+                        {group.healthyCount}/{group.items.length}
+                      </span>
+                      {expanded ? (
+                        <ChevronUp size={14} className="text-[#94a3b8]" />
+                      ) : (
+                        <ChevronDown size={14} className="text-[#94a3b8]" />
+                      )}
+                    </div>
+                  </button>
+                  {expanded && (
+                    <div className="px-3 pb-3 pt-0.5 flex flex-wrap gap-1.5 border-t border-[#292d33]/60">
+                      {group.items.map((cap) => (
+                        <span
+                          key={cap.capability_id}
+                          className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#141517] border border-[#292d33] font-mono text-[10px] text-[#e3e2e5]"
+                        >
+                          <span
+                            className={`size-1.5 rounded-full ${
+                              cap.healthy ? 'bg-[#4edea3]' : 'bg-[#94a3b8]'
+                            }`}
+                          />
+                          {cap.capability_id}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
-                <span className="px-2 py-0.5 rounded bg-[#343537] text-[#ffb77f] font-mono text-[10px] shrink-0">
-                  {onlinePc ? item.badge : 'Standby'}
-                </span>
-              </div>
-            )
-          })}
+              )
+            })
+          ) : (
+            DEFAULT_INTEGRATIONS.map((item) => {
+              const Icon = item.icon
+              return (
+                <div
+                  key={item.id}
+                  className="flex items-center justify-between p-3 rounded-lg bg-[#1f2022] border border-[#292d33] shadow-sm"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-8 h-8 rounded bg-[#292a2c] flex items-center justify-center shrink-0 text-[#ffb77f]">
+                      <Icon size={16} />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-[13px] text-[#e3e2e5] font-medium truncate">{item.title}</p>
+                      <p className="font-mono text-[10px] text-[#94a3b8] truncate">{item.desc}</p>
+                    </div>
+                  </div>
+                  <span className="px-2 py-0.5 rounded bg-[#343537] text-[#ffb77f] font-mono text-[10px] shrink-0">
+                    {onlinePc ? item.badge : 'Standby'}
+                  </span>
+                </div>
+              )
+            })
+          )}
         </div>
       </section>
 

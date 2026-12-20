@@ -166,7 +166,7 @@ def test_full_feature_discovery_host_awareness_and_prompt_wiring():
     reg = CapabilityRegistry()
     hm = SystemHealthMonitor()
     tool_reg = create_default_tool_registry()
-    assert len(tool_reg.list_tools(include_disabled=True)) == 66
+    assert len(tool_reg.list_tools(include_disabled=True)) == 96
 
     discovered = reg.discover_builtin_capabilities(tool_registry=tool_reg)
     ids = {c.id for c in discovered}

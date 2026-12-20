@@ -166,19 +166,23 @@ def _load_supported_capabilities(repo_root: Path) -> list[str]:
     backend_dir = str(repo_root / "backend")
     if backend_dir not in sys.path:
         sys.path.insert(0, backend_dir)
+    from sunday.autonomy.registry import PHASE7_AUTONOMY_TOOL_IDS
     from sunday.browser.registry import PHASE4_BROWSER_TOOL_IDS
     from sunday.desktop.registry import PHASE5_DESKTOP_TOOL_IDS
     from sunday.files.registry import PHASE3_FILESYSTEM_TOOL_IDS
     from sunday.vision.registry import PHASE6_VISION_WORKER_TOOL_IDS
 
-    return [
-        "worker.diagnostics",
-        "system.run_command",
-        *PHASE3_FILESYSTEM_TOOL_IDS,
-        *PHASE4_BROWSER_TOOL_IDS,
-        *PHASE5_DESKTOP_TOOL_IDS,
-        *PHASE6_VISION_WORKER_TOOL_IDS,
-    ]
+    return sorted(
+        [
+            "worker.diagnostics",
+            "system.run_command",
+            *PHASE3_FILESYSTEM_TOOL_IDS,
+            *PHASE4_BROWSER_TOOL_IDS,
+            *PHASE5_DESKTOP_TOOL_IDS,
+            *PHASE6_VISION_WORKER_TOOL_IDS,
+            *PHASE7_AUTONOMY_TOOL_IDS,
+        ]
+    )
 
 
 def build() -> Path:

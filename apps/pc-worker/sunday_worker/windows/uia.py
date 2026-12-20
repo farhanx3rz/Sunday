@@ -16,6 +16,8 @@ import threading
 from typing import Any, Dict, Iterator, List, Optional
 
 _COM_THREAD_STATE = threading.local()
+_COM_CALL_COUNTER = 0
+_COM_GC_INTERVAL = 32
 
 from sunday.desktop.contracts import ControlInfo, ControlSelector, WindowRect
 from sunday.tools.contracts import ToolError
@@ -55,6 +57,7 @@ INTERACTIVE_UIA_CONTROL_TYPES = frozenset(
 @contextmanager
 def com_initialized() -> Iterator[None]:
     """Safely initialize COM once per worker thread and collect COM wrappers before returning."""
+    global _COM_CALL_COUNTER
     if sys.platform != "win32":
         yield
         return
@@ -66,10 +69,16 @@ def com_initialized() -> Iterator[None]:
         except OSError:
             pass
         _COM_THREAD_STATE.initialized = True
+    failed = False
     try:
         yield
+    except Exception:
+        failed = True
+        raise
     finally:
-        gc.collect()
+        _COM_CALL_COUNTER += 1
+        if failed or (_COM_CALL_COUNTER % _COM_GC_INTERVAL == 0):
+            gc.collect()
 
 
 def _is_password_element(elem_info: Any, name: str, auto_id: str, class_name: str) -> bool:

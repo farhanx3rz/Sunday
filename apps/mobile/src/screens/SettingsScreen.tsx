@@ -5,10 +5,13 @@ import {
   Activity,
   Bell,
   CheckCircle2,
+  Copy,
+  Fingerprint,
   Info,
   KeyRound,
   LogOut,
   Mic,
+  OctagonAlert,
   Play,
   Radio,
   RefreshCw,
@@ -41,9 +44,20 @@ import {
   speakText,
   stopSpeaking,
 } from '../components/VoiceSheet'
+import {
+  authenticateFingerprint,
+  isFingerprintAvailable,
+  isFingerprintForSensitiveActionsEnabled,
+  isFingerprintLockEnabled,
+  setFingerprintForSensitiveActionsEnabled,
+  setFingerprintLockEnabled,
+  triggerHaptic,
+  type FingerprintAvailability,
+} from '../lib/nativeBridge'
+import { buildPairingUri, QrCodeSvg } from '../lib/qrCode'
 import { useSundayStore } from '../state/store'
 
-const APP_BUNDLE_VERSION = '1.0.1'
+const APP_BUNDLE_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.1.0'
 
 interface SettingsScreenProps {
   notificationsEnabled: boolean
@@ -162,6 +176,45 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const [checkingOta, setCheckingOta] = useState(false)
   const [otaFeedback, setOtaFeedback] = useState<string | null>(null)
 
+  // Fingerprint App Lock state (strictly fingerprint-only)
+  const [fpAvail, setFpAvail] = useState<FingerprintAvailability | null>(null)
+  const [fpLockEnabled, setFpLockEnabledState] = useState(() => isFingerprintLockEnabled())
+  const [fpSensitiveEnabled, setFpSensitiveEnabledState] = useState(() =>
+    isFingerprintForSensitiveActionsEnabled(),
+  )
+  const [fpError, setFpError] = useState<string | null>(null)
+
+  // Emergency Kill-Switch state
+  const [killPreview, setKillPreview] = useState<{
+    running_tasks: number
+    pending_approvals: number
+    active_leases: number
+    cloud_connected: boolean
+    confirmation_text: string
+  } | null>(null)
+  const [killBusy, setKillBusy] = useState(false)
+  const [killFeedback, setKillFeedback] = useState<string | null>(null)
+
+  // Routing Preview & History + Efficiency Telemetry + Voice Watches
+  const [previewPrompt, setPreviewPrompt] = useState('')
+  const [previewResult, setPreviewResult] = useState<{
+    provider?: string
+    model?: string
+    mode?: string
+    reason?: string
+  } | null>(null)
+  const [routingHistory, setRoutingHistory] = useState<
+    Array<{ provider?: string; model?: string; mode?: string; timestamp?: string }>
+  >([])
+  const [efficiencyStats, setEfficiencyStats] = useState<{
+    avg_ttft_ms?: number
+    avg_tokens_per_sec?: number
+    total_energy_joules?: number
+    intelligence_per_watt?: number
+  } | null>(null)
+  const [voiceWatches, setVoiceWatches] = useState<Array<{ id?: string; target?: string; interval_s?: number }>>([])
+  const [copiedPairLink, setCopiedPairLink] = useState(false)
+
   const mode: Mode = systemStatus?.mode ?? 'local'
   const autonomy: AutonomyMode = systemStatus?.autonomy_mode ?? 'restricted'
   const offlineLock: OfflineLock = systemStatus?.offline_lock ?? 'unlocked'
@@ -169,6 +222,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   useEffect(() => {
     void loadRoutingModalData()
     void loadVoiceModalData()
+    void isFingerprintAvailable().then(setFpAvail).catch(() => undefined)
     if (Capacitor.isNativePlatform()) {
       CapacitorUpdater.current()
         .then((cur) => {
@@ -213,14 +267,20 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const loadRoutingModalData = async () => {
     setError(null)
     try {
-      const [modelsRes, provRes, prefsRes] = await Promise.all([
+      const [modelsRes, provRes, prefsRes, histRes] = await Promise.all([
         apiClient.getJson<{ models: CatalogModelItem[] }>('/models'),
         apiClient.getJson<{ providers: ProviderItemConfig[] }>('/models/providers/config'),
         apiClient.getJson<RoutingPrefsData>('/models/routing/preferences'),
+        apiClient
+          .getJson<{ history?: Array<{ provider?: string; model?: string; mode?: string; timestamp?: string }> }>(
+            '/models/routing/history?limit=8',
+          )
+          .catch(() => ({ history: [] })),
       ])
       setCatalogModels(modelsRes.models ?? [])
       setProviders(provRes.providers ?? [])
       setRoutingPrefs(prefsRes)
+      setRoutingHistory(histRes.history ?? [])
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load routing configuration.')
     }
@@ -228,8 +288,16 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 
   const loadVoiceModalData = async () => {
     try {
-      const res = await apiClient.getJson<VoiceStatusResponse>('/voice/status')
+      const [res, watchesRes] = await Promise.all([
+        apiClient.getJson<VoiceStatusResponse>('/voice/status'),
+        apiClient
+          .getJson<{ watches?: Array<{ id?: string; target?: string; interval_s?: number }> }>(
+            '/voice/watches',
+          )
+          .catch(() => ({ watches: [] })),
+      ])
       setVoiceStatus(res)
+      setVoiceWatches(watchesRes.watches ?? [])
     } catch {
       // keep existing
     }
@@ -238,15 +306,24 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const loadFeaturesModalData = async () => {
     setLoadingFeatures(true)
     try {
-      const [intelRes, healthRes] = await Promise.all([
+      const [intelRes, healthRes, effRes] = await Promise.all([
         apiClient.getJson<{
           self_model?: { capabilities?: SelfModelCapability[]; limitations?: string[] }
         }>('/system/intelligence?refresh=true'),
         apiClient.getJson<ModelHealthResponse>('/models/health'),
+        apiClient
+          .getJson<{
+            avg_ttft_ms?: number
+            avg_tokens_per_sec?: number
+            total_energy_joules?: number
+            intelligence_per_watt?: number
+          }>('/system/telemetry/efficiency')
+          .catch(() => null),
       ])
       setCapabilities(intelRes.self_model?.capabilities ?? [])
       setLimitations(intelRes.self_model?.limitations ?? [])
       setHealth(healthRes)
+      setEfficiencyStats(effRes)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load system capabilities.')
     } finally {
@@ -374,6 +451,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     const prevLock = offlineLock
     const nextLock: OfflineLock = offlineLock === 'locked' ? 'unlocked' : 'locked'
     patchSystemStatus({ offline_lock: nextLock })
+    triggerHaptic('medium')
     try {
       await apiClient.postJson('/security/offline-lock', {
         offline_lock: nextLock,
@@ -386,11 +464,109 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     }
   }
 
+  const handleToggleFingerprintLock = async () => {
+    setFpError(null)
+    if (!fpLockEnabled) {
+      const avail = await isFingerprintAvailable()
+      setFpAvail(avail)
+      if (avail.available) {
+        const res = await authenticateFingerprint('Verify fingerprint to enable Fingerprint Lock')
+        if (!res.ok) {
+          setFpError(res.error || 'Fingerprint verification cancelled.')
+          return
+        }
+      }
+      setFingerprintLockEnabled(true)
+      setFpLockEnabledState(true)
+      triggerHaptic('success')
+    } else {
+      setFingerprintLockEnabled(false)
+      setFpLockEnabledState(false)
+      triggerHaptic('light')
+    }
+  }
+
+  const handleToggleFingerprintSensitive = () => {
+    const next = !fpSensitiveEnabled
+    setFingerprintForSensitiveActionsEnabled(next)
+    setFpSensitiveEnabledState(next)
+    triggerHaptic('light')
+  }
+
+  const handlePreviewKillSwitch = async () => {
+    setError(null)
+    setKillFeedback(null)
+    setKillBusy(true)
+    try {
+      const preview = await apiClient.getJson<{
+        running_tasks: number
+        pending_approvals: number
+        active_leases: number
+        cloud_connected: boolean
+        confirmation_text: string
+      }>('/system/kill-switch/preview')
+      setKillPreview(preview)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to preview kill-switch.')
+    } finally {
+      setKillBusy(false)
+    }
+  }
+
+  const handleEngageKillSwitch = async () => {
+    if (fpLockEnabled && fpSensitiveEnabled) {
+      const fp = await authenticateFingerprint('Verify fingerprint to engage Kill-Switch')
+      if (!fp.ok) {
+        setError(fp.error || 'Fingerprint verification cancelled.')
+        return
+      }
+    }
+    setKillBusy(true)
+    setError(null)
+    try {
+      await apiClient.postJson('/system/kill-switch/engage', {})
+      triggerHaptic('heavy')
+      setKillPreview(null)
+      setKillFeedback('Emergency Kill-Switch engaged: active tasks stopped & Offline Lock enabled.')
+      void reconcile()
+    } catch (err) {
+      triggerHaptic('error')
+      setError(err instanceof Error ? err.message : 'Failed to engage kill-switch.')
+    } finally {
+      setKillBusy(false)
+    }
+  }
+
+  const handlePreviewRouting = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!previewPrompt.trim()) return
+    try {
+      const res = await apiClient.postJson<{
+        provider?: string
+        model?: string
+        mode?: string
+        reason?: string
+      }>('/models/routing/preview', { prompt: previewPrompt.trim(), mode: routingTab })
+      setPreviewResult(res)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Routing preview failed.')
+    }
+  }
+
+  const handleStopWatches = async () => {
+    try {
+      await apiClient.postJson('/voice/watches/stop', {})
+      setVoiceWatches([])
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to stop screen watches.')
+    }
+  }
+
   const handleSavePassword = async (e: React.FormEvent) => {
     e.preventDefault()
     const clean = newPassword.trim()
-    if (clean.length < 4) {
-      setError('Password must be at least 4 characters long.')
+    if (clean.length < 8) {
+      setError('Password must be at least 8 characters long.')
       return
     }
     setSavingPassword(true)
@@ -761,6 +937,70 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             Approvals ({pendingApprovals.length})
           </button>
         </div>
+
+        {/* Fingerprint App Lock (strictly fingerprint-only) */}
+        <div className="pt-2 border-t border-border space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-medium text-foreground flex items-center gap-1.5">
+                <Fingerprint size={14} className="text-[#4cc38a]" /> Fingerprint App Lock
+              </div>
+              <div className="font-mono text-[10px] text-muted-foreground">
+                {fpAvail?.available
+                  ? 'Hardware fingerprint sensor ready'
+                  : fpAvail?.reason || 'Require enrolled fingerprint on app unlock'}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleToggleFingerprintLock()}
+              aria-label="Toggle Fingerprint App Lock"
+              className={`min-h-[34px] px-3 rounded-lg font-mono text-[10.5px] border transition-colors ${
+                fpLockEnabled
+                  ? 'bg-[#20bf86]/20 border-[#4cc38a]/40 text-[#4cc38a]'
+                  : 'bg-background border-border text-muted-foreground'
+              }`}
+            >
+              {fpLockEnabled ? 'ON' : 'OFF'}
+            </button>
+          </div>
+          {fpLockEnabled && (
+            <button
+              type="button"
+              onClick={handleToggleFingerprintSensitive}
+              className="w-full flex items-center justify-between rounded-lg border border-border bg-background px-3 py-2 text-[11px]"
+            >
+              <span className="text-secondary-foreground">Require fingerprint for Approvals &amp; Kill-Switch</span>
+              <span className={`font-mono ${fpSensitiveEnabled ? 'text-[#4cc38a]' : 'text-muted-foreground'}`}>
+                {fpSensitiveEnabled ? 'ON' : 'OFF'}
+              </span>
+            </button>
+          )}
+          {fpError && <div className="text-[11px] text-[#f5b8ba]">{fpError}</div>}
+        </div>
+
+        {/* Emergency Kill-Switch */}
+        <div className="pt-2 border-t border-border space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-medium text-[#ffb4ab] flex items-center gap-1.5">
+                <OctagonAlert size={14} /> Emergency Kill-Switch
+              </div>
+              <div className="font-mono text-[10px] text-muted-foreground">
+                Stop running tasks, cancel approvals &amp; engage Offline Lock
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={killBusy}
+              onClick={() => void handlePreviewKillSwitch()}
+              className="min-h-[36px] px-3 rounded-lg border border-[#ffb4ab]/35 bg-[#93000a]/35 text-[#ffdad6] font-mono text-[11px] shrink-0 disabled:opacity-50"
+            >
+              {killBusy ? 'Checking…' : 'Kill-Switch'}
+            </button>
+          </div>
+          {killFeedback && <div className="text-[11px] text-[#4cc38a]">{killFeedback}</div>}
+        </div>
       </section>
 
       {/* Compact Session & Credentials */}
@@ -833,13 +1073,13 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 setPasswordFeedback(null)
                 setNewPassword(e.target.value)
               }}
-              placeholder="Set or change Sunday password (min 4 chars)"
+              placeholder="Set or change Sunday password (min 8 chars)"
               aria-label="New Sunday password"
               className="flex-1 min-h-[38px] rounded-lg border border-[#1e293b] bg-[#080a0f] px-3 text-xs text-[#e3e2e5] placeholder:text-[#94a3b8]/60 focus:border-[#87ceff] focus:outline-none"
             />
             <button
               type="submit"
-              disabled={savingPassword || newPassword.trim().length < 4}
+              disabled={savingPassword || newPassword.trim().length < 8}
               className="min-h-[38px] px-3 rounded-lg bg-[#282C35] hover:bg-[#323742] border border-white/[0.12] font-mono text-[11px] text-[#F3F4F6] disabled:opacity-45 shrink-0"
             >
               {savingPassword ? 'Saving…' : 'Save Password'}
@@ -851,7 +1091,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         <div className="pt-2 border-t border-[#1e293b] space-y-2">
           <div className="flex items-center justify-between gap-2">
             <div>
-              <div className="text-xs font-medium text-[#e3e2e5]">6-Digit Quick PIN</div>
+              <div className="text-xs font-medium text-[#e3e2e5]">8-Digit Quick PIN</div>
               <div className="font-mono text-[10px] text-[#94a3b8]">
                 One-time 5m code to sign in another device fast
               </div>
@@ -862,12 +1102,12 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               onClick={() => void handleGenerateQuickPin()}
               className="min-h-[36px] px-3 rounded-lg bg-[#282C35] hover:bg-[#323742] border border-white/[0.12] font-mono text-[11px] text-[#87ceff] shrink-0 disabled:opacity-50"
             >
-              {generatingPin ? 'Generating…' : 'Generate 6-Digit PIN'}
+              {generatingPin ? 'Generating…' : 'Generate 8-Digit PIN'}
             </button>
           </div>
 
           {quickPinInfo && (
-            <div className="rounded-lg border border-[#87ceff]/30 bg-[#080a0f] p-2.5 space-y-1 text-xs">
+            <div className="rounded-lg border border-[#87ceff]/30 bg-[#080a0f] p-3 space-y-2.5 text-xs">
               <div className="flex items-center justify-between">
                 <span className="font-mono text-[10px] text-[#94a3b8]">
                   Expires in {Math.round(quickPinInfo.expires_in_seconds / 60)} min
@@ -876,6 +1116,27 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                   {quickPinInfo.pin}
                 </span>
               </div>
+              {(() => {
+                const pairUrl = quickPinInfo.lan_urls?.[0] || backendUrl || 'http://127.0.0.1:8000'
+                const uri = buildPairingUri(pairUrl, quickPinInfo.pin)
+                return (
+                  <div className="flex flex-col items-center gap-2 pt-1">
+                    <QrCodeSvg value={uri} size={136} label="Quick PIN QR Code" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(uri)
+                        setCopiedPairLink(true)
+                        window.setTimeout(() => setCopiedPairLink(false), 1500)
+                      }}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-white/[0.12] bg-[#161b26] font-mono text-[10px] text-[#87ceff]"
+                    >
+                      <Copy size={11} />
+                      {copiedPairLink ? 'Copied Pairing Link' : 'Copy Pairing Link'}
+                    </button>
+                  </div>
+                )
+              })()}
               {quickPinInfo.lan_urls?.length > 0 && (
                 <div className="font-mono text-[10px] text-[#94a3b8] break-all">
                   Phone URLs: {quickPinInfo.lan_urls.join(' · ')}
@@ -1228,6 +1489,47 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                   </div>
                 </div>
               )}
+
+              {/* Routing Preview & Recent History */}
+              <div className="p-3 rounded-xl bg-[#12161f] border border-[#1e293b] space-y-2.5">
+                <div className="font-mono text-[10px] uppercase text-[#94a3b8]">
+                  Routing Preview &amp; History
+                </div>
+                <form onSubmit={(e) => void handlePreviewRouting(e)} className="flex gap-2">
+                  <input
+                    type="text"
+                    value={previewPrompt}
+                    onChange={(e) => setPreviewPrompt(e.target.value)}
+                    placeholder="Test prompt routing..."
+                    aria-label="Test prompt routing"
+                    className="flex-1 min-h-[36px] rounded-lg border border-[#1e293b] bg-[#080a0f] px-2.5 text-xs text-[#e3e2e5] focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!previewPrompt.trim()}
+                    className="px-3 rounded-lg bg-[#282C35] border border-white/[0.12] font-mono text-[11px] text-[#F3F4F6] disabled:opacity-45"
+                  >
+                    Preview
+                  </button>
+                </form>
+                {previewResult && (
+                  <div className="rounded-lg border border-[#87ceff]/30 bg-[#080a0f] p-2 text-[11px] text-[#e3e2e5]">
+                    Target: <span className="font-mono text-[#87ceff]">{previewResult.provider || 'auto'}</span>{' '}
+                    {previewResult.model ? `(${previewResult.model})` : ''}
+                    {previewResult.reason ? ` — ${previewResult.reason}` : ''}
+                  </div>
+                )}
+                {routingHistory.length > 0 && (
+                  <div className="space-y-1 pt-1 border-t border-[#1e293b]">
+                    {routingHistory.slice(0, 4).map((h, i) => (
+                      <div key={i} className="flex items-center justify-between text-[10.5px] font-mono text-[#94a3b8]">
+                        <span className="truncate">{h.provider || 'local'} · {h.model || 'default'}</span>
+                        <span>{h.mode || ''}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         </div>
@@ -1387,6 +1689,47 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 {sttResult && <div className="text-xs text-[#4edea3]">{sttResult}</div>}
                 {sttError && <div className="text-xs text-[#ffb4ab]">{sttError}</div>}
               </div>
+
+              {/* Phone Mic Preference & Active Screen Watches */}
+              <div className="p-3.5 rounded-xl bg-[#12161f] border border-[#1e293b] space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="text-xs font-medium text-[#e3e2e5]">Prefer Phone Microphone</div>
+                    <div className="font-mono text-[10px] text-[#94a3b8]">
+                      Record from phone mic first before host fallback
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = setVoicePreferences({ preferPhoneMic: !voicePrefs.preferPhoneMic })
+                      setLocalVoicePrefs(next)
+                    }}
+                    className={`px-2.5 py-1 rounded-lg font-mono text-[10px] border ${
+                      voicePrefs.preferPhoneMic
+                        ? 'bg-[#282C35] border-white/[0.18] text-[#4edea3]'
+                        : 'bg-[#080a0f] border-[#1e293b] text-[#94a3b8]'
+                    }`}
+                  >
+                    {voicePrefs.preferPhoneMic ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+
+                <div className="pt-2 border-t border-[#1e293b] flex items-center justify-between">
+                  <span className="font-mono text-[10px] uppercase text-[#94a3b8]">
+                    Active Screen Watches ({voiceWatches.length})
+                  </span>
+                  {voiceWatches.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void handleStopWatches()}
+                      className="px-2.5 py-1 rounded-lg bg-[#93000a]/50 border border-[#ffb4ab]/35 font-mono text-[10px] text-[#ffdad6]"
+                    >
+                      Stop All Watches
+                    </button>
+                  )}
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -1452,6 +1795,25 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                   </button>
                 ))}
               </div>
+
+              {efficiencyStats && (
+                <div className="grid grid-cols-2 gap-1.5">
+                  <div className="rounded-lg bg-[#12161f] border border-[#1e293b] px-2.5 py-2 text-[11px]">
+                    <span className="font-mono text-[9.5px] text-[#94a3b8] block">Avg TTFT</span>
+                    <span className="font-mono text-[#e3e2e5]">
+                      {efficiencyStats.avg_ttft_ms != null ? `${Math.round(efficiencyStats.avg_ttft_ms)} ms` : '—'}
+                    </span>
+                  </div>
+                  <div className="rounded-lg bg-[#12161f] border border-[#1e293b] px-2.5 py-2 text-[11px]">
+                    <span className="font-mono text-[9.5px] text-[#94a3b8] block">Throughput</span>
+                    <span className="font-mono text-[#4edea3]">
+                      {efficiencyStats.avg_tokens_per_sec != null
+                        ? `${efficiencyStats.avg_tokens_per_sec.toFixed(1)} tok/s`
+                        : '—'}
+                    </span>
+                  </div>
+                </div>
+              )}
 
               {limitations.length > 0 && (
                 <div className="p-2.5 rounded-xl bg-[#12161f] border border-[#ffb4ab]/30 space-y-1">
@@ -1530,6 +1892,57 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                   ))
                 )}
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Emergency Kill-Switch Confirmation Modal */}
+      {killPreview && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm Emergency Kill-Switch"
+          className="fixed inset-0 z-[80] bg-background/90 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-sm rounded-2xl border border-[#ffb4ab]/40 bg-card p-5 space-y-3.5">
+            <div className="flex items-center gap-2 text-[#ffb4ab]">
+              <OctagonAlert size={20} />
+              <h2 className="text-base font-medium text-foreground">Confirm Emergency Kill-Switch</h2>
+            </div>
+            <p className="text-xs text-secondary-foreground leading-relaxed">
+              {killPreview.confirmation_text}
+            </p>
+            <div className="grid grid-cols-3 gap-1.5 text-center font-mono text-[10.5px]">
+              <div className="rounded-lg border border-border bg-background p-2">
+                <div className="text-foreground font-semibold">{killPreview.running_tasks}</div>
+                <div className="text-muted-foreground">Tasks</div>
+              </div>
+              <div className="rounded-lg border border-border bg-background p-2">
+                <div className="text-foreground font-semibold">{killPreview.pending_approvals}</div>
+                <div className="text-muted-foreground">Approvals</div>
+              </div>
+              <div className="rounded-lg border border-border bg-background p-2">
+                <div className="text-foreground font-semibold">{killPreview.active_leases}</div>
+                <div className="text-muted-foreground">Leases</div>
+              </div>
+            </div>
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setKillPreview(null)}
+                className="flex-1 h-10 rounded-xl border border-border bg-secondary text-xs font-medium text-foreground"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={killBusy}
+                onClick={() => void handleEngageKillSwitch()}
+                className="flex-1 h-10 rounded-xl bg-[#e5484d] text-white text-xs font-medium disabled:opacity-50"
+              >
+                {killBusy ? 'Engaging…' : 'Engage Kill-Switch'}
+              </button>
             </div>
           </div>
         </div>

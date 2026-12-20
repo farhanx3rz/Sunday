@@ -213,6 +213,7 @@ class ReadControlInput(BaseModel):
     expected_process_name: Optional[str] = Field(default=None, max_length=128)
     binding_token: Optional[str] = Field(default=None, max_length=64)
     backend: AutomationBackend = AutomationBackend.AUTO
+    fast_mode: bool = False
 
 
 class ReadControlOutput(BaseModel):
@@ -234,9 +235,11 @@ class ClickControlInput(BaseModel):
     expected_title_contains: Optional[str] = Field(default=None, max_length=256)
     binding_token: Optional[str] = Field(default=None, max_length=64)
     backend: AutomationBackend = AutomationBackend.AUTO
+    fast_mode: bool = False
     allow_coordinate_fallback: bool = False
     is_external_or_destructive: bool = False
     double_click: bool = False
+    fast_mode: bool = False
 
 
 class ClickControlOutput(BaseModel):
@@ -262,9 +265,11 @@ class FillControlInput(BaseModel):
     expected_title_contains: Optional[str] = Field(default=None, max_length=256)
     binding_token: Optional[str] = Field(default=None, max_length=64)
     backend: AutomationBackend = AutomationBackend.AUTO
+    fast_mode: bool = False
     is_sensitive_input: bool = False
     verified_field: bool = False
     is_external_or_destructive: bool = False
+    fast_mode: bool = False
 
 
 class FillControlOutput(BaseModel):
@@ -291,6 +296,7 @@ class SendKeysInput(BaseModel):
     expected_title_contains: Optional[str] = Field(default=None, max_length=256)
     is_shortcut: bool = True
     verified_field: bool = False
+    fast_mode: bool = False
 
 
 class SendKeysOutput(BaseModel):
@@ -314,6 +320,7 @@ class ScrollControlInput(BaseModel):
     expected_process_name: Optional[str] = Field(default=None, max_length=128)
     binding_token: Optional[str] = Field(default=None, max_length=64)
     backend: AutomationBackend = AutomationBackend.AUTO
+    fast_mode: bool = False
 
 
 class ScrollControlOutput(BaseModel):
@@ -377,6 +384,7 @@ class ObserveDesktopStateInput(BaseModel):
     expected_process_name: Optional[str] = Field(default=None, max_length=128)
     binding_token: Optional[str] = Field(default=None, max_length=64)
     backend: AutomationBackend = AutomationBackend.AUTO
+    fast_mode: bool = False
 
 
 class ObserveDesktopStateOutput(BaseModel):

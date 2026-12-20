@@ -132,6 +132,7 @@ class OcrScreenshotInput(BaseModel):
     image_path: Optional[str] = Field(default=None, max_length=1024)
     min_confidence: float = Field(default=0.35, ge=0.0, le=1.0)
     max_items: int = Field(default=200, ge=1, le=1000)
+    max_dimension: Optional[int] = Field(default=None, ge=320, le=8192)
 
 
 class OcrScreenshotOutput(BaseModel):

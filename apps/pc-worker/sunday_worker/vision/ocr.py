@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import tempfile
 import threading
 from typing import Any, Callable, List, Optional, Sequence
 
@@ -39,21 +40,59 @@ class LocalOcrEngine:
         captured_at: str,
         min_confidence: float = 0.35,
         max_items: int = 200,
+        max_dimension: Optional[int] = None,
     ) -> tuple[List[OcrTextItem], str, List[str]]:
         if not image_path.is_file():
             raise ToolError("not_found", f"Screenshot file does not exist: {image_path}")
+        tmp_scaled_path: Optional[Path] = None
+        ocr_input: Any = str(image_path)
         try:
             with Image.open(image_path) as im:
                 width, height = im.size
+                resized = im
+                if max_dimension is not None and max(width, height) > int(max_dimension):
+                    scale = float(max_dimension) / float(max(width, height))
+                    new_w = max(1, int(round(width * scale)))
+                    new_h = max(1, int(round(height * scale)))
+                    resized = im.resize((new_w, new_h), Image.Resampling.LANCZOS)
+                    width, height = new_w, new_h
+
+                if self._ocr_callable is None:
+                    try:
+                        import numpy as np
+
+                        ocr_input = np.array(resized.convert("RGB"))
+                    except ImportError:
+                        if resized is not im:
+                            fd, tmp_name = tempfile.mkstemp(prefix="sunday_ocr_", suffix=".png")
+                            import os
+
+                            os.close(fd)
+                            tmp_scaled_path = Path(tmp_name)
+                            resized.save(tmp_scaled_path, format="PNG")
+                            ocr_input = str(tmp_scaled_path)
+                elif resized is not im:
+                    fd, tmp_name = tempfile.mkstemp(prefix="sunday_ocr_", suffix=".png")
+                    import os
+
+                    os.close(fd)
+                    tmp_scaled_path = Path(tmp_name)
+                    resized.save(tmp_scaled_path, format="PNG")
+                    ocr_input = str(tmp_scaled_path)
         except Exception as exc:
+            if tmp_scaled_path is not None:
+                tmp_scaled_path.unlink(missing_ok=True)
             raise ToolError("validation_error", f"Failed to open image for OCR: {exc}") from exc
 
         try:
             with self._lock:
                 engine = self._get_engine()
-                raw_res = engine(str(image_path))
+                raw_res = engine(ocr_input)
         except Exception as exc:
             raise ToolError("ocr_failed", f"Local OCR failed: {exc}") from exc
+        finally:
+            if tmp_scaled_path is not None:
+                tmp_scaled_path.unlink(missing_ok=True)
 
         # RapidOCR returns (results, elapse) where results is list of [box_4pts, text, score] or None
         entries: Sequence[Any] = ()

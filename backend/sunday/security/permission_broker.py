@@ -155,13 +155,32 @@ class PermissionBroker(ExecutionPolicy):
                 metadata={"code": "read_only_mode_blocked", "proposal_hash": proposal_hash},
             )
 
+        from sunday.autonomy.registry import FULL_AUTONOMY_ONLY_TOOLS
+
         autonomy_mode = str(ctx.get("autonomy_mode", "restricted")).lower()
-        if tid == "system.run_command" and autonomy_mode != "full_autonomy":
+        is_full_autonomy_only = (
+            tid in FULL_AUTONOMY_ONLY_TOOLS
+            or (tid == "system.services" and str(args.get("action", "")).lower() in {"start", "stop", "restart"})
+            or (tid == "system.packages" and str(args.get("action", "")).lower() == "install")
+            or (tid == "windows.registry" and str(args.get("action", "")).lower() in {"set", "delete"})
+            or (tid == "windows.task_schedule" and str(args.get("action", "")).lower() in {"create", "delete"})
+        )
+        if is_full_autonomy_only and autonomy_mode != "full_autonomy":
             return ApprovalDecision(
                 decision=PolicyDecision.DENY,
-                reason="Tool 'system.run_command' requires Full Autonomy mode (blocked in Restricted mode)",
+                reason=f"Tool '{tid}' requires Full Autonomy mode (blocked in Restricted mode)",
                 metadata={"code": "permission_denied", "proposal_hash": proposal_hash},
             )
+        if tid == "system.packages" and str(args.get("action", "")).lower() == "install":
+            from sunday.core.config import settings as pkg_settings
+
+            eff_lock = str(ctx.get("offline_lock", getattr(pkg_settings, "offline_lock", "unlocked"))).lower()
+            if eff_lock == "locked":
+                return ApprovalDecision(
+                    decision=PolicyDecision.DENY,
+                    reason="OFFLINE LOCK blocks system.packages install",
+                    metadata={"code": "offline_lock_blocked", "proposal_hash": proposal_hash},
+                )
 
         # 2 & 4. Target binding & path/scope restrictions
         if target_binding and ".." in PurePath(str(target_binding)).parts:
@@ -211,7 +230,17 @@ class PermissionBroker(ExecutionPolicy):
                 check_raw_path_syntax,
             )
 
-            path_keys = ("path", "source_path", "destination_path", "root_path", "file_a", "file_b", "output_path")
+            path_keys = (
+                "path",
+                "source_path",
+                "destination_path",
+                "root_path",
+                "file_a",
+                "file_b",
+                "output_path",
+                "archive_path",
+                "output_dir",
+            )
             new_name = args.get("new_name")
             if new_name is not None:
                 if any(ch in str(new_name) for ch in ("/", "\\", ":", "\x00")) or str(new_name) in {".", ".."}:
@@ -229,20 +258,28 @@ class PermissionBroker(ExecutionPolicy):
             ):
                 effective_roots.append(str(Path(str(ctx["staging_dir"])) / "browser_downloads"))
             guard = PathSafetyGuard(effective_roots) if effective_roots else None
+            path_candidates: List[str] = []
             for pkey in path_keys:
                 pval = args.get(pkey)
-                if not pval:
-                    continue
+                if pval:
+                    path_candidates.append(str(pval))
+            for sp in args.get("source_paths") or []:
+                if sp:
+                    path_candidates.append(str(sp))
+            for ed in args.get("edits") or []:
+                if isinstance(ed, dict) and ed.get("path"):
+                    path_candidates.append(str(ed["path"]))
+            for pval in path_candidates:
                 try:
-                    check_raw_path_syntax(str(pval))
-                    if _is_sensitive_system_path(Path(str(pval)).resolve(strict=False), DEFAULT_DENIED_SYSTEM_PATHS):
+                    check_raw_path_syntax(pval)
+                    if _is_sensitive_system_path(Path(pval).resolve(strict=False), DEFAULT_DENIED_SYSTEM_PATHS):
                         return ApprovalDecision(
                             decision=PolicyDecision.DENY,
-                            reason=f"Access to sensitive/system path in '{pkey}' denied",
+                            reason="Access to sensitive/system path denied",
                             metadata={"code": "permission_denied", "proposal_hash": proposal_hash},
                         )
                     if guard is not None:
-                        guard.resolve_and_validate(str(pval), must_exist=None)
+                        guard.resolve_and_validate(pval, must_exist=None)
                 except PathSafetyError as exc:
                     if (
                         "outside approved roots" in str(exc)

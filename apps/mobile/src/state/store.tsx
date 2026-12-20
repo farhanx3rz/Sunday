@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useRef, useSt
 import { ApiError, apiClient } from '../api/apiClient'
 import { EventStreamClient } from '../api/events'
 import { useSession } from '../api/session'
+import { syncWidgetState } from '../lib/nativeBridge'
 import type { HoloActivityEvent } from '../components/holocore/HoloCoreController'
 import {
   isPastLogTask,
@@ -37,6 +38,7 @@ export interface SundayStoreState {
   coreEvent: HoloActivityEvent | null
   loading: boolean
   lastSyncedAt: string | null
+  pendingOfflineMode: Mode | null
   reconcile: () => Promise<void>
   patchSystemStatus: (patch: Partial<SystemStatus>) => void
   queueOfflineMode: (mode: Mode | null) => void
@@ -103,19 +105,19 @@ export const SundayStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const reconcileTimerRef = useRef<number | null>(null)
   const clearOpTimerRef = useRef<number | null>(null)
   const eventCounterRef = useRef(0)
-  const pendingModeRef = useRef<Mode | null>(
-    (() => {
-      try {
-        const stored = window.sessionStorage.getItem('sunday_mobile_pending_mode')
-        return stored === 'local' || stored === 'online' || stored === 'auto' ? stored : null
-      } catch {
-        return null
-      }
-    })(),
-  )
+  const [pendingOfflineMode, setPendingOfflineMode] = useState<Mode | null>(() => {
+    try {
+      const stored = window.sessionStorage.getItem('sunday_mobile_pending_mode')
+      return stored === 'local' || stored === 'online' || stored === 'auto' ? stored : null
+    } catch {
+      return null
+    }
+  })
+  const pendingModeRef = useRef<Mode | null>(pendingOfflineMode)
 
   const queueOfflineMode = useCallback((mode: Mode | null) => {
     pendingModeRef.current = mode
+    setPendingOfflineMode(mode)
     try {
       if (mode) {
         window.sessionStorage.setItem('sunday_mobile_pending_mode', mode)
@@ -356,6 +358,16 @@ export const SundayStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }
   }, [authenticated, reconcile, scheduleReconcile, setConnectionState, logout, pushActivity, emitCoreSignal])
 
+  useEffect(() => {
+    if (!systemStatus) return
+    syncWidgetState({
+      mode: systemStatus.mode || 'local',
+      offlineLock: systemStatus.offline_lock || 'unlocked',
+      activeProvider: systemStatus.active_provider || (systemStatus.mode === 'local' ? 'ollama' : 'cloud'),
+      pendingApprovals: pendingApprovals.length,
+    })
+  }, [systemStatus, pendingApprovals.length])
+
   return (
     <SundayStoreContext.Provider
       value={{
@@ -374,6 +386,7 @@ export const SundayStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
         coreEvent,
         loading,
         lastSyncedAt,
+        pendingOfflineMode,
         reconcile,
         patchSystemStatus,
         queueOfflineMode,

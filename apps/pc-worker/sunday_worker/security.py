@@ -101,10 +101,26 @@ def is_interactive_user_session(session_id: int | None = None) -> bool:
     return sid is None or sid > 0
 
 
+_NON_INTERACTIVE_PREFIXES = ("files.", "terminal.", "process.")
+_NON_INTERACTIVE_EXACT = frozenset({
+    "worker.diagnostics",
+    "worker.batch",
+    "worker.checkpoint_create",
+    "worker.checkpoint_rollback",
+    "system.run_command",
+    "system.info",
+    "system.services",
+    "system.packages",
+    "windows.registry",
+    "windows.task_schedule",
+})
+
+
 def ensure_user_session_for_interactive_tool(tool_id: str, session_id: int | None = None) -> None:
     """Fail closed if an interactive operation is attempted in Windows Session 0."""
     sid = get_windows_session_id() if session_id is None else session_id
-    if tool_id != "worker.diagnostics" and not tool_id.startswith("files.") and not is_interactive_user_session(sid):
+    is_non_interactive = tool_id in _NON_INTERACTIVE_EXACT or tool_id.startswith(_NON_INTERACTIVE_PREFIXES)
+    if not is_non_interactive and not is_interactive_user_session(sid):
         raise PermissionError("Session 0 isolation: interactive automation must run in signed-in user session")
 
 
@@ -163,6 +179,7 @@ def validate_lease(envelope, device_id, credential_epoch: int) -> None:
             deadline = deadline.replace(tzinfo=timezone.utc)
         if deadline <= now:
             raise ValueError("expired deadline")
+    from sunday.autonomy.registry import PHASE7_AUTONOMY_TOOL_IDS
     from sunday.browser.registry import PHASE4_BROWSER_TOOL_IDS
     from sunday.desktop.registry import PHASE5_DESKTOP_TOOL_IDS
     from sunday.device_protocol.contracts import ALLOWED_PROTOCOL_TOOLS
@@ -175,6 +192,7 @@ def validate_lease(envelope, device_id, credential_epoch: int) -> None:
         | set(PHASE4_BROWSER_TOOL_IDS)
         | set(PHASE5_DESKTOP_TOOL_IDS)
         | set(PHASE6_VISION_WORKER_TOOL_IDS)
+        | set(PHASE7_AUTONOMY_TOOL_IDS)
     )
     req_cap = getattr(envelope, "required_capability", envelope.tool_id)
     if envelope.tool_id not in allowed_tools or req_cap not in allowed_tools:

@@ -1,12 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <base-config cleartextTrafficPermitted="false">
+    <!--
+      Android network_security_config XML cannot express RFC-1918 IP CIDR ranges
+      (192.168.x.x, 10.x.x.x, 172.16-31.x.x) needed to reach Sunday Core over local Wi-Fi.
+      Cleartext HTTP is permitted at the OS layer while isValidMobileBackendUrl() in
+      apiClient.ts enforces HTTPS for all public/non-LAN hosts.
+    -->
+    <base-config cleartextTrafficPermitted="true">
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>
     </base-config>
-    <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="false">127.0.0.1</domain>
-        <domain includeSubdomains="false">localhost</domain>
-    </domain-config>
 </network-security-config>

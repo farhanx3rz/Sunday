@@ -54,6 +54,8 @@ sunday_security_state.json
 sunday_routing_state.json
 sunday_tokens.db
 apps/pc-worker/dist/
+crates/sunday_native/target/
+backend/sunday/_native/*.dll
 benchmarks/sunday_arena_workspaces/
 debug_renders/
 .agents/

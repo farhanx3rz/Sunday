@@ -234,6 +234,10 @@ class EncryptedCredentialStore:
         ).strip()
         if env_raw:
             return env_raw.encode("utf-8")
+        if config.get_secret_key_source() in {"env", "os_keyring"}:
+            raw = (config.secret_settings.secret_key or "").strip()
+            if raw:
+                return raw.encode("utf-8")
         if os.environ.get("PYTEST_CURRENT_TEST") and config.get_secret_key_source() != "file":
             raw = (config.secret_settings.secret_key or "").strip()
             if raw:

@@ -6,11 +6,13 @@ import {
   getStoredBackendUrl,
   getStoredToken,
   getStoredTokenName,
+  hydrateRememberedSession,
   isSessionRemembered,
   setApiBaseUrl,
   setUnauthorizedHandler,
   storeSessionToken,
 } from './apiClient'
+import { isNativeAndroid } from '../lib/nativeBridge'
 import type {
   ConnectionState,
   PasswordLoginResponse,
@@ -20,6 +22,7 @@ import type {
 
 export interface SessionState {
   authenticated: boolean
+  hydrating: boolean
   tokenName: string | null
   expiresAt: string | null
   backendUrl: string
@@ -45,6 +48,7 @@ const SessionContext = createContext<SessionContextValue | null>(null)
 
 export const SessionProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [authenticated, setAuthenticated] = useState<boolean>(() => Boolean(getStoredToken()))
+  const [hydrating, setHydrating] = useState<boolean>(() => isNativeAndroid() && !getStoredToken())
   const [tokenName, setTokenName] = useState<string | null>(() => getStoredTokenName())
   const [expiresAt, setExpiresAt] = useState<string | null>(null)
   const [backendUrl, setBackendUrl] = useState<string>(() => getStoredBackendUrl())
@@ -82,18 +86,34 @@ export const SessionProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   }, [authenticated])
 
-  // Verify stored token on mount when present
+  // Hydrate remembered native Android session & verify stored token on mount
   useEffect(() => {
-    const existing = getStoredToken()
-    if (!existing) return
     let active = true
-    apiClient
-      .postJson<TokenValidationResponse>(
-        '/auth/validate',
-        { token: existing },
-        { skipAuth: true, skipUnauthorizedHandler: true, timeoutMs: 6000 },
-      )
-      .then((res) => {
+    const init = async () => {
+      let existing = getStoredToken()
+      if (!existing) {
+        const restored = await hydrateRememberedSession()
+        if (!active) return
+        if (restored) {
+          existing = getStoredToken()
+          setBackendUrl(getStoredBackendUrl())
+          setTokenName(getStoredTokenName())
+          if (existing) {
+            setAuthenticated(true)
+            setConnectionState('connecting')
+          }
+        }
+      }
+      if (!active) return
+      setHydrating(false)
+      if (!existing) return
+
+      try {
+        const res = await apiClient.postJson<TokenValidationResponse>(
+          '/auth/validate',
+          { token: existing },
+          { skipAuth: true, skipUnauthorizedHandler: true, timeoutMs: 6000 },
+        )
         if (!active) return
         if (res.valid) {
           setAuthenticated(true)
@@ -103,15 +123,18 @@ export const SessionProvider: React.FC<{ children: React.ReactNode }> = ({ child
         } else {
           handleUnauthorized()
         }
-      })
-      .catch((err) => {
+      } catch (err) {
         if (!active) return
         if (err instanceof ApiError && err.status === 401) {
           handleUnauthorized()
           return
         }
-        setConnectionState(typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'disconnected')
-      })
+        setConnectionState(
+          typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'disconnected',
+        )
+      }
+    }
+    void init()
     return () => {
       active = false
     }
@@ -174,7 +197,7 @@ export const SessionProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const cleanUrl = rawUrl.trim().replace(/\/+$/, '') || getStoredBackendUrl()
       const cleanSecret = passwordOrPin.trim()
       if (!cleanSecret) {
-        setAuthError('Password, 6-digit PIN, or access token is required.')
+        setAuthError('Password, 8-digit PIN, or access token is required.')
         return false
       }
 
@@ -283,6 +306,7 @@ export const SessionProvider: React.FC<{ children: React.ReactNode }> = ({ child
     <SessionContext.Provider
       value={{
         authenticated,
+        hydrating,
         tokenName,
         expiresAt,
         backendUrl,

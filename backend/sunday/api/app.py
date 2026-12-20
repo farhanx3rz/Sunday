@@ -4626,7 +4626,7 @@ async def login_with_password_or_pin(
 async def update_sunday_password(
     payload: Dict[str, Any],
     request: Request,
-    auth: Any = Depends(require_scope("desktop", "admin")),
+    auth: Any = Depends(require_scope("desktop", "mobile", "admin")),
 ) -> Dict[str, Any]:
     """Set or update the owner's Sunday password from an authenticated desktop/admin session."""
     from sunday.core.security import auth_rate_limiter
@@ -4702,7 +4702,7 @@ async def change_sunday_password(
 
 @app.post("/auth/quick-pin")
 async def create_quick_pin(
-    auth: Any = Depends(require_scope("desktop", "admin")),
+    auth: Any = Depends(require_scope("desktop", "mobile", "admin")),
 ) -> Dict[str, Any]:
     """Generate a temporary 8-digit Quick PIN (5m TTL, single-use) for phone login."""
     pin, ttl = password_auth_manager.generate_quick_pin()
@@ -4717,7 +4717,7 @@ async def create_quick_pin(
 async def rotate_token(
     payload: Dict[str, Any],
     request: Request,
-    auth: Any = Depends(require_scope("desktop", "admin")),
+    auth: Any = Depends(require_scope("desktop", "mobile", "admin")),
 ) -> Dict[str, Any]:
     """Rotate the authenticated token: revoke old, issue new.
 
@@ -4738,6 +4738,7 @@ async def rotate_token(
             name=old_name,
             ttl_seconds=ttl_seconds,
             request_id=request_id,
+            scope=getattr(auth, "scope", None),
         )
     except Exception as exc:
         logger.error("Token rotation failed: %s", exc)
@@ -4800,7 +4801,7 @@ async def list_devices(auth: Any = Depends(require_auth)) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 @app.post("/devices/pairing-challenges")
-async def create_device_pairing_challenge(auth: Any = Depends(require_scope("desktop", "admin"))) -> Dict[str, Any]:
+async def create_device_pairing_challenge(auth: Any = Depends(require_scope("desktop", "mobile", "admin"))) -> Dict[str, Any]:
     challenge_id, secret, expires_at = await get_device_repository().create_challenge(_account_id(auth))
     # The secret is revealed exactly once to an already authenticated client.
     return {"challenge_id": str(challenge_id), "challenge": secret, "expires_at": expires_at.isoformat()}
@@ -4856,7 +4857,7 @@ async def get_registered_device(device_id: str, auth: Any = Depends(require_auth
 
 
 @app.post("/devices/{device_id}/rotate-credential")
-async def rotate_device_credential(device_id: str, auth: Any = Depends(require_scope("desktop", "admin"))) -> Dict[str, Any]:
+async def rotate_device_credential(device_id: str, auth: Any = Depends(require_scope("desktop", "mobile", "admin"))) -> Dict[str, Any]:
     try:
         uid = uuid.UUID(device_id)
         device, new_credential = await get_device_repository().rotate_credential(_account_id(auth), uid)
@@ -4880,7 +4881,7 @@ async def rotate_device_credential(device_id: str, auth: Any = Depends(require_s
 
 
 @app.post("/devices/{device_id}/revoke")
-async def revoke_registered_device(device_id: str, auth: Any = Depends(require_scope("desktop", "admin"))) -> Dict[str, Any]:
+async def revoke_registered_device(device_id: str, auth: Any = Depends(require_scope("desktop", "mobile", "admin"))) -> Dict[str, Any]:
     try:
         uid = uuid.UUID(device_id)
         await get_device_repository().revoke(_account_id(auth), uid)
@@ -5797,7 +5798,7 @@ async def get_modes(auth: Any = Depends(require_auth)) -> Dict[str, Any]:
 
 
 @app.put("/system/modes")
-async def put_modes(payload: Dict[str, Any], auth: Any = Depends(require_scope("desktop", "admin"))) -> Dict[str, Any]:
+async def put_modes(payload: Dict[str, Any], auth: Any = Depends(require_scope("desktop", "mobile", "admin"))) -> Dict[str, Any]:
     mode = payload.get("mode")
     autonomy_mode = payload.get("autonomy_mode")
     offline_lock = payload.get("offline_lock")
@@ -5958,7 +5959,7 @@ async def get_offline_lock_status(auth: Any = Depends(require_auth)) -> Dict[str
 
 
 @app.post("/security/offline-lock")
-async def set_offline_lock(payload: Dict[str, Any], auth: Any = Depends(require_scope("desktop", "admin"))) -> Dict[str, Any]:
+async def set_offline_lock(payload: Dict[str, Any], auth: Any = Depends(require_scope("desktop", "mobile", "admin"))) -> Dict[str, Any]:
     """Toggle OFFLINE LOCK with reason and attempt Windows Firewall orchestration."""
     lock_str = payload.get("offline_lock")
     reason = payload.get("reason", "Operator explicit action")
@@ -6135,7 +6136,7 @@ async def get_provider_configs(auth: Any = Depends(require_auth)) -> Dict[str, A
 async def connect_online_provider(
     payload: ProviderConfigConnectRequest,
     request: Request,
-    auth: Any = Depends(require_scope("desktop", "admin")),
+    auth: Any = Depends(require_scope("desktop", "mobile", "admin")),
 ) -> Dict[str, Any]:
     """Validate, encrypt, and configure an online intelligence provider API key."""
     from datetime import datetime, timezone
@@ -6279,7 +6280,7 @@ async def remove_online_provider(
     provider_name: str,
     request: Request,
     key_id: Optional[str] = Query(default=None),
-    auth: Any = Depends(require_scope("desktop", "admin")),
+    auth: Any = Depends(require_scope("desktop", "mobile", "admin")),
 ) -> Dict[str, Any]:
     """Remove a configured external provider key (or one stacked key_id) and safely revert to LOCAL mode if needed."""
     from sunday.core.audit import log_config_changed
@@ -6332,7 +6333,7 @@ async def remove_online_provider(
 async def set_primary_online_provider(
     provider_name: str,
     payload: Optional[Dict[str, Any]] = None,
-    auth: Any = Depends(require_scope("desktop", "admin")),
+    auth: Any = Depends(require_scope("desktop", "mobile", "admin")),
 ) -> Dict[str, Any]:
     """Promote a configured provider (and optionally one of its stacked keys/models) as Primary."""
     from sunday.intelligence.credentials import CredentialResolver

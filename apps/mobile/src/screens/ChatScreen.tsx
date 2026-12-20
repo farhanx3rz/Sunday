@@ -22,7 +22,7 @@ import { streamConversation, type ConversationAttachment, type SseFrame } from '
 import { parseUtcDate } from '../api/types'
 import { MarkdownContent } from '../components/MarkdownContent'
 import { SundayLogo } from '../components/SundayLogo'
-import { InlineVoiceComposer, getVoicePreferences, speakText, stopSpeaking } from '../components/VoiceSheet'
+import { InlineVoiceComposer, bargeInVoice, getVoicePreferences, speakText, stopSpeaking } from '../components/VoiceSheet'
 import { useSundayStore } from '../state/store'
 
 export interface ConversationSummary {
@@ -204,8 +204,34 @@ export const ChatScreen: React.FC = () => {
 
   useEffect(() => {
     const onOpenVoice = () => setVoiceOpen(true)
+    const onSharedChat = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ text?: string; imageBase64?: string; mimeType?: string }>).detail
+      if (!detail) return
+      if (detail.text) {
+        setInput((prev) => (prev ? `${prev}\n${detail.text}` : detail.text || ''))
+      }
+      if (detail.imageBase64) {
+        setAttachments((prev) =>
+          prev.length >= MAX_ATTACHMENTS
+            ? prev
+            : [
+                ...prev,
+                {
+                  name: 'shared-image.png',
+                  mime_type: detail.mimeType || 'image/png',
+                  kind: 'image',
+                  data_base64: detail.imageBase64,
+                },
+              ],
+        )
+      }
+    }
     window.addEventListener('sunday:open-voice', onOpenVoice)
-    return () => window.removeEventListener('sunday:open-voice', onOpenVoice)
+    window.addEventListener('sunday:shared-chat', onSharedChat)
+    return () => {
+      window.removeEventListener('sunday:open-voice', onOpenVoice)
+      window.removeEventListener('sunday:shared-chat', onSharedChat)
+    }
   }, [])
 
   useEffect(() => {
@@ -914,6 +940,22 @@ export const ChatScreen: React.FC = () => {
                           {speakingId === msg.id ? 'Stop' : 'Play'}
                         </span>
                       </button>
+                      {speakingId === msg.id && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void bargeInVoice(conversationId || 'mobile')
+                            setSpeakingId(null)
+                            setVoiceState({ speaking: false })
+                            setVoiceOpen(true)
+                          }}
+                          aria-label="Interrupt and speak"
+                          className="h-8 px-2.5 rounded-xl bg-[#93000a]/35 border border-[#ffb4ab]/35 text-[#ffb4ab] transition-colors flex items-center gap-1"
+                        >
+                          <Mic size={12} />
+                          <span className="font-mono text-[10px]">Interrupt</span>
+                        </button>
+                      )}
                     </div>
                   ) : (
                     <span />

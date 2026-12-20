@@ -518,4 +518,213 @@ describe('Sunday Mobile Phases C, D & E — Dashboard, Tasks, Devices & Hash App
       expect(screen.queryByText('Old queued task from yesterday')).not.toBeInTheDocument()
     })
   })
+
+  it('supports batch approvals, emergency kill-switch, offline banner, and displays v1.1.0', async () => {
+    window.sessionStorage.setItem('sunday_mobile_token', 'tok_new_feat_1')
+    window.sessionStorage.setItem('sunday_mobile_token_name', 'Mobile')
+
+    let batchPayload: Record<string, unknown> | null = null
+    let killEngaged = false
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      const method = (init?.method || 'GET').toUpperCase()
+      if (url.endsWith('/auth/validate')) {
+        return new Response(JSON.stringify({ valid: true, name: 'Mobile', scope: 'mobile' }), { status: 200 })
+      }
+      if (url.endsWith('/system/status')) {
+        return new Response(
+          JSON.stringify({
+            mode: 'local',
+            autonomy_mode: 'restricted',
+            offline_lock: killEngaged ? 'locked' : 'unlocked',
+            active_provider: 'ollama',
+            tasks: { total: 1, running: 0, by_status: { waiting_approval: 1 } },
+          }),
+          { status: 200 },
+        )
+      }
+      if (url.endsWith('/tasks') && method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            tasks: [
+              {
+                id: 'task-batch-1',
+                user_request: 'Batch action task',
+                task_type: 'automation',
+                status: 'waiting_approval',
+                parent_task_id: null,
+                created_at: '2026-12-20T10:00:00Z',
+                updated_at: '2026-12-20T10:00:00Z',
+                result: null,
+                error: null,
+                cancelled: false,
+                metadata: {},
+              },
+            ],
+          }),
+          { status: 200 },
+        )
+      }
+      if (url.endsWith('/tasks/task-batch-1/approvals')) {
+        return new Response(
+          JSON.stringify({
+            approvals: [
+              {
+                approval_id: 'app-1',
+                task_id: 'task-batch-1',
+                step_id: 's1',
+                account_id: 'acc-1',
+                owner_id: 'acc-1',
+                tool_id: 'files.write',
+                tool_version: '1.0',
+                arguments: { path: 'a.txt' },
+                proposal_hash: 'ph1',
+                bound_hash: 'bh1',
+                status: 'pending',
+                expires_at: '2026-12-20T12:00:00Z',
+              },
+              {
+                approval_id: 'app-2',
+                task_id: 'task-batch-1',
+                step_id: 's2',
+                account_id: 'acc-1',
+                owner_id: 'acc-1',
+                tool_id: 'files.write',
+                tool_version: '1.0',
+                arguments: { path: 'b.txt' },
+                proposal_hash: 'ph2',
+                bound_hash: 'bh2',
+                status: 'pending',
+                expires_at: '2026-12-20T12:00:00Z',
+              },
+            ],
+          }),
+          { status: 200 },
+        )
+      }
+      if (url.endsWith('/tasks/task-batch-1/approvals/batch') && method === 'POST') {
+        batchPayload = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>
+        return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      }
+      if (url.endsWith('/system/kill-switch/preview')) {
+        return new Response(
+          JSON.stringify({
+            running_tasks: 1,
+            pending_approvals: 2,
+            active_leases: 0,
+            cloud_connected: false,
+            confirmation_text: 'Will stop 1 active tasks and engage OFFLINE LOCK.',
+          }),
+          { status: 200 },
+        )
+      }
+      if (url.endsWith('/system/kill-switch/engage') && method === 'POST') {
+        killEngaged = true
+        return new Response(JSON.stringify({ engaged: true }), { status: 200 })
+      }
+      if (url.endsWith('/devices')) {
+        return new Response(JSON.stringify({ devices: [] }), { status: 200 })
+      }
+      return new Response(JSON.stringify({}), { status: 200 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const user = userEvent.setup()
+    render(<App />)
+
+    // Open Approvals and test Batch Approve All
+    await user.click(screen.getByRole('button', { name: 'Notifications and approvals' }))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Approve All \(2\)/i })).toBeInTheDocument()
+    })
+    await user.click(screen.getByRole('button', { name: /Approve All \(2\)/i }))
+    await waitFor(() => {
+      expect(batchPayload).not.toBeNull()
+    })
+
+    // Go to Settings -> verify v1.1.0 & Emergency Kill-Switch preview + engage
+    await user.click(screen.getByRole('button', { name: 'Settings' }))
+    await waitFor(() => {
+      expect(screen.getByText('v1.1.0')).toBeInTheDocument()
+    })
+    await user.click(screen.getByRole('button', { name: 'Kill-Switch' }))
+    await waitFor(() => {
+      expect(screen.getByText(/Will stop 1 active tasks/i)).toBeInTheDocument()
+    })
+    await user.click(screen.getByRole('button', { name: /Engage Kill-Switch/i }))
+    await waitFor(() => {
+      expect(killEngaged).toBe(true)
+      expect(screen.getByText(/Emergency Kill-Switch engaged/i)).toBeInTheDocument()
+    })
+  })
+
+  it('renders live PC worker capabilities grouped in DevicesScreen and lucent BottomNav', async () => {
+    window.sessionStorage.setItem('sunday_mobile_token', 'tok_caps_1')
+    window.sessionStorage.setItem('sunday_mobile_token_name', 'Mobile')
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url.endsWith('/auth/validate')) {
+        return new Response(JSON.stringify({ valid: true, name: 'Mobile', scope: 'mobile' }), { status: 200 })
+      }
+      if (url.endsWith('/system/status')) {
+        return new Response(
+          JSON.stringify({
+            mode: 'online',
+            autonomy_mode: 'restricted',
+            offline_lock: 'unlocked',
+            active_provider: 'deepseek',
+            tasks: { total: 0, running: 0, by_status: {} },
+          }),
+          { status: 200 },
+        )
+      }
+      if (url.endsWith('/tasks')) {
+        return new Response(JSON.stringify({ tasks: [] }), { status: 200 })
+      }
+      if (url.endsWith('/devices')) {
+        return new Response(
+          JSON.stringify({
+            devices: [
+              {
+                id: 'dev-live-1',
+                name: 'Farhan-PC',
+                revoked: false,
+                online: true,
+                worker_version: '0.2.0',
+                os_version: 'Windows-11',
+                capabilities: [
+                  { capability_id: 'worker.batch', healthy: true },
+                  { capability_id: 'system.info', healthy: true },
+                  { capability_id: 'windows.registry', healthy: true },
+                  { capability_id: 'terminal.exec', healthy: true },
+                ],
+              },
+            ],
+          }),
+          { status: 200 },
+        )
+      }
+      return new Response(JSON.stringify({}), { status: 200 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const user = userEvent.setup()
+    render(<App />)
+
+    const nav = screen.getByRole('navigation', { name: 'Primary navigation' })
+    expect(nav.className).toContain('backdrop-blur-xl')
+
+    await user.click(screen.getByRole('button', { name: 'Devices' }))
+    await waitFor(() => {
+      expect(screen.getByText('4 Tools Configured')).toBeInTheDocument()
+      expect(screen.getByText('Worker Runtime')).toBeInTheDocument()
+      expect(screen.getByText('Windows Native')).toBeInTheDocument()
+      expect(screen.getByText('Terminal & Shell')).toBeInTheDocument()
+      expect(screen.getByText('worker.batch')).toBeInTheDocument()
+      expect(screen.getByText('windows.registry')).toBeInTheDocument()
+      expect(screen.getByText('terminal.exec')).toBeInTheDocument()
+    })
+  })
 })
