@@ -60,6 +60,7 @@ class WorkerTransport:
                     send_lock = asyncio.Lock()
                     sem = asyncio.Semaphore(max(1, int(getattr(self.config, "max_concurrent_tasks", 8) or 8)))
                     pending_tasks: set[asyncio.Task[None]] = set()
+                    transport_error: list[BaseException] = []
 
                     async def send(payload: dict) -> None:
                         # Protocol objects only; callers never receive a socket or
@@ -74,6 +75,13 @@ class WorkerTransport:
                                 await self.on_message(msg_data, send)
                             except asyncio.CancelledError:
                                 raise
+                            except (OSError, websockets.WebSocketException) as exc:
+                                if not transport_error:
+                                    transport_error.append(exc)
+                                try:
+                                    await socket.close(code=1011, reason="transport error")
+                                except Exception:
+                                    pass
                             except Exception:
                                 logger.exception("unhandled exception in concurrent worker task")
 
@@ -85,6 +93,8 @@ class WorkerTransport:
                     # established connection alive indefinitely after lock.
                     try:
                         while True:
+                            if transport_error:
+                                raise transport_error[0]
                             if self.offline_locked():
                                 try:
                                     await socket.close(code=1008, reason="OFFLINE LOCK")
@@ -95,6 +105,8 @@ class WorkerTransport:
                             try:
                                 message = await asyncio.wait_for(socket.recv(), timeout=1.0)
                             except asyncio.TimeoutError:
+                                if transport_error:
+                                    raise transport_error[0]
                                 continue
                             parsed_msg = json.loads(message)
                             if isinstance(parsed_msg, dict) and parsed_msg.get("message_type") == "device.task":
