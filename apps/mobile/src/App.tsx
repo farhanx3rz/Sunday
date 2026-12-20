@@ -1,4 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
+import { Capacitor } from '@capacitor/core'
+import { CapacitorUpdater } from '@capgo/capacitor-updater'
 import { AudioLines, Bell, RefreshCw, Share2, User, WifiOff, X } from 'lucide-react'
 import { apiClient } from './api/apiClient'
 import { SessionProvider, useSession } from './api/session'
@@ -52,6 +54,12 @@ export const MobileShell: React.FC = () => {
   const [sharedPayload, setSharedPayload] = useState<NativeSharePayload | null>(null)
   const [shareBusy, setShareBusy] = useState(false)
   const lastNotifiedEventRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    if (Capacitor.isNativePlatform()) {
+      void CapacitorUpdater.notifyAppReady().catch(() => undefined)
+    }
+  }, [])
 
   useEffect(() => {
     if (!authenticated) {
