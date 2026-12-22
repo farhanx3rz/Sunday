@@ -559,6 +559,8 @@ def test_desktop_extended_tools_guards_and_mocked_dispatch() -> None:
         rect=WindowRect(left=10, top=10, right=100, bottom=100),
         binding_token="tok42",
     )
+    if sys.platform != "win32":
+        pytest.skip("Windows-only desktop.pointer_action bounds check")
     with pytest.raises(ToolError, match="outside window rect"):
         adapter.execute("desktop.pointer_action", {"hwnd": 42, "action": "right_click", "x": 500, "y": 500})
 

@@ -152,8 +152,9 @@ async def test_pillar2_stage_and_capability_routing(monkeypatch):
     assert plan_decision.selected_model == "deepseek-chat"
 
     # Long-context SYNTHESIZE stage routes to Gemini (1M context window + synthesize affinity)
-    gw.preferences.preferred_provider = "grok"
-    gw.preferences.preferred_model = "grok-3-mini"
+    # when no provider is hard-pinned in ONLINE mode (explicit ONLINE preference now carries +85/+40).
+    gw.preferences.preferred_provider = None
+    gw.preferences.preferred_model = None
     synth_decision = gw.route(
         prompt="Synthesize this full document repository " + ("word " * 7000),
         hints={"cognitive_stage": "SYNTHESIZE", "category": "summarization"},
