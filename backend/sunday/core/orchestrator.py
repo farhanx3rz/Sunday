@@ -317,6 +317,7 @@ class Orchestrator:
 
         # Authoritative server-side canonical execution event + episodic memory outcome recording
         try:
+            from sunday.cognition.capability_registry import get_capability_registry
             from sunday.cognition.outcome_verifier import VerificationStatus
             from sunday.core.execution_events import (
                 ExecutionEvent,
@@ -354,6 +355,24 @@ class Orchestrator:
             elif exec_status == ExecutionStatus.FAILED:
                 fail_cat = FailureCategory.TOOL_ERROR
 
+            cap_reg = get_capability_registry()
+            tools_used = [
+                str(getattr(s, "tool", None) or (getattr(getattr(s, "proposed_action", None), "tool_id", None) or "")).strip()
+                for s in (steps_executed or [])
+            ]
+            tools_used = [t for t in tools_used if t]
+            resolved_caps = [
+                cid for cid in (cap_reg.resolve_capability_for_tool(t) for t in tools_used) if cid
+            ]
+            primary_cap = resolved_caps[0] if resolved_caps else "reasoning.cognitive_brain"
+
+            ev_refs: List[str] = []
+            if isinstance(ov_raw, dict):
+                for f_item in (ov_raw.get("failures") or [])[:3]:
+                    ev_refs.append(str(f_item)[:200])
+            for unc in (getattr(result, "unresolved_uncertainties", None) or [])[:2]:
+                ev_refs.append(str(unc)[:200])
+
             acc_for_ev = str(context.get("account_id") or getattr(task, "account_id", None) or "default")
             own_for_ev = str(context.get("owner_id") or getattr(task, "owner_id", None) or acc_for_ev)
             dur_ms = float(getattr(result, "execution_time_seconds", 0.0) or 0.0) * 1000.0
@@ -362,6 +381,8 @@ class Orchestrator:
                 owner_id=own_for_ev,
                 task_id=str(task_id),
                 correlation_id=str(updated_metadata.get("correlation_id") or task_id),
+                capability_id=primary_cap,
+                tool_id=tools_used[0] if tools_used else None,
                 execution_mode=str(context.get("operating_mode") or "local"),
                 duration_ms=max(0.0, dur_ms),
                 execution_status=exec_status,
@@ -369,9 +390,45 @@ class Orchestrator:
                 failure_category=fail_cat,
                 retry_count=int(getattr(result, "replan_attempts", 0) or 0),
                 approval_outcome="pending" if exec_status == ExecutionStatus.WAITING_APPROVAL else "not_required",
+                evidence_references=ev_refs,
                 source_component="orchestrator.cognitive_handler",
             )
+
+            conf_raw = verification_evidence.get("confidence_assessment") if isinstance(verification_evidence, dict) else None
+            if isinstance(conf_raw, dict) and conf_raw.get("confidence_score") is not None and ver_status != VerificationStatus.NOT_VERIFIED:
+                try:
+                    from sunday.autonomy.calibration import get_competence_model
+
+                    get_competence_model().ingest_canonical_event(
+                        ev,
+                        predicted_local_prob=float(conf_raw["confidence_score"]),
+                    )
+                except Exception:
+                    pass
+
             get_outcome_publisher().publish(ev)
+
+            if rec in {"completed", "failed"}:
+                try:
+                    from sunday.cognition.experience_learner import get_experience_learning_store
+
+                    fail_reason = None
+                    if rec == "failed":
+                        fail_reason = (ev_refs[0] if ev_refs else None) or summary[:200]
+                    get_experience_learning_store().record_task_reflection(
+                        account_id=acc_for_ev,
+                        task_id=str(task_id),
+                        user_request=task.user_request,
+                        capability_ids=resolved_caps or [primary_cap],
+                        tools_used=tools_used,
+                        success=(rec == "completed"),
+                        verification_status=ver_status.value,
+                        failure_reason=fail_reason,
+                        replan_count=int(getattr(result, "replan_attempts", 0) or 0),
+                        duration_ms=max(0.0, dur_ms),
+                    )
+                except Exception:
+                    pass
         except Exception:
             pass
 

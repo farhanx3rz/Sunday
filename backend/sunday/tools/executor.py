@@ -112,6 +112,7 @@ class ToolExecutor:
             if res.success and res.dispatch_state in {"completed", "returned"} and idempotency_key is not None:
                 self._idempotency_results[(res.task_id, res.step_id, str(idempotency_key))] = res
         try:
+            from sunday.cognition.capability_registry import get_capability_registry
             from sunday.cognition.outcome_verifier import VerificationStatus
             from sunday.core.execution_events import (
                 ExecutionEvent,
@@ -120,19 +121,28 @@ class ToolExecutor:
                 get_outcome_publisher,
             )
 
-            cap_prefix = res.tool_id.split(".")[0] if "." in res.tool_id else res.tool_id
-            cap_map = {
-                "files": "files.operations",
-                "browser": "browser.automation",
-                "desktop": "desktop.automation",
-                "vision": "vision.perception",
-                "research": "research.web_intelligence",
-                "scheduler": "automation.scheduler",
-                "skills": "skills.workflows",
-                "memory": "memory.long_term",
-                "worker": "pc.automation",
-                "system": "system.core_tools",
-            }
+            cap_id = get_capability_registry().resolve_capability_for_tool(res.tool_id)
+            if not cap_id:
+                cap_prefix = res.tool_id.split(".")[0] if "." in res.tool_id else res.tool_id
+                cap_map = {
+                    "files": "files.operations",
+                    "browser": "browser.automation",
+                    "desktop": "desktop.automation",
+                    "vision": "vision.perception",
+                    "research": "research.web_intelligence",
+                    "scheduler": "automation.scheduler",
+                    "skills": "skills.workflows",
+                    "memory": "memory.long_term",
+                    "terminal": "terminal.sessions",
+                    "process": "process.management",
+                    "windows": "windows.administration",
+                    "worker": "pc.automation",
+                    "system": "system.core_tools",
+                }
+                if res.tool_id in {"system.info", "system.services", "system.packages", "system.notify"}:
+                    cap_id = "windows.administration"
+                else:
+                    cap_id = cap_map.get(cap_prefix, cap_prefix)
             if res.dispatch_state == "waiting_approval":
                 ex_status = ExecutionStatus.WAITING_APPROVAL
                 ver_status = VerificationStatus.NOT_VERIFIED
@@ -161,7 +171,7 @@ class ToolExecutor:
                 task_id=str(res.task_id),
                 correlation_id=str(res.task_id),
                 invocation_id=str(res.invocation_id),
-                capability_id=cap_map.get(cap_prefix, cap_prefix),
+                capability_id=cap_id,
                 tool_id=res.tool_id,
                 tool_version=res.tool_version,
                 execution_mode=operating_mode,

@@ -43,9 +43,29 @@ interface SundayNativePluginInterface {
     activeProvider: string
     pendingApprovals: number
   }): Promise<void>
+  isSpeechRecognitionAvailable(): Promise<{ available: boolean }>
+  startSpeechRecognition(options?: { language?: string }): Promise<{ started: boolean }>
+  stopSpeechRecognition(): Promise<{ stopped: boolean }>
+  cancelSpeechRecognition(): Promise<{ cancelled: boolean }>
   addListener(
     eventName: 'sharedContent' | 'deepLinkAction' | 'pairPayload',
     listenerFunc: (data: PendingNativeIntent) => void,
+  ): Promise<{ remove: () => Promise<void> }>
+  addListener(
+    eventName: 'speechPartial' | 'speechResult',
+    listenerFunc: (data: { text: string; final?: boolean }) => void,
+  ): Promise<{ remove: () => Promise<void> }>
+  addListener(
+    eventName: 'speechRms',
+    listenerFunc: (data: { level: number }) => void,
+  ): Promise<{ remove: () => Promise<void> }>
+  addListener(
+    eventName: 'speechError',
+    listenerFunc: (data: { code: number; message: string }) => void,
+  ): Promise<{ remove: () => Promise<void> }>
+  addListener(
+    eventName: 'speechState',
+    listenerFunc: (data: { listening: boolean }) => void,
   ): Promise<{ remove: () => Promise<void> }>
 }
 
@@ -240,4 +260,64 @@ export function syncWidgetState(state: {
 }): void {
   if (!isNativeAndroid()) return
   void SundayNative.updateWidgetState(state).catch(() => undefined)
+}
+
+export async function isNativeSpeechAvailable(): Promise<boolean> {
+  if (!isNativeAndroid()) return false
+  try {
+    const res = await SundayNative.isSpeechRecognitionAvailable()
+    return Boolean(res?.available)
+  } catch {
+    return false
+  }
+}
+
+export async function startNativeSpeech(language?: string): Promise<boolean> {
+  if (!isNativeAndroid()) return false
+  try {
+    const res = await SundayNative.startSpeechRecognition(language ? { language } : undefined)
+    return Boolean(res?.started)
+  } catch {
+    return false
+  }
+}
+
+export async function stopNativeSpeech(): Promise<void> {
+  if (!isNativeAndroid()) return
+  try {
+    await SundayNative.stopSpeechRecognition()
+  } catch {
+    // ignore
+  }
+}
+
+export async function cancelNativeSpeech(): Promise<void> {
+  if (!isNativeAndroid()) return
+  try {
+    await SundayNative.cancelSpeechRecognition()
+  } catch {
+    // ignore
+  }
+}
+
+export async function subscribeNativeSpeech(handlers: {
+  onPartial?: (text: string) => void
+  onResult?: (text: string) => void
+  onRms?: (level: number) => void
+  onError?: (code: number, message: string) => void
+  onState?: (listening: boolean) => void
+}): Promise<() => void> {
+  if (!isNativeAndroid()) return () => {}
+  const handles = await Promise.all([
+    SundayNative.addListener('speechPartial', (d) => handlers.onPartial?.(d?.text ?? '')),
+    SundayNative.addListener('speechResult', (d) => handlers.onResult?.(d?.text ?? '')),
+    SundayNative.addListener('speechRms', (d) => handlers.onRms?.(typeof d?.level === 'number' ? d.level : 0.14)),
+    SundayNative.addListener('speechError', (d) => handlers.onError?.(d?.code ?? -1, d?.message ?? 'Speech error')),
+    SundayNative.addListener('speechState', (d) => handlers.onState?.(Boolean(d?.listening))),
+  ])
+  return () => {
+    for (const h of handles) {
+      void h.remove().catch(() => undefined)
+    }
+  }
 }

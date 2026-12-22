@@ -311,10 +311,19 @@ export const DevicesScreen: React.FC = () => {
       ) : (
         <div className="space-y-3">
           {devices.map((dev) => {
-            const healthyCaps = dev.capabilities.filter((c) => c.healthy).length
+            const totalCaps = capabilitySummary
+              ? capabilitySummary.total
+              : systemCapabilities.length > 0
+                ? systemCapabilities.length
+                : dev.capabilities.length
+            const activeCaps = capabilitySummary
+              ? capabilitySummary.available
+              : systemCapabilities.length > 0
+                ? systemCapabilities.filter((c) => c.available ?? c.healthy).length
+                : dev.capabilities.filter((c) => c.available ?? c.healthy).length
             const capRatio =
-              dev.capabilities.length > 0
-                ? Math.round((healthyCaps / dev.capabilities.length) * 100)
+              totalCaps > 0
+                ? Math.round((activeCaps / totalCaps) * 100)
                 : dev.online
                   ? 100
                   : 0
@@ -394,7 +403,7 @@ export const DevicesScreen: React.FC = () => {
                     </span>
                     <div className="mt-1 flex items-baseline justify-between gap-1">
                       <span className="font-mono text-[11px] text-[#e3e2e5] font-semibold">
-                        {healthyCaps}/{dev.capabilities.length}
+                        {activeCaps}/{totalCaps}
                       </span>
                       <span className="font-mono text-[10px] text-[#87ceff] truncate">
                         {dev.last_seen_at

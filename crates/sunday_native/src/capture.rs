@@ -68,7 +68,7 @@ pub(crate) fn compute_dhash_pair_from_bgra(bgra: &[u8], width: usize, height: us
     (lsb_bits, format!("{:016x}", msb_bits))
 }
 
-fn downsample_bgra_bilinear(src: &[u8], src_w: usize, src_h: usize, dst_w: usize, dst_h: usize) -> Vec<u8> {
+pub(crate) fn downsample_bgra_bilinear(src: &[u8], src_w: usize, src_h: usize, dst_w: usize, dst_h: usize) -> Vec<u8> {
     let mut dst = vec![0u8; dst_w * dst_h * 4];
     let x_ratio = (src_w as f32) / (dst_w as f32);
     let y_ratio = (src_h as f32) / (dst_h as f32);
@@ -111,7 +111,7 @@ fn downsample_bgra_bilinear(src: &[u8], src_w: usize, src_h: usize, dst_w: usize
     dst
 }
 
-fn encode_bgra_to_jpeg(bgra: &[u8], width: i32, height: i32, quality: u8) -> Result<Vec<u8>, String> {
+pub(crate) fn encode_bgra_to_jpeg(bgra: &[u8], width: i32, height: i32, quality: u8) -> Result<Vec<u8>, String> {
     let _com = ComGuard::init_mta()?;
 
     let buf = Buffer::Create(bgra.len() as u32).map_err(|e| format!("Buffer::Create: {e}"))?;
@@ -185,39 +185,26 @@ fn encode_bgra_to_jpeg(bgra: &[u8], width: i32, height: i32, quality: u8) -> Res
     Ok(out)
 }
 
-pub fn capture_screen_json_impl(
-    left: i32,
-    top: i32,
-    width: i32,
-    height: i32,
-    max_width: i32,
-    orb_l: i32,
-    orb_t: i32,
-    orb_r: i32,
-    orb_b: i32,
-    quality: u8,
-) -> String {
-    let t0 = Instant::now();
+pub(crate) fn capture_gdi_bgra(left: i32, top: i32, width: i32, height: i32) -> Result<Vec<u8>, String> {
     if width <= 0 || height <= 0 {
-        return serde_json::json!({"ok": false, "error": "invalid_dimensions"}).to_string();
+        return Err("invalid_dimensions".to_string());
     }
-
     let mut raw_bgra = vec![0u8; (width as usize) * (height as usize) * 4];
     unsafe {
         let screen_dc = GetDC(None);
         if screen_dc.is_invalid() {
-            return serde_json::json!({"ok": false, "error": "GetDC_failed"}).to_string();
+            return Err("GetDC_failed".to_string());
         }
         let mem_dc = CreateCompatibleDC(Some(screen_dc));
         if mem_dc.is_invalid() {
             ReleaseDC(None, screen_dc);
-            return serde_json::json!({"ok": false, "error": "CreateCompatibleDC_failed"}).to_string();
+            return Err("CreateCompatibleDC_failed".to_string());
         }
         let bmp = CreateCompatibleBitmap(screen_dc, width, height);
         if bmp.is_invalid() {
             let _ = DeleteDC(mem_dc);
             ReleaseDC(None, screen_dc);
-            return serde_json::json!({"ok": false, "error": "CreateCompatibleBitmap_failed"}).to_string();
+            return Err("CreateCompatibleBitmap_failed".to_string());
         }
         let old = SelectObject(mem_dc, bmp.into());
         let blt_ok = BitBlt(
@@ -261,9 +248,29 @@ pub fn capture_screen_json_impl(
         ReleaseDC(None, screen_dc);
 
         if !blt_ok || !ok_bits {
-            return serde_json::json!({"ok": false, "error": "BitBlt_or_GetDIBits_failed"}).to_string();
+            return Err("BitBlt_or_GetDIBits_failed".to_string());
         }
     }
+    Ok(raw_bgra)
+}
+
+pub fn capture_screen_json_impl(
+    left: i32,
+    top: i32,
+    width: i32,
+    height: i32,
+    max_width: i32,
+    orb_l: i32,
+    orb_t: i32,
+    orb_r: i32,
+    orb_b: i32,
+    quality: u8,
+) -> String {
+    let t0 = Instant::now();
+    let raw_bgra = match capture_gdi_bgra(left, top, width, height) {
+        Ok(b) => b,
+        Err(e) => return serde_json::json!({"ok": false, "error": e}).to_string(),
+    };
 
     let (out_w, out_h, mut out_bgra) = if max_width > 0 && width > max_width {
         let scale = (max_width as f32) / (width as f32);

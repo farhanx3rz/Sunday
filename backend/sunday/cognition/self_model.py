@@ -71,6 +71,8 @@ class SelfModel(BaseModel):
     operational_state: Dict[str, Any] = Field(default_factory=dict)
     system_profile: Dict[str, Any] = Field(default_factory=dict)
     limitations: List[str] = Field(default_factory=list)
+    diagnostics: Optional[Dict[str, Any]] = Field(default=None)
+    learning_summary: Optional[Dict[str, Any]] = Field(default=None)
     generated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
     def operational_capabilities(self) -> List[CapabilityStateSummary]:
@@ -119,6 +121,25 @@ class SelfModel(BaseModel):
         unavail = [f"{c.name} ({c.status})" for c in self.unavailable_capabilities()]
         if unavail:
             lines.append(f"Unavailable/degraded ({len(unavail)}): {', '.join(unavail[:8])}")
+        unreliable = [
+            f"{c.name} ({round((c.competence.success_rate or 0.0) * 100)}%/{c.competence.sample_count}r)"
+            for c in self.operational_capabilities()
+            if c.competence.competence_state == "unreliable"
+        ]
+        if unreliable:
+            lines.append(f"Unreliable capabilities ({len(unreliable)}): {', '.join(unreliable[:6])}")
+        if self.diagnostics:
+            health = self.diagnostics.get("overall_health", "healthy")
+            score_pct = round(float(self.diagnostics.get("health_score", 1.0)) * 100)
+            top_fixes = self.diagnostics.get("top_fixes") or []
+            fix_note = f" | Top fix: {top_fixes[0]}" if top_fixes else ""
+            lines.append(f"Self-Health: {health} ({score_pct}%){fix_note}")
+        if self.learning_summary and int(self.learning_summary.get("total_lessons", 0)) > 0:
+            lines.append(
+                f"Learned experience: {self.learning_summary.get('active_mistakes', 0)} active mistake(s), "
+                f"{self.learning_summary.get('resolved_mistakes', 0)} resolved, "
+                f"{self.learning_summary.get('proven_successes', 0)} proven pattern(s)"
+            )
         return "\n".join(lines)
 
     def relevant_context_for(self, query: str, max_items: int = 6) -> str:
@@ -163,8 +184,17 @@ class SelfModel(BaseModel):
         for c in selected:
             lim = f" | Limitations: {'; '.join(c.limitations)}" if c.limitations else ""
             appr = " | Requires approval" if c.requires_approval else ""
+            comp_str = ""
+            if c.competence.sample_count > 0 and c.competence.success_rate is not None:
+                comp_str = (
+                    f" | competence={c.competence.competence_state} "
+                    f"({round(c.competence.success_rate * 100)}% over {c.competence.sample_count} runs)"
+                )
+                if c.competence.competence_state == "unreliable" and c.competence.failure_categories:
+                    top_fc = ", ".join(f"{k}({v})" for k, v in list(c.competence.failure_categories.items())[:2])
+                    comp_str += f" [failures: {top_fc}]"
             lines.append(
-                f"- {c.name} (`{c.id}` v{c.version}): status={c.status}, offline_supported={c.offline_supported}{appr}{lim}"
+                f"- {c.name} (`{c.id}` v{c.version}): status={c.status}, offline_supported={c.offline_supported}{appr}{comp_str}{lim}"
             )
         return "\n".join(lines)
 
@@ -289,6 +319,10 @@ class SelfModelGenerator:
         device_environments: Optional[Dict[str, Any]] = None,
         account_id: Optional[str] = None,
         event_repo: Optional[Any] = None,
+        include_diagnostics: bool = True,
+        experience_store: Optional[Any] = None,
+        competence_model: Optional[Any] = None,
+        autonomy_ledger: Optional[Any] = None,
     ) -> SelfModel:
         dep_snapshot = self.health_monitor.get_snapshot()
         self.health_monitor.sync_registry(self.registry)
@@ -426,10 +460,44 @@ class SelfModelGenerator:
             "local_first": True,
         }
 
-        return SelfModel(
+        model_obj = SelfModel(
             identity=identity,
             capabilities=caps_out,
             operational_state=op_state,
             system_profile=resolved_system_profile,
             limitations=limitations,
         )
+
+        acct_key = str(account_id) if account_id is not None else "default"
+        resolved_exp = experience_store
+        if resolved_exp is None and account_id is not None:
+            try:
+                from sunday.cognition.experience_learner import get_experience_learning_store
+
+                resolved_exp = get_experience_learning_store()
+            except Exception:
+                resolved_exp = None
+
+        if resolved_exp is not None:
+            try:
+                model_obj.learning_summary = resolved_exp.get_summary(acct_key).model_dump(mode="json")
+            except Exception:
+                model_obj.learning_summary = None
+
+        if include_diagnostics:
+            try:
+                from sunday.cognition.self_diagnostics import SelfDiagnosticsEngine
+
+                diag = SelfDiagnosticsEngine.diagnose(
+                    self_model=model_obj,
+                    event_repo=event_repo,
+                    account_id=acct_key,
+                    experience_store=resolved_exp,
+                    competence_model=competence_model,
+                    autonomy_ledger=autonomy_ledger,
+                )
+                model_obj.diagnostics = diag.model_dump(mode="json")
+            except Exception:
+                model_obj.diagnostics = None
+
+        return model_obj

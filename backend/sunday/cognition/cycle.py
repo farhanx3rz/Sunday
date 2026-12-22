@@ -428,14 +428,40 @@ class AdaptiveCycleController(
                         dev_envs = None
 
                     if cap_reg.list_all():
+                        acct_id = str(context.get("account_id") or "default")
                         sm = SelfModelGenerator(cap_reg, get_system_health_monitor()).generate(
                             model_gateway=self.model_gateway,
                             operating_mode=str(context.get("operating_mode", "local")),
                             offline_lock=str(context.get("offline_lock", "unlocked")),
                             autonomy_mode=str(context.get("autonomy_mode", "restricted")),
                             device_environments=dev_envs,
+                            account_id=acct_id,
+                            include_diagnostics=False,
                         )
-                        context_mgr.update_self_awareness(sm.relevant_context_for(user_request))
+                        sa_text = sm.relevant_context_for(user_request)
+                        try:
+                            from sunday.cognition.experience_learner import get_experience_learning_store
+                            from sunday.cognition.task_confidence import TaskConfidenceAssessor
+
+                            exp_store = get_experience_learning_store()
+                            assessment = TaskConfidenceAssessor.assess(
+                                user_request,
+                                self_model=sm,
+                                account_id=acct_id,
+                                experience_store=exp_store,
+                            )
+                            verification_evidence["confidence_assessment"] = assessment.model_dump(mode="json")
+                            sa_text = f"{sa_text}\n\n{assessment.compact_prompt_block()}"
+                            await emit(CognitiveThoughtChunk(
+                                stage="UNDERSTAND",
+                                action_summary=(
+                                    f"Self-assessment: {assessment.confidence_band} confidence "
+                                    f"({round(assessment.confidence_score * 100)}%, {assessment.epistemic_status})"
+                                ),
+                            ))
+                        except Exception as conf_err:
+                            logger.debug(f"Pre-flight confidence assessment skipped: {conf_err}")
+                        context_mgr.update_self_awareness(sa_text)
                 except Exception as sa_err:
                     logger.debug(f"Self-awareness context skipped: {sa_err}")
 

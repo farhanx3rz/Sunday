@@ -1023,4 +1023,71 @@ describe('NotchApp fluid Clicky morphing, hover micro-expand, live bars, and rea
     expect(scrollNextCalls).toBe(0)
     expect(queryByTestId('notch-scroll-permission-banner')).toBeNull()
   })
+
+  it('handles live.intent, voice.live_partial, live.takeback, and Stop Live button over WS /events', async () => {
+    const wsInstances: Array<{ onmessage?: ((ev: MessageEvent) => void) | null; close: () => void }> = []
+    class FakeWebSocket {
+      onmessage: ((ev: MessageEvent) => void) | null = null
+      onerror: (() => void) | null = null
+      onclose: (() => void) | null = null
+      constructor() {
+        wsInstances.push(this)
+      }
+      close() {}
+    }
+    vi.stubGlobal('WebSocket', FakeWebSocket as unknown as typeof WebSocket)
+
+    const stopCalls: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString()
+        if (url.includes('/companion/live/stop')) stopCalls.push(url)
+        return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      }),
+    )
+
+    const { getByTestId, queryByTestId } = render(<NotchApp />)
+    await act(async () => {
+      eventHandlers.get('sunday:local-token')?.({ payload: { token: 'tok-live-1', authenticated: true } })
+      await Promise.resolve()
+    })
+
+    const ws = wsInstances[wsInstances.length - 1]
+    expect(ws).toBeTruthy()
+
+    await act(async () => {
+      ws.onmessage?.({
+        data: JSON.stringify({
+          type: 'live.intent',
+          payload: { session_id: 'live_abc', x: 100, y: 120, w: 80, h: 36, label: 'Export', tier: 'uia' },
+        }),
+      } as MessageEvent)
+    })
+
+    expect(mockInvoke).toHaveBeenCalledWith('dispatch_canvas_ops', {
+      ops: expect.objectContaining({ op: 'cursor_intent', label: 'Export', tier: 'uia' }),
+    })
+    const stopBtn = getByTestId('notch-stop-live-btn')
+    expect(stopBtn).toBeTruthy()
+
+    await act(async () => {
+      fireEvent.click(stopBtn)
+      await Promise.resolve()
+    })
+    expect(stopCalls.length).toBe(1)
+
+    await act(async () => {
+      ws.onmessage?.({
+        data: JSON.stringify({
+          type: 'live.takeback',
+          payload: { session_id: 'live_abc', reason: 'cursor_moved_45px' },
+        }),
+      } as MessageEvent)
+    })
+    expect(queryByTestId('notch-stop-live-btn')).toBeNull()
+    expect(mockInvoke).toHaveBeenCalledWith('dispatch_canvas_ops', {
+      ops: expect.objectContaining({ op: 'takeback_flash', reason: 'cursor_moved_45px' }),
+    })
+  })
 })

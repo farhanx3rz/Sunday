@@ -173,24 +173,35 @@ class Settings(BaseSettings):
     @field_validator("cors_allowed_origins", mode="before")
     @classmethod
     def _parse_cors_allowed_origins(cls, v: Any) -> List[str]:
+        origins: List[str] = []
         if v is None:
-            return []
-        if isinstance(v, list):
-            return v
-        if isinstance(v, (set, tuple)):
-            return list(v)
-        if isinstance(v, str):
+            origins = []
+        elif isinstance(v, list):
+            origins = [str(item).strip() for item in v if str(item).strip()]
+        elif isinstance(v, (set, tuple)):
+            origins = [str(item).strip() for item in v if str(item).strip()]
+        elif isinstance(v, str):
             s = v.strip()
             if not s:
-                return []
-            if s.startswith("[") and s.endswith("]"):
+                origins = []
+            elif s.startswith("[") and s.endswith("]"):
                 try:
                     loaded = json.loads(s)
-                    return list(loaded) if isinstance(loaded, list) else [str(loaded)]
+                    if isinstance(loaded, list):
+                        origins = [str(item).strip() for item in loaded if str(item).strip()]
+                    else:
+                        origins = [str(loaded).strip()]
                 except Exception:
-                    pass
-            return [item.strip() for item in s.split(",") if item.strip()]
-        return []
+                    origins = [item.strip() for item in s.split(",") if item.strip()]
+            else:
+                origins = [item.strip() for item in s.split(",") if item.strip()]
+        if any(o.rstrip("/").lower() == "tauri://localhost" for o in origins):
+            lowered = {o.rstrip("/").lower() for o in origins}
+            for tauri_origin in ("http://tauri.localhost", "https://tauri.localhost"):
+                if tauri_origin not in lowered:
+                    origins.append(tauri_origin)
+                    lowered.add(tauri_origin)
+        return origins
 
 
 _SECRET_KEY_SOURCE: str = "unset"

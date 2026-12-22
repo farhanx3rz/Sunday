@@ -1,6 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { ArrowUp, Loader2, Square, X } from 'lucide-react'
 import { apiRequest } from '../api/apiClient'
+import {
+  cancelNativeSpeech,
+  isNativeAndroid,
+  isNativeSpeechAvailable,
+  startNativeSpeech,
+  stopNativeSpeech,
+  subscribeNativeSpeech,
+} from '../lib/nativeBridge'
 
 export interface VoicePreferences {
   autoSpeak: boolean
@@ -306,9 +314,18 @@ export const InlineVoiceComposer: React.FC<InlineVoiceComposerProps> = ({
   const samplesRef = useRef<Float32Array[]>([])
   const rafRef = useRef<number | null>(null)
   const liveActiveRef = useRef(false)
+  const nativeSpeechRef = useRef(false)
+  const nativeUnsubRef = useRef<(() => void) | null>(null)
+  const transcriptRef = useRef('')
+  const pendingAutoSendRef = useRef(false)
   const cancelledRef = useRef(false)
   const prefsRef = useRef(getVoicePreferences())
   const languageRef = useRef(prefsRef.current.language || 'en')
+
+  const updateTranscript = (next: string) => {
+    transcriptRef.current = next
+    setTranscript(next)
+  }
 
   const releaseLocalAudio = () => {
     if (rafRef.current !== null) {
@@ -340,6 +357,74 @@ export const InlineVoiceComposer: React.FC<InlineVoiceComposerProps> = ({
     const startCapture = async () => {
       let phoneMicCaptured = false
       const preferPhone = prefsRef.current.preferPhoneMic !== false
+
+      // 0. On native Android, prefer on-device SpeechRecognizer first (no server STT required)
+      if (preferPhone && isNativeAndroid() && (await isNativeSpeechAvailable())) {
+        if (cancelledRef.current) return
+        const unsub = await subscribeNativeSpeech({
+          onPartial: (text) => {
+            if (cancelledRef.current) return
+            const clean = text.trim()
+            if (clean) updateTranscript(clean)
+          },
+          onResult: (text) => {
+            if (cancelledRef.current) return
+            nativeSpeechRef.current = false
+            onListeningChange?.(false, 0)
+            const clean = (text || transcriptRef.current).trim()
+            if (clean) {
+              updateTranscript(clean)
+              if (pendingAutoSendRef.current) {
+                pendingAutoSendRef.current = false
+                onSendTranscript(clean)
+              } else {
+                setStatus('ready')
+              }
+            } else {
+              pendingAutoSendRef.current = false
+              setError('No speech detected.')
+              setStatus('ready')
+            }
+          },
+          onRms: (level) => {
+            if (cancelledRef.current) return
+            const clamped = Math.max(0.14, Math.min(1, level))
+            const nextBars = Array.from({ length: BAR_COUNT }, (_, idx) => {
+              const wave = 0.65 + 0.35 * Math.sin(idx * 0.7 + Date.now() / 110)
+              return Math.max(0.14, Math.min(1, clamped * wave))
+            })
+            setBars(nextBars)
+            onListeningChange?.(true, clamped)
+          },
+          onError: (_code, message) => {
+            if (cancelledRef.current) return
+            nativeSpeechRef.current = false
+            pendingAutoSendRef.current = false
+            onListeningChange?.(false, 0)
+            if (!transcriptRef.current.trim()) {
+              setError(message || 'No speech detected.')
+            }
+            setStatus('ready')
+          },
+          onState: (listening) => {
+            if (!listening && !cancelledRef.current) {
+              onListeningChange?.(false, 0)
+            }
+          },
+        })
+        if (cancelledRef.current) {
+          unsub()
+          return
+        }
+        const started = await startNativeSpeech(lang)
+        if (started && !cancelledRef.current) {
+          nativeUnsubRef.current = unsub
+          nativeSpeechRef.current = true
+          onListeningChange?.(true, 0.2)
+          return
+        }
+        unsub()
+      }
 
       // 1. Prefer phone microphone capture first when available
       if (preferPhone && navigator.mediaDevices?.getUserMedia) {
@@ -533,12 +618,19 @@ export const InlineVoiceComposer: React.FC<InlineVoiceComposerProps> = ({
           method: 'POST',
         }).catch(() => undefined)
       }
+      if (nativeSpeechRef.current) {
+        nativeSpeechRef.current = false
+        void cancelNativeSpeech()
+      }
+      nativeUnsubRef.current?.()
+      nativeUnsubRef.current = null
       releaseLocalAudio()
     }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleStopAndTranscribe = async (autoSend = false) => {
     const lang = languageRef.current
+    const wasNativeSpeech = nativeSpeechRef.current
     const wasLiveHost = liveActiveRef.current
     liveActiveRef.current = false
     const chunks = samplesRef.current
@@ -548,6 +640,30 @@ export const InlineVoiceComposer: React.FC<InlineVoiceComposerProps> = ({
 
     setStatus('transcribing')
     setError(null)
+
+    if (wasNativeSpeech) {
+      pendingAutoSendRef.current = autoSend
+      await stopNativeSpeech()
+      await new Promise((r) => window.setTimeout(r, 350))
+      if (!nativeSpeechRef.current) {
+        return
+      }
+      nativeSpeechRef.current = false
+      pendingAutoSendRef.current = false
+      onListeningChange?.(false, 0)
+      const clean = transcriptRef.current.trim()
+      if (clean) {
+        if (autoSend) {
+          onSendTranscript(clean)
+        } else {
+          setStatus('ready')
+        }
+      } else {
+        setError('No speech detected.')
+        setStatus('ready')
+      }
+      return
+    }
 
     if (wasLiveHost) {
       try {
@@ -637,7 +753,7 @@ export const InlineVoiceComposer: React.FC<InlineVoiceComposerProps> = ({
       <div>
         <textarea
           value={transcript}
-          onChange={(e) => setTranscript(e.target.value)}
+          onChange={(e) => updateTranscript(e.target.value)}
           placeholder={status === 'transcribing' ? 'Transcribing…' : 'Speak now...'}
           aria-label="Live voice transcript"
           rows={2}
@@ -654,6 +770,12 @@ export const InlineVoiceComposer: React.FC<InlineVoiceComposerProps> = ({
               liveActiveRef.current = false
               void apiRequest('/voice/live/stop', { method: 'POST' }).catch(() => undefined)
             }
+            if (nativeSpeechRef.current) {
+              nativeSpeechRef.current = false
+              void cancelNativeSpeech()
+            }
+            nativeUnsubRef.current?.()
+            nativeUnsubRef.current = null
             releaseLocalAudio()
             onCancel()
           }}

@@ -655,14 +655,22 @@ class ModelRouter:
                     eff_model = getattr(self.preferences, "auto_preferred_model", None) or self.preferences.preferred_model
 
                 pref_prov_bonus = (
-                    45.0
-                    if (operating_mode == OperatingMode.AUTO and not self.preferences.prefer_local)
-                    else (15.0 if operating_mode == OperatingMode.AUTO else 25.0)
+                    85.0
+                    if operating_mode == OperatingMode.ONLINE
+                    else (
+                        45.0
+                        if (operating_mode == OperatingMode.AUTO and not self.preferences.prefer_local)
+                        else (15.0 if operating_mode == OperatingMode.AUTO else 25.0)
+                    )
                 )
                 pref_model_bonus = (
-                    30.0
-                    if (operating_mode == OperatingMode.AUTO and not self.preferences.prefer_local)
-                    else (15.0 if operating_mode == OperatingMode.AUTO else 25.0)
+                    40.0
+                    if operating_mode == OperatingMode.ONLINE
+                    else (
+                        30.0
+                        if (operating_mode == OperatingMode.AUTO and not self.preferences.prefer_local)
+                        else (15.0 if operating_mode == OperatingMode.AUTO else 25.0)
+                    )
                 )
                 if eff_prov and prov_lower == eff_prov.lower():
                     score += pref_prov_bonus

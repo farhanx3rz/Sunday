@@ -384,6 +384,18 @@ export const CanvasOverlayApp: React.FC = () => {
   const [pinnedIds, setPinnedIds] = useState<Set<string>>(() => new Set())
   const [fullscreenId, setFullscreenId] = useState<string | null>(null)
   const [toastText, setToastText] = useState<string>('')
+  const [liveIntent, setLiveIntent] = useState<{
+    id: string
+    x: number
+    y: number
+    w: number
+    h: number
+    label: string
+    tier: string
+    action: string
+    tone: string
+  } | null>(null)
+  const [takebackFlash, setTakebackFlash] = useState<{ id: string; reason: string } | null>(null)
   const [vpSize, setVpSize] = useState<{ w: number; h: number }>(() => ({
     w: typeof window !== 'undefined' ? window.innerWidth || 1920 : 1920,
     h: typeof window !== 'undefined' ? window.innerHeight || 1080 : 1080,
@@ -397,6 +409,8 @@ export const CanvasOverlayApp: React.FC = () => {
   const subtitleTimerRef = useRef<number | null>(null)
   const followupTimerRef = useRef<number | null>(null)
   const toastTimerRef = useRef<number | null>(null)
+  const liveIntentTimerRef = useRef<number | null>(null)
+  const takebackTimerRef = useRef<number | null>(null)
   const cadenceTimersRef = useRef<Map<number, number>>(new Map())
   const fadeTimersRef = useRef<Set<number>>(new Set())
   const itemsRef = useRef<CanvasItem[]>([])
@@ -699,6 +713,65 @@ export const CanvasOverlayApp: React.FC = () => {
     (rawOp: Record<string, unknown>) => {
       const op = rawOp as unknown as Parameters<CanvasStore['applyOp']>[0]
       const opLow = String(op.op || '').toLowerCase()
+      if (opLow === 'cursor_intent') {
+        const rawRec = rawOp as Record<string, unknown>
+        const ttlMs = typeof rawRec.ttl_ms === 'number' ? rawRec.ttl_ms : 1600
+        setTakebackFlash(null)
+        if (takebackTimerRef.current) {
+          window.clearTimeout(takebackTimerRef.current)
+          takebackTimerRef.current = null
+        }
+        setLiveIntent({
+          id: String(rawRec.id || `intent_${Date.now()}`),
+          x: Number(rawRec.x ?? (Number(rawRec.cx ?? 200) - 44)),
+          y: Number(rawRec.y ?? (Number(rawRec.cy ?? 200) - 18)),
+          w: Math.max(24, Number(rawRec.w ?? 88)),
+          h: Math.max(20, Number(rawRec.h ?? 36)),
+          label: String(rawRec.label || 'Clicking target'),
+          tier: String(rawRec.tier || 'uia'),
+          action: String(rawRec.action || 'click'),
+          tone: String(rawRec.tone || 'sky'),
+        })
+        foleyAudio.play('target_ping')
+        if (liveIntentTimerRef.current) window.clearTimeout(liveIntentTimerRef.current)
+        liveIntentTimerRef.current = window.setTimeout(() => {
+          liveIntentTimerRef.current = null
+          setLiveIntent(null)
+        }, ttlMs)
+        return
+      }
+      if (opLow === 'takeback_flash') {
+        const rawRec = rawOp as Record<string, unknown>
+        const ttlMs = typeof rawRec.ttl_ms === 'number' ? rawRec.ttl_ms : 1400
+        setLiveIntent(null)
+        if (liveIntentTimerRef.current) {
+          window.clearTimeout(liveIntentTimerRef.current)
+          liveIntentTimerRef.current = null
+        }
+        setTakebackFlash({
+          id: `tb_${Date.now()}`,
+          reason: String(rawRec.reason || 'user_take_back'),
+        })
+        if (takebackTimerRef.current) window.clearTimeout(takebackTimerRef.current)
+        takebackTimerRef.current = window.setTimeout(() => {
+          takebackTimerRef.current = null
+          setTakebackFlash(null)
+        }, ttlMs)
+        return
+      }
+      if (opLow === 'live_clear') {
+        if (liveIntentTimerRef.current) {
+          window.clearTimeout(liveIntentTimerRef.current)
+          liveIntentTimerRef.current = null
+        }
+        if (takebackTimerRef.current) {
+          window.clearTimeout(takebackTimerRef.current)
+          takebackTimerRef.current = null
+        }
+        setLiveIntent(null)
+        setTakebackFlash(null)
+        return
+      }
       if (opLow === 'subtitle') {
         const txt = String(op.text || op.label || '').trim()
         showSubtitle(txt, 4500)
@@ -1191,7 +1264,14 @@ export const CanvasOverlayApp: React.FC = () => {
     pointerEvents: 'none',
   }
 
-  if (items.length === 0 && !activePenTip && !subtitleText && !(followupsVisible && followups.length > 0)) {
+  if (
+    items.length === 0 &&
+    !activePenTip &&
+    !subtitleText &&
+    !liveIntent &&
+    !takebackFlash &&
+    !(followupsVisible && followups.length > 0)
+  ) {
     return (
       <div data-testid="canvas-idle-empty" className="relative w-screen h-screen bg-transparent pointer-events-none">
         {dissolveLayer && <div style={stageStyle}>{dissolveLayer}</div>}
@@ -1783,6 +1863,37 @@ export const CanvasOverlayApp: React.FC = () => {
           className="fixed bottom-8 left-1/2 -translate-x-1/2 z-50 pointer-events-none max-w-[720px] px-5 py-2.5 rounded-[14px] bg-[#101215]/88 border border-white/10 shadow-[0_12px_36px_rgba(0,0,0,0.45)] text-[#F5F7FA] text-[13.5px] font-medium leading-snug text-center"
         >
           {subtitleText}
+        </div>
+      )}
+
+      {/* Skydive-style Transient Live Cursor Intent Reticle */}
+      {liveIntent && (
+        <div
+          data-testid="canvas-live-intent"
+          style={{
+            left: liveIntent.x * vpScaleX,
+            top: liveIntent.y * vpScaleY,
+            width: liveIntent.w * vpScaleX,
+            height: liveIntent.h * vpScaleY,
+          }}
+          className="fixed z-[9990] pointer-events-none rounded-[10px] border-2 border-[#38BDF8] shadow-[0_0_0_4px_rgba(56,189,248,0.22)] animate-pulse"
+        >
+          <div className="absolute -top-7 left-0 flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[#101215]/90 border border-[#38BDF8]/50 text-[#F5F7FA] text-[11px] font-medium whitespace-nowrap shadow-md">
+            <span className="uppercase tracking-wider text-[9px] font-semibold text-[#38BDF8]">
+              {liveIntent.tier}
+            </span>
+            <span>{liveIntent.label}</span>
+          </div>
+        </div>
+      )}
+
+      {/* Instant User Take-Back Flash */}
+      {takebackFlash && (
+        <div
+          data-testid="canvas-takeback-flash"
+          className="fixed top-14 left-1/2 -translate-x-1/2 z-[9995] pointer-events-none px-4 py-1.5 rounded-full bg-[#1A1315]/92 border border-[#F59E0B]/60 text-[#FEF3C7] text-[12px] font-medium shadow-lg"
+        >
+          Control returned to you ({takebackFlash.reason})
         </div>
       )}
     </div>

@@ -71,6 +71,25 @@ def _get_lib() -> Any:
                 ]
                 lib.sunday_capture_screen_json.restype = ctypes.c_void_p
 
+                if hasattr(lib, "sunday_capture_delta_json"):
+                    lib.sunday_capture_delta_json.argtypes = [
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.c_uint8,
+                        ctypes.c_uint64,
+                        ctypes.c_int32,
+                        ctypes.c_uint32,
+                        ctypes.c_int32,
+                    ]
+                    lib.sunday_capture_delta_json.restype = ctypes.c_void_p
+
                 lib.sunday_winrt_ocr_json.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
                 lib.sunday_winrt_ocr_json.restype = ctypes.c_void_p
 
@@ -161,6 +180,47 @@ def capture_screen_fast(
         )
         data = _take_json(lib, ptr)
         if data and data.get("ok") is True and data.get("jpeg_b64"):
+            return data
+        return None
+    except Exception:
+        return None
+
+
+def capture_frame_delta(
+    left: int,
+    top: int,
+    width: int,
+    height: int,
+    *,
+    max_width: int = 1920,
+    orb_rect: Tuple[int, int, int, int] = (0, 0, 0, 0),
+    quality: int = 85,
+    prev_dhash: Optional[int] = None,
+    timeout_ms: int = 0,
+    force_encode: bool = False,
+) -> Optional[Dict[str, Any]]:
+    lib = _get_lib()
+    if lib is None or not hasattr(lib, "sunday_capture_delta_json"):
+        return None
+    try:
+        ptr = lib.sunday_capture_delta_json(
+            int(left),
+            int(top),
+            int(width),
+            int(height),
+            int(max_width),
+            int(orb_rect[0]),
+            int(orb_rect[1]),
+            int(orb_rect[2]),
+            int(orb_rect[3]),
+            max(10, min(100, int(quality))),
+            int(prev_dhash) if prev_dhash is not None else 0,
+            1 if prev_dhash is not None else 0,
+            max(0, int(timeout_ms)),
+            1 if force_encode else 0,
+        )
+        data = _take_json(lib, ptr)
+        if data and data.get("ok") is True:
             return data
         return None
     except Exception:

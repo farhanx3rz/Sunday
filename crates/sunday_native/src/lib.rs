@@ -3,6 +3,7 @@ use std::os::raw::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 pub mod capture;
+pub mod dxgi;
 pub mod ocr;
 pub mod start_apps;
 pub mod uia;
@@ -97,6 +98,47 @@ pub extern "C" fn sunday_capture_screen_json(
     match res {
         Ok(json_str) => to_c_string(json_str),
         Err(_) => to_c_string(err_json("panic_in_capture")),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn sunday_capture_delta_json(
+    left: i32,
+    top: i32,
+    width: i32,
+    height: i32,
+    max_width: i32,
+    orb_l: i32,
+    orb_t: i32,
+    orb_r: i32,
+    orb_b: i32,
+    quality: u8,
+    prev_dhash: u64,
+    has_prev_dhash: i32,
+    timeout_ms: u32,
+    force_encode: i32,
+) -> *mut c_char {
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        dxgi::capture_delta_json_impl(
+            left,
+            top,
+            width,
+            height,
+            max_width,
+            orb_l,
+            orb_t,
+            orb_r,
+            orb_b,
+            quality,
+            prev_dhash,
+            has_prev_dhash != 0,
+            timeout_ms,
+            force_encode != 0,
+        )
+    }));
+    match res {
+        Ok(json_str) => to_c_string(json_str),
+        Err(_) => to_c_string(err_json("panic_in_dxgi_capture")),
     }
 }
 

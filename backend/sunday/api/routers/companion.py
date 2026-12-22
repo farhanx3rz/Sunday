@@ -947,3 +947,108 @@ async def run_chrome_cdp_action(
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except (ValueError, ChromeCdpError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+class LiveSessionStartRequest(BaseModel):
+    instruction: str = Field(..., min_length=1, max_length=2000)
+    dry_run: bool = False
+    allow_vlm: bool = False
+    max_steps: int = Field(default=20, ge=1, le=100)
+    frame_interval_ms: int = Field(default=60, ge=10, le=1000)
+
+
+class LiveSessionSteerRequest(BaseModel):
+    session_id: Optional[str] = None
+    instruction: str = Field(..., min_length=1, max_length=2000)
+    interrupt: bool = True
+
+
+class LiveSessionStopRequest(BaseModel):
+    session_id: Optional[str] = None
+
+
+def _auth_account_id(auth: Any) -> str:
+    app_mod = _app_mod()
+    if hasattr(app_mod, "_account_id"):
+        try:
+            return str(app_mod._account_id(auth))
+        except Exception:
+            pass
+    if isinstance(auth, dict):
+        return str(auth.get("account_id") or auth.get("sub") or "default")
+    return str(getattr(auth, "account_id", None) or getattr(auth, "sub", None) or "default")
+
+
+@router.post("/companion/live/start")
+async def start_companion_live_session(
+    payload: LiveSessionStartRequest,
+    auth: Any = Depends(require_scope("desktop", "admin")),
+) -> Dict[str, Any]:
+    """Start a continuous interruptible Skydive-style computer-use session."""
+    from sunday.desktop.live_session import get_live_session_manager
+
+    acc_id = _auth_account_id(auth)
+    mgr = get_live_session_manager()
+    sess = await mgr.start_session(
+        payload.instruction,
+        account_id=acc_id,
+        dry_run=payload.dry_run,
+        allow_vlm=payload.allow_vlm,
+        max_steps=payload.max_steps,
+        frame_interval_ms=payload.frame_interval_ms,
+        emit_callback=lambda ev, data: _emit_canvas_ws(acc_id, ev, data),
+    )
+    return {"ok": True, **sess.status_dict()}
+
+
+@router.post("/companion/live/steer")
+async def steer_companion_live_session(
+    payload: LiveSessionSteerRequest,
+    auth: Any = Depends(require_scope("desktop", "admin")),
+) -> Dict[str, Any]:
+    """Steer or cancel the active live computer-use session mid-flight."""
+    from sunday.desktop.live_session import get_live_session_manager
+
+    acc_id = _auth_account_id(auth)
+    mgr = get_live_session_manager()
+    if payload.session_id:
+        res = mgr.steer_session(payload.session_id, payload.instruction, interrupt=payload.interrupt)
+    else:
+        res = mgr.steer_active_for_account(acc_id, payload.instruction, interrupt=payload.interrupt)
+        if res is None:
+            raise HTTPException(status_code=404, detail="live_session_not_found")
+    if not res.get("ok"):
+        raise HTTPException(status_code=404 if res.get("error") == "session_not_found" else 400, detail=res.get("error"))
+    return res
+
+
+@router.post("/companion/live/stop")
+async def stop_companion_live_session(
+    payload: Optional[LiveSessionStopRequest] = None,
+    auth: Any = Depends(require_scope("desktop", "admin")),
+) -> Dict[str, Any]:
+    """Stop the active live computer-use session immediately."""
+    from sunday.desktop.live_session import get_live_session_manager
+
+    acc_id = _auth_account_id(auth)
+    mgr = get_live_session_manager()
+    sid = payload.session_id if payload else None
+    res = mgr.stop_session(sid, account_id=acc_id)
+    if not res.get("ok"):
+        raise HTTPException(status_code=404, detail=res.get("error") or "live_session_not_found")
+    return res
+
+
+@router.get("/companion/live/status")
+async def get_companion_live_status(
+    session_id: Optional[str] = None,
+    auth: Any = Depends(require_auth),
+) -> Dict[str, Any]:
+    """Return status, recent steps, and latency/skip metrics for the live session."""
+    from sunday.desktop.live_session import get_live_session_manager
+
+    acc_id = _auth_account_id(auth)
+    res = get_live_session_manager().get_status(session_id, account_id=acc_id)
+    if not res.get("ok"):
+        raise HTTPException(status_code=404, detail=res.get("error") or "live_session_not_found")
+    return res

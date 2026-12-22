@@ -140,7 +140,8 @@ class ModelGatewayPolicyMixin:
 
         # 3. Data sensitivity / privacy classification enforcement on explicit cloud provider calls
         if not is_local and (prompt or hints):
-            req = TaskClassifier.classify(prompt or "", hints)
+            cls_text = self._resolve_classification_text(prompt, hints)
+            req = TaskClassifier.classify(cls_text, hints)
             if (
                 req.privacy_level in {PrivacyLevel.PRIVATE, PrivacyLevel.SENSITIVE}
                 and not self.router.preferences.allow_cloud_for_sensitive
@@ -233,13 +234,23 @@ class ModelGatewayPolicyMixin:
             sanitized.pop("enable_thinking", None)
         return sanitized
 
+    @staticmethod
+    def _resolve_classification_text(prompt: str, hints: Optional[Dict[str, Any]]) -> str:
+        """Prefer explicit caller-provided classification_text over assembled prompt boilerplate."""
+        if isinstance(hints, dict):
+            ct = hints.get("classification_text")
+            if isinstance(ct, str) and ct.strip():
+                return ct
+        return prompt or ""
+
     def _classify_effective_hints(
         self,
         prompt: str,
         hints: Optional[Dict[str, Any]],
     ) -> tuple[TaskRequirement, Dict[str, Any], bool]:
         """Classify request sensitivity once and propagate privacy_level consistently."""
-        req = TaskClassifier.classify(prompt or "", hints)
+        cls_text = self._resolve_classification_text(prompt, hints)
+        req = TaskClassifier.classify(cls_text, hints)
         effective_hints = dict(hints) if hints else {}
         privacy_pinned = (
             req.privacy_level in {PrivacyLevel.PRIVATE, PrivacyLevel.SENSITIVE}

@@ -10,7 +10,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from sunday.core.security import (
     AuthenticationError,
@@ -315,6 +315,11 @@ async def submit_feedback(
     return {"recorded": True, **result}
 
 
+class TaskConfidenceRequest(BaseModel):
+    task: str = Field(..., min_length=2, max_length=2000)
+    planned_tools: Optional[List[str]] = None
+
+
 @router.get("/system/intelligence")
 async def get_system_intelligence(
     refresh: bool = Query(default=False),
@@ -322,13 +327,112 @@ async def get_system_intelligence(
 ) -> Dict[str, Any]:
     app_mod = _app_mod()
     sm = await app_mod.build_live_self_model(auth=auth, force_refresh=refresh)
+    acct_id = str(app_mod._account_id(auth))
+    from sunday.autonomy.calibration import get_competence_model
+    from sunday.autonomy.trust_ledger import get_autonomy_ledger
     from sunday.cognition.capability_registry import get_capability_registry
+    from sunday.cognition.experience_learner import get_experience_learning_store
+    from sunday.cognition.self_diagnostics import SelfDiagnosticsEngine
+    from sunday.core.execution_events import get_execution_event_repository
 
     reg = get_capability_registry()
     history = await reg.load_persisted_history(limit=25)
+    exp_store = get_experience_learning_store()
+    comp_model = get_competence_model()
+    aut_ledger = get_autonomy_ledger()
+    diagnostics = SelfDiagnosticsEngine.diagnose(
+        self_model=sm,
+        event_repo=get_execution_event_repository(),
+        account_id=acct_id,
+        experience_store=exp_store,
+        competence_model=comp_model,
+        autonomy_ledger=aut_ledger,
+    )
+    learning_summary = exp_store.get_summary(acct_id)
+    calibration = comp_model.calibration_report()
     return {
         "self_model": sm.model_dump(mode="json"),
         "history": [h.model_dump(mode="json") for h in history],
+        "diagnostics": diagnostics.model_dump(mode="json"),
+        "learning_summary": learning_summary.model_dump(mode="json"),
+        "calibration": calibration,
+    }
+
+
+@router.get("/system/intelligence/diagnostics")
+async def get_system_diagnostics(
+    refresh: bool = Query(default=False),
+    auth: Any = Depends(require_auth),
+) -> Dict[str, Any]:
+    app_mod = _app_mod()
+    sm = await app_mod.build_live_self_model(auth=auth, force_refresh=refresh)
+    acct_id = str(app_mod._account_id(auth))
+    from sunday.autonomy.calibration import get_competence_model
+    from sunday.autonomy.trust_ledger import get_autonomy_ledger
+    from sunday.cognition.experience_learner import get_experience_learning_store
+    from sunday.cognition.self_diagnostics import SelfDiagnosticsEngine
+    from sunday.core.execution_events import get_execution_event_repository
+
+    report = SelfDiagnosticsEngine.diagnose(
+        self_model=sm,
+        event_repo=get_execution_event_repository(),
+        account_id=acct_id,
+        experience_store=get_experience_learning_store(),
+        competence_model=get_competence_model(),
+        autonomy_ledger=get_autonomy_ledger(),
+    )
+    return report.model_dump(mode="json")
+
+
+@router.post("/system/intelligence/assess-task")
+async def assess_task_confidence(
+    payload: TaskConfidenceRequest,
+    auth: Any = Depends(require_auth),
+) -> Dict[str, Any]:
+    app_mod = _app_mod()
+    sm = await app_mod.build_live_self_model(auth=auth, force_refresh=False)
+    acct_id = str(app_mod._account_id(auth))
+    from sunday.autonomy.calibration import get_competence_model
+    from sunday.autonomy.trust_ledger import get_autonomy_ledger
+    from sunday.cognition.experience_learner import get_experience_learning_store
+    from sunday.cognition.task_confidence import TaskConfidenceAssessor
+
+    assessment = TaskConfidenceAssessor.assess(
+        payload.task,
+        self_model=sm,
+        account_id=acct_id,
+        planned_tools=payload.planned_tools,
+        experience_store=get_experience_learning_store(),
+        competence_model=get_competence_model(),
+        autonomy_ledger=get_autonomy_ledger(),
+    )
+    return assessment.model_dump(mode="json")
+
+
+@router.get("/system/intelligence/lessons")
+async def get_learned_lessons(
+    lesson_type: Optional[str] = Query(default=None),
+    status: Optional[str] = Query(default=None),
+    capability_id: Optional[str] = Query(default=None),
+    limit: int = Query(default=30, ge=1, le=200),
+    auth: Any = Depends(require_auth),
+) -> Dict[str, Any]:
+    app_mod = _app_mod()
+    acct_id = str(app_mod._account_id(auth))
+    from sunday.cognition.experience_learner import get_experience_learning_store
+
+    store = get_experience_learning_store()
+    summary = store.get_summary(acct_id)
+    lessons = store.list_lessons(
+        account_id=acct_id,
+        lesson_type=lesson_type,
+        status=status,
+        capability_id=capability_id,
+        limit=limit,
+    )
+    return {
+        "summary": summary.model_dump(mode="json"),
+        "lessons": [l.model_dump(mode="json") for l in lessons],
     }
 
 
@@ -339,13 +443,27 @@ async def introspect_system(
 ) -> Dict[str, Any]:
     app_mod = _app_mod()
     sm = await app_mod.build_live_self_model(auth=auth, force_refresh=False)
+    acct_id = str(app_mod._account_id(auth))
+    from sunday.autonomy.calibration import get_competence_model
+    from sunday.autonomy.trust_ledger import get_autonomy_ledger
     from sunday.cognition.capability_registry import get_capability_registry
+    from sunday.cognition.experience_learner import get_experience_learning_store
     from sunday.cognition.introspection import IntrospectionEngine
+    from sunday.core.execution_events import get_execution_event_repository
 
     reg = get_capability_registry()
     history = await reg.load_persisted_history(limit=25)
     engine = IntrospectionEngine(reg)
-    return engine.answer(q, self_model=sm, history=history)
+    return engine.answer(
+        q,
+        self_model=sm,
+        history=history,
+        account_id=acct_id,
+        experience_store=get_experience_learning_store(),
+        competence_model=get_competence_model(),
+        autonomy_ledger=get_autonomy_ledger(),
+        event_repo=get_execution_event_repository(),
+    )
 
 
 @router.post("/voice/barge-in")

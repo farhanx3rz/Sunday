@@ -530,15 +530,39 @@ class CyclePlanningMixin:
                     and ns not in selected_domains
                 ):
                     continue
+            from enum import Enum
+            from typing import Literal, Union, get_args, get_origin
+
+            def _enum_hint(fname: str, finfo: Any) -> str:
+                if fname not in {"action", "mode", "operation"}:
+                    return ""
+                ann = finfo.annotation
+                origin = get_origin(ann)
+                if origin is Union:
+                    non_none = [a for a in get_args(ann) if a is not type(None)]
+                    ann = non_none[0] if len(non_none) == 1 else ann
+                vals: List[str] = []
+                if isinstance(ann, type) and issubclass(ann, Enum):
+                    vals = [str(e.value) for e in ann]
+                elif get_origin(ann) is Literal:
+                    vals = [str(v) for v in get_args(ann)]
+                if 1 < len(vals) <= 5:
+                    return f"{fname}[{'|'.join(vals)}]"
+                return ""
+
             req_fields: List[str] = []
             opt_fields: List[str] = []
             for fname, finfo in contract.input_model.model_fields.items():
+                hint = _enum_hint(fname, finfo)
                 if finfo.is_required():
-                    req_fields.append(fname)
+                    req_fields.append(hint or fname)
                 else:
-                    opt_fields.append(fname)
+                    opt_fields.append(hint or fname)
             key_opt_priority = ("cwd", "overwrite", "title_contains", "process_name", "mode", "recursive", "pattern")
-            surfaced_opts = [f for f in key_opt_priority if f in opt_fields][:2]
+            surfaced_opts = [
+                f for f in opt_fields
+                if f.split("[", 1)[0] in key_opt_priority or "[" in f
+            ][:2]
             sig_parts = list(req_fields) + [f"{o}?" for o in surfaced_opts]
             rem_opts = len(opt_fields) - len(surfaced_opts)
             if not req_fields and not surfaced_opts and opt_fields:
@@ -1240,7 +1264,8 @@ class CyclePlanningMixin:
                 args["message"] = user_request
         elif tool_id == "system.run_command":
             if not str(args.get("command", "") or "").strip():
-                args["command"] = self._extract_command_from_request(user_request)
+                power_spec = self._extract_power_command(user_request)
+                args["command"] = power_spec[1] if power_spec else self._extract_command_from_request(user_request)
             if args.get("cwd"):
                 args["cwd"] = _resolve_natural_path_alias(str(args["cwd"]), user_request, device_env=device_env)
                 if str(args["cwd"]).lower() in _GENERIC_WORKSPACE_PATHS and work_dir:
@@ -1347,6 +1372,17 @@ class CyclePlanningMixin:
                 or sess.strip().lower() in {"active", "current", "main", "browser", "session", "none", "null"}
             ):
                 args["session_id"] = "default"
+            if tool_id == "browser.navigate" and "action" in args:
+                raw_act = str(args.get("action") or "").strip().lower()
+                if raw_act not in {"goto", "back", "forward", "reload"}:
+                    if raw_act == "refresh":
+                        args["action"] = "reload"
+                    elif raw_act == "previous":
+                        args["action"] = "back"
+                    elif raw_act == "next":
+                        args["action"] = "forward"
+                    else:
+                        args["action"] = "goto"
             if tool_id in {"browser.open_url", "browser.navigate"}:
                 raw_url = str(args.get("url", "") or "").strip()
                 if not raw_url:
@@ -1380,6 +1416,45 @@ class CyclePlanningMixin:
                     args["args"] = [raw_app_args] if raw_app_args.strip() else []
                 if args.get("cwd"):
                     args["cwd"] = _resolve_natural_path_alias(str(args["cwd"]), user_request, device_env=device_env)
+
+        # Generic schema-driven coercion (Enum/Literal case & default fallback, bool/int string coercion)
+        from enum import Enum
+        from typing import Literal, Union, get_args, get_origin
+        from pydantic_core import PydanticUndefined
+
+        for fname, finfo in contract.input_model.model_fields.items():
+            if fname not in args or args[fname] is None:
+                continue
+            val = args[fname]
+            ann = finfo.annotation
+            if get_origin(ann) is Union:
+                non_none = [a for a in get_args(ann) if a is not type(None)]
+                if len(non_none) == 1:
+                    ann = non_none[0]
+            allowed_enum_vals: Optional[List[str]] = None
+            if isinstance(ann, type) and issubclass(ann, Enum):
+                allowed_enum_vals = [str(e.value) for e in ann]
+            elif get_origin(ann) is Literal:
+                allowed_enum_vals = [str(v) for v in get_args(ann)]
+            if allowed_enum_vals and isinstance(val, str):
+                if val not in allowed_enum_vals:
+                    norm_v = val.strip().lower().replace("-", "_")
+                    matched = next(
+                        (cand for cand in allowed_enum_vals if cand.lower().replace("-", "_") == norm_v),
+                        None,
+                    )
+                    if matched is not None:
+                        args[fname] = matched
+                    elif finfo.default is not PydanticUndefined and finfo.default is not None:
+                        args[fname] = finfo.default.value if isinstance(finfo.default, Enum) else finfo.default
+            elif ann is bool and isinstance(val, str):
+                low_b = val.strip().lower()
+                if low_b in {"true", "1", "yes"}:
+                    args[fname] = True
+                elif low_b in {"false", "0", "no"}:
+                    args[fname] = False
+            elif ann is int and isinstance(val, str) and re.match(r"^-?\d+$", val.strip()):
+                args[fname] = int(val.strip())
 
         return {k: v for k, v in args.items() if k in allowed_fields and v is not None}
 
@@ -1456,10 +1531,21 @@ class CyclePlanningMixin:
             return None
 
         url = cls._extract_url_from_request(raw)
-        arg_clause = f" -ArgumentList '{url.replace(chr(39), chr(39) * 2)}'" if url else ""
+        is_browser_tab_req = bool(
+            re.search(r"\b(?:open|launch|start)\b.*\b(?:new\s+tab|tab)\b.*\bin\s+(?:brave|chrome|edge|firefox)\b", req_l)
+        )
+        arg_clause = f" -ArgumentList '{url.replace(chr(39), chr(39) * 2)}'" if url else (" -ArgumentList '--new-tab'" if is_browser_tab_req else "")
 
         for app_pat, candidate_paths, fallback_bin in cls._DESKTOP_APP_SPECS:
-            if not re.search(rf"\b(?:open|launch|start|run)\b(?:\s+(?:the|my|a|an|app|application))*\s+{app_pat}", req_l):
+            is_browser_app = any(b in app_pat for b in ("brave", "chrome", "edge", "firefox"))
+            matched_direct = bool(
+                re.search(rf"\b(?:open|launch|start|run)\b(?:\s+(?:the|my|a|an|app|application))*\s+{app_pat}", req_l)
+            )
+            matched_in_browser = bool(
+                is_browser_app
+                and re.search(rf"\b(?:open|launch|start|go\s+to|visit)\b.*\bin\s+{app_pat}", req_l)
+            )
+            if not (matched_direct or matched_in_browser):
                 continue
             if candidate_paths:
                 ps_items: List[str] = []
@@ -1479,6 +1565,27 @@ class CyclePlanningMixin:
             else:
                 ps_body = f"Start-Process -FilePath '{fallback_bin}'{arg_clause}"
             return f'powershell -NoProfile -Command "{ps_body}"'
+        return None
+
+    @staticmethod
+    def _extract_power_command(user_request: str) -> Optional[tuple[str, str]]:
+        """Map natural-language PC power requests to concrete Windows commands."""
+        lower = (user_request or "").strip().lower()
+        if not lower:
+            return None
+        if re.search(r"\b(?:shut\s*down|shutdown|shuttdown|power\s*off)\b", lower) or re.search(
+            r"\bturn\s+off\b.*\b(?:pc|computer|laptop|desktop|machine|system|windows)\b",
+            lower,
+        ):
+            return ("Shut down the PC", "shutdown /s /t 5")
+        if re.search(r"\b(?:restart|reboot)\b", lower):
+            return ("Restart the PC", "shutdown /r /t 5")
+        if re.search(r"\bhibernate\b", lower):
+            return ("Hibernate the PC", "shutdown /h")
+        if re.search(r"\block\b.*\b(?:pc|computer|laptop|desktop|machine|system|windows|screen)\b", lower):
+            return ("Lock the PC screen", "rundll32.exe user32.dll,LockWorkStation")
+        if re.search(r"\bsleep\b.*\b(?:pc|computer|laptop|desktop|machine|system|windows)\b", lower):
+            return ("Put the PC to sleep", "rundll32.exe powrprof.dll,SetSuspendState 0,1,0")
         return None
 
     @staticmethod
@@ -1510,6 +1617,19 @@ class CyclePlanningMixin:
             return "https://en.wikipedia.org"
         if "hacker news" in lower or "hackernews" in lower:
             return "https://news.ycombinator.com"
+        known_sites = (
+            ("youtube", "https://www.youtube.com"),
+            ("gmail", "https://mail.google.com"),
+            ("github", "https://github.com"),
+            ("reddit", "https://www.reddit.com"),
+            ("netflix", "https://www.netflix.com"),
+            ("chatgpt", "https://chatgpt.com"),
+            ("whatsapp", "https://web.whatsapp.com"),
+            ("google", "https://www.google.com"),
+        )
+        for token, site_url in known_sites:
+            if re.search(rf"\b{token}\b", lower):
+                return site_url
         return None
 
     @staticmethod
@@ -1633,6 +1753,20 @@ class CyclePlanningMixin:
                     success_criteria=criteria,
                 )
             )
+
+        power_spec = self._extract_power_command(user_request)
+        if power_spec:
+            steps.append(
+                FusedStep(
+                    step_id=str(len(steps) + 1),
+                    description=power_spec[0],
+                    tool_id="system.run_command",
+                    arguments={"command": power_spec[1]},
+                    depends_on=[],
+                    success_criteria=[f"{power_spec[0]} command dispatched"],
+                )
+            )
+            return steps
 
         app_launch_cmd = self._extract_desktop_app_launch_command(user_request)
         if autonomy_mode == "full_autonomy" and app_launch_cmd:

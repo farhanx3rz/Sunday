@@ -48,6 +48,59 @@ interface CapabilityDTO {
   status: string
   limitations: string[]
   evidence: string[]
+  competence?: {
+    competence_state: string
+    sample_count: number
+    success_rate?: number | null
+    failure_categories?: Record<string, number>
+  }
+}
+
+interface DiagnosticIssueDTO {
+  issue_id: string
+  severity: string
+  category: string
+  component: string
+  affected_capabilities: string[]
+  symptom: string
+  root_cause: string
+  recommended_fixes: string[]
+}
+
+interface DiagnosticsReportDTO {
+  overall_health: string
+  health_score: number
+  operational_count: number
+  degraded_count: number
+  unavailable_count: number
+  unreliable_count: number
+  issues: DiagnosticIssueDTO[]
+  top_fixes: string[]
+}
+
+interface ExperienceLessonDTO {
+  lesson_id: string
+  lesson_type: string
+  status: string
+  capability_id: string
+  title: string
+  guidance: string
+  occurrence_count: number
+  reinforcement_count: number
+}
+
+interface TaskConfidenceDTO {
+  task_description: string
+  confidence_score: number
+  confidence_band: string
+  expected_quality: string
+  can_execute: boolean
+  epistemic_status: string
+  strengths: string[]
+  risks: string[]
+  blockers: string[]
+  recommended_fixes: string[]
+  routing_recommendation: string
 }
 
 interface CapabilityEventDTO {
@@ -99,6 +152,12 @@ export const IntelligenceInspector: React.FC<IntelligenceInspectorProps> = ({
   const [systemProfile, setSystemProfile] = useState<Record<string, any> | null>(null)
   const [limitations, setLimitations] = useState<string[]>([])
   const [capHistory, setCapHistory] = useState<CapabilityEventDTO[]>([])
+  const [diagnostics, setDiagnostics] = useState<DiagnosticsReportDTO | null>(null)
+  const [lessons, setLessons] = useState<ExperienceLessonDTO[]>([])
+  const [learningSummary, setLearningSummary] = useState<Record<string, any> | null>(null)
+  const [assessInput, setAssessInput] = useState('')
+  const [taskAssessment, setTaskAssessment] = useState<TaskConfidenceDTO | null>(null)
+  const [assessing, setAssessing] = useState(false)
   const [obsData, setObsData] = useState<Record<string, any> | null>(null)
   const [loading, setLoading] = useState(false)
   const [recallQuery, setRecallQuery] = useState('')
@@ -153,7 +212,13 @@ export const IntelligenceInspector: React.FC<IntelligenceInspectorProps> = ({
       setLoading(true)
       setErrorMsg(null)
       try {
-        const res = await apiClient.request(`/system/intelligence?refresh=${refresh}`, { baseUrl: backendUrl })
+        const [res, lessonsRes] = await Promise.all([
+          apiClient.request(`/system/intelligence?refresh=${refresh}`, { baseUrl: backendUrl }),
+          apiClient.request('/system/intelligence/lessons?limit=12', {
+            baseUrl: backendUrl,
+            skipUnauthorizedHandler: true,
+          }),
+        ])
         if (res.ok) {
           const data = await res.json()
           const sm = data.self_model || {}
@@ -162,6 +227,12 @@ export const IntelligenceInspector: React.FC<IntelligenceInspectorProps> = ({
           setSystemProfile(sm.system_profile || null)
           setLimitations(Array.isArray(sm.limitations) ? sm.limitations : [])
           setCapHistory(Array.isArray(data.history) ? data.history : [])
+          setDiagnostics(data.diagnostics || sm.diagnostics || null)
+          setLearningSummary(data.learning_summary || sm.learning_summary || null)
+        }
+        if (lessonsRes.ok) {
+          const lData = await lessonsRes.json()
+          setLessons(Array.isArray(lData.lessons) ? lData.lessons : [])
         }
       } catch {
         setErrorMsg('Unable to load system intelligence.')
@@ -241,6 +312,27 @@ export const IntelligenceInspector: React.FC<IntelligenceInspectorProps> = ({
     })
     if (res.ok) {
       void loadMemoryAndProfile()
+    }
+  }
+
+  const handleAssessTask = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!authenticated || assessInput.trim().length < 2) return
+    setAssessing(true)
+    try {
+      const res = await apiClient.request('/system/intelligence/assess-task', {
+        baseUrl: backendUrl,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ task: assessInput.trim() }),
+      })
+      if (res.ok) {
+        setTaskAssessment(await res.json())
+      }
+    } catch {
+      setErrorMsg('Unable to assess task confidence.')
+    } finally {
+      setAssessing(false)
     }
   }
 
@@ -637,14 +729,101 @@ export const IntelligenceInspector: React.FC<IntelligenceInspectorProps> = ({
               </div>
             )}
 
+            {diagnostics && (
+              <div className="p-3.5 rounded-lg bg-background border border-border flex flex-col gap-2 text-[12px]">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[12px] font-medium text-foreground">
+                    Self-Diagnostics &amp; Recommended Fixes
+                  </span>
+                  <Badge
+                    variant={diagnostics.overall_health === 'healthy' ? 'positive' : 'accent'}
+                    className="font-mono uppercase"
+                  >
+                    {diagnostics.overall_health} · {Math.round((diagnostics.health_score || 0) * 100)}%
+                  </Badge>
+                </div>
+                {diagnostics.issues.length === 0 ? (
+                  <div className="text-[11.5px] text-muted-foreground">
+                    All {diagnostics.operational_count} operational capabilities are healthy with zero detected issues.
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-1.5 max-h-[160px] overflow-y-auto pr-1">
+                    {diagnostics.issues.slice(0, 6).map((iss) => (
+                      <div key={iss.issue_id} className="rounded-md border border-border bg-sidebar p-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium text-foreground">
+                            [{iss.severity.toUpperCase()}] {iss.component}
+                          </span>
+                          <span className="text-[11px] font-mono text-muted-foreground">{iss.category}</span>
+                        </div>
+                        <div className="text-[11.5px] text-muted-foreground mt-0.5">{iss.symptom}</div>
+                        {iss.recommended_fixes.length > 0 && (
+                          <div className="text-[11.5px] text-accent mt-0.5">Fix: {iss.recommended_fixes[0]}</div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="p-3.5 rounded-lg bg-background border border-border flex flex-col gap-2 text-[12px]">
+              <div className="text-[12px] font-medium text-foreground">Task Confidence &amp; Readiness Judge</div>
+              <form onSubmit={handleAssessTask} className="flex items-center gap-2">
+                <Input
+                  type="text"
+                  value={assessInput}
+                  onChange={(e) => setAssessInput(e.target.value)}
+                  placeholder="Describe a task to judge confidence (e.g. run pytest on backend)..."
+                  aria-label="Describe a task to judge confidence"
+                  className="h-8 text-[12px]"
+                />
+                <Button type="submit" size="sm" variant="secondary" disabled={assessing || assessInput.trim().length < 2}>
+                  {assessing ? 'Assessing...' : 'Judge'}
+                </Button>
+              </form>
+              {taskAssessment && (
+                <div className="rounded-md border border-border bg-sidebar p-2.5 flex flex-col gap-1 text-[11.5px]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-medium text-foreground">
+                      Confidence: {Math.round(taskAssessment.confidence_score * 100)}% ({taskAssessment.confidence_band})
+                    </span>
+                    <span className="font-mono text-muted-foreground">
+                      {taskAssessment.epistemic_status} · {taskAssessment.routing_recommendation}
+                    </span>
+                  </div>
+                  {taskAssessment.blockers.length > 0 && (
+                    <div className="text-destructive">Blockers: {taskAssessment.blockers.join('; ')}</div>
+                  )}
+                  {taskAssessment.risks.length > 0 && (
+                    <div className="text-muted-foreground">Risks: {taskAssessment.risks.slice(0, 2).join('; ')}</div>
+                  )}
+                  {taskAssessment.recommended_fixes.length > 0 && (
+                    <div className="text-accent">Fixes: {taskAssessment.recommended_fixes.slice(0, 2).join('; ')}</div>
+                  )}
+                </div>
+              )}
+            </div>
+
             <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 max-h-[260px] overflow-y-auto pr-1">
               {capabilities.map((cap) => (
                 <div key={cap.id} className="p-3 rounded-lg bg-background border border-border">
                   <div className="flex items-center justify-between gap-2 mb-1">
                     <span className="text-[12.5px] font-medium text-foreground">{cap.name}</span>
-                    <Badge variant={cap.operational ? 'positive' : 'accent'} className="font-mono capitalize">
-                      {cap.status}
-                    </Badge>
+                    <div className="flex items-center gap-1">
+                      {cap.competence && cap.competence.sample_count > 0 && cap.competence.success_rate != null ? (
+                        <Badge variant="outline" className="font-mono text-[10.5px] tabular-nums">
+                          {Math.round(cap.competence.success_rate * 100)}% · {cap.competence.sample_count}r
+                        </Badge>
+                      ) : (
+                        <Badge variant="outline" className="font-mono text-[10.5px]">
+                          untested
+                        </Badge>
+                      )}
+                      <Badge variant={cap.operational ? 'positive' : 'accent'} className="font-mono capitalize">
+                        {cap.status}
+                      </Badge>
+                    </div>
                   </div>
                   <p className="text-[12px] text-muted-foreground mb-1.5">{cap.description}</p>
                   {cap.limitations.length > 0 && (
@@ -653,6 +832,38 @@ export const IntelligenceInspector: React.FC<IntelligenceInspectorProps> = ({
                 </div>
               ))}
             </div>
+
+            {(learningSummary || lessons.length > 0) && (
+              <div className="p-3.5 rounded-lg bg-background border border-border flex flex-col gap-2 text-[12px]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[12px] font-medium text-foreground">
+                    Learned Experience (Mistakes &amp; Successes)
+                  </span>
+                  {learningSummary && (
+                    <span className="text-[11px] font-mono text-muted-foreground tabular-nums">
+                      active={learningSummary.active_mistakes ?? 0} · resolved={learningSummary.resolved_mistakes ?? 0} · proven={learningSummary.proven_successes ?? 0}
+                    </span>
+                  )}
+                </div>
+                {lessons.length === 0 ? (
+                  <div className="text-[11.5px] text-muted-foreground">No execution lessons recorded yet.</div>
+                ) : (
+                  <div className="flex flex-col gap-1.5 max-h-[150px] overflow-y-auto pr-1">
+                    {lessons.slice(0, 6).map((l) => (
+                      <div key={l.lesson_id} className="rounded-md border border-border bg-sidebar p-2 text-[11.5px]">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium text-foreground">{l.title}</span>
+                          <Badge variant={l.lesson_type === 'success' ? 'positive' : 'accent'} className="font-mono">
+                            {l.lesson_type}:{l.status} (x{l.lesson_type === 'success' ? l.reinforcement_count : l.occurrence_count})
+                          </Badge>
+                        </div>
+                        <div className="text-muted-foreground mt-0.5">{l.guidance}</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             {limitations.length > 0 && (
               <Alert variant="accent" className="text-[12px]">

@@ -174,6 +174,8 @@ export const NotchApp: React.FC = () => {
   const [approvals, setApprovals] = useState<PendingApprovalItem[]>([])
   const [awaitingScrollPermission, setAwaitingScrollPermission] = useState(false)
   const [autoScrollEnabled, setAutoScrollEnabled] = useState(false)
+  const [liveSessionActive, setLiveSessionActive] = useState(false)
+  const [liveSessionId, setLiveSessionId] = useState<string | null>(null)
 
   const tokenRef = useRef<string | null>(null)
   const rejectedTokensRef = useRef<Set<string>>(new Set())
@@ -1235,9 +1237,52 @@ export const NotchApp: React.FC = () => {
                 granted?: boolean
                 auto_scroll?: boolean
                 source?: string
+                session_id?: string
+                state?: string
+                x?: number
+                y?: number
+                w?: number
+                h?: number
+                cx?: number
+                cy?: number
+                label?: string
+                tier?: string
+                action?: string
+                tone?: string
+                text?: string
               }
             }
-            if (msg.type === 'canvas.walkthrough_permission') {
+            const dispatchLiveCanvasOp = (op: Record<string, unknown>) => {
+              if (isTauriEnvironment()) {
+                void invoke('dispatch_canvas_ops', { ops: op }).catch(() => {})
+              } else {
+                window.dispatchEvent(new CustomEvent('sunday:canvas-ops', { detail: op }))
+              }
+            }
+            if (msg.type === 'live.intent' && msg.payload) {
+              setLiveSessionActive(true)
+              if (msg.payload.session_id) setLiveSessionId(msg.payload.session_id)
+              dispatchLiveCanvasOp({ op: 'cursor_intent', ...msg.payload })
+            } else if (msg.type === 'live.takeback') {
+              setLiveSessionActive(false)
+              setLiveSessionId(null)
+              setStatus('idle')
+              setTemporaryCaption('You took control', 2200)
+              dispatchLiveCanvasOp({ op: 'takeback_flash', reason: msg.payload?.reason || 'user_take_back' })
+            } else if (msg.type === 'live.session_state') {
+              const st = String(msg.payload?.state || '')
+              const running = st === 'running'
+              setLiveSessionActive(running)
+              setLiveSessionId(running ? msg.payload?.session_id || null : null)
+              if (running) {
+                setStatus('working')
+              } else {
+                setStatus((prev) => (prev === 'working' ? 'idle' : prev))
+                dispatchLiveCanvasOp({ op: 'live_clear' })
+              }
+            } else if (msg.type === 'voice.live_partial' && msg.payload?.text) {
+              setTemporaryCaption(String(msg.payload.text).slice(0, 56), 2400)
+            } else if (msg.type === 'canvas.walkthrough_permission') {
               if (msg.payload?.source === 'orb') {
                 void handleScrollPermissionDecision(
                   Boolean(msg.payload?.granted),
@@ -1928,6 +1973,32 @@ export const NotchApp: React.FC = () => {
                   <span className="px-1 rounded-[4px] bg-[#202221] border border-[#373B39] text-[#F1A10D] text-[10px] font-medium tabular-nums leading-tight">
                     {approvals.length}
                   </span>
+                )}
+                {liveSessionActive && (
+                  <button
+                    type="button"
+                    data-testid="notch-stop-live-btn"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      void (async () => {
+                        const tok = tokenRef.current || (await resolveLocalToken())
+                        if (!tok) return
+                        await fetch(`${BACKEND_URL}/companion/live/stop`, {
+                          method: 'POST',
+                          headers: {
+                            'Content-Type': 'application/json',
+                            Authorization: `Bearer ${tok}`,
+                          },
+                          body: JSON.stringify({ session_id: liveSessionId }),
+                        }).catch(() => {})
+                        setLiveSessionActive(false)
+                        setLiveSessionId(null)
+                      })()
+                    }}
+                    className="px-1.5 py-0.5 rounded-[4px] bg-[#3A1D21] border border-[#F59E0B]/50 text-[#FDE68A] text-[10px] font-medium leading-tight hover:bg-[#52242B]"
+                  >
+                    Stop Live
+                  </button>
                 )}
               </div>
             )}

@@ -233,6 +233,37 @@ class CapabilityRegistry:
                     )
             return cap
 
+    def resolve_capability_for_tool(self, tool_id: str) -> Optional[str]:
+        """Resolve a tool_id to its registered CapabilitySpec.id, with standard namespace fallback."""
+        tid = (tool_id or "").strip()
+        if not tid:
+            return None
+        with self._lock:
+            for cap in self._capabilities.values():
+                if tid in cap.tools:
+                    return cap.id
+
+        if tid in {"system.info", "system.services", "system.packages", "system.notify"}:
+            return "windows.administration"
+
+        prefix = tid.split(".", 1)[0] if "." in tid else tid
+        fallback_map = {
+            "files": "files.operations",
+            "browser": "browser.automation",
+            "desktop": "desktop.automation",
+            "vision": "vision.perception",
+            "research": "research.web_intelligence",
+            "scheduler": "automation.scheduler",
+            "skills": "skills.workflows",
+            "memory": "memory.long_term",
+            "terminal": "terminal.sessions",
+            "process": "process.management",
+            "windows": "windows.administration",
+            "worker": "pc.automation",
+            "system": "system.core_tools",
+        }
+        return fallback_map.get(prefix)
+
     def get(self, capability_id: str) -> Optional[CapabilitySpec]:
         with self._lock:
             return self._capabilities.get(capability_id.strip().lower())
@@ -436,11 +467,20 @@ class CapabilityRegistry:
             research_tools = [t.tool_id for t in tools if t.tool_id.startswith("research.")]
             scheduler_tools = [t.tool_id for t in tools if t.tool_id.startswith("scheduler.")]
             skill_tools = [t.tool_id for t in tools if t.tool_id.startswith("skills.")]
+            terminal_tools = [t.tool_id for t in tools if t.tool_id.startswith("terminal.")]
+            process_tools = [t.tool_id for t in tools if t.tool_id.startswith("process.")]
+            windows_admin_ids = {"system.info", "system.services", "system.packages", "system.notify"}
+            windows_admin_tools = [
+                t.tool_id
+                for t in tools
+                if t.tool_id.startswith("windows.") or t.tool_id in windows_admin_ids
+            ]
             worker_tools = [
                 t.tool_id
                 for t in tools
                 if t.execution_location.value == "paired_device"
-                and not t.tool_id.startswith(("files.", "browser.", "desktop.", "vision."))
+                and not t.tool_id.startswith(("files.", "browser.", "desktop.", "vision.", "terminal.", "process.", "windows."))
+                and t.tool_id not in windows_admin_ids
             ]
             core_tools = [
                 t.tool_id
@@ -493,6 +533,54 @@ class CapabilityRegistry:
                         "dependencies": ["pc_worker"],
                         "permissions": ["device_pairing"],
                         "requires_approval": False,
+                        "offline_supported": True,
+                    }
+                )
+            if terminal_tools:
+                core_specs.append(
+                    {
+                        "id": "terminal.sessions",
+                        "name": "Persistent Terminal Sessions",
+                        "description": "Open, write, read, and close persistent interactive shell sessions on a paired PC worker.",
+                        "category": "pc_automation",
+                        "version": "1.0.0",
+                        "provider": "sunday.autonomy",
+                        "tools": terminal_tools,
+                        "dependencies": ["pc_worker"],
+                        "permissions": ["device_pairing"],
+                        "requires_approval": True,
+                        "offline_supported": True,
+                    }
+                )
+            if process_tools:
+                core_specs.append(
+                    {
+                        "id": "process.management",
+                        "name": "Background Process Management",
+                        "description": "Start, monitor, stream logs from, and terminate managed background processes on a paired PC worker.",
+                        "category": "pc_automation",
+                        "version": "1.0.0",
+                        "provider": "sunday.autonomy",
+                        "tools": process_tools,
+                        "dependencies": ["pc_worker"],
+                        "permissions": ["device_pairing"],
+                        "requires_approval": True,
+                        "offline_supported": True,
+                    }
+                )
+            if windows_admin_tools:
+                core_specs.append(
+                    {
+                        "id": "windows.administration",
+                        "name": "Windows System Administration & Diagnostics",
+                        "description": "Inspect and manage Windows system info, services, packages, notifications, registry, and scheduled tasks.",
+                        "category": "system_management",
+                        "version": "1.0.0",
+                        "provider": "sunday.autonomy",
+                        "tools": windows_admin_tools,
+                        "dependencies": ["pc_worker"],
+                        "permissions": ["device_pairing"],
+                        "requires_approval": True,
                         "offline_supported": True,
                     }
                 )

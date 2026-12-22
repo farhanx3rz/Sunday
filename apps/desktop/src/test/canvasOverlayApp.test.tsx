@@ -1149,4 +1149,47 @@ describe('CanvasOverlayApp Clicky whiteboard 2D/3D rendering and idle transparen
     // Because maxReleased was preserved across transition_topic on an empty canvas, line 0 renders immediately
     expect(getByTestId('clicky-board-synced_b0')).toBeTruthy()
   })
+
+  it('renders Skydive-style cursor_intent reticle and takeback_flash immediately without SpeechPacer delay', async () => {
+    const { getByTestId, queryByTestId } = render(<CanvasOverlayApp />)
+
+    await act(async () => {
+      window.dispatchEvent(
+        new CustomEvent('sunday:canvas-ops', {
+          detail: {
+            op: 'cursor_intent',
+            x: 320,
+            y: 240,
+            w: 96,
+            h: 40,
+            label: 'Save',
+            tier: 'uia',
+            action: 'click',
+          },
+        }),
+      )
+    })
+
+    const reticle = getByTestId('canvas-live-intent')
+    expect(reticle).toBeTruthy()
+    expect(reticle.textContent).toContain('Save')
+    expect(reticle.textContent).toContain('uia')
+
+    await act(async () => {
+      window.dispatchEvent(
+        new CustomEvent('sunday:canvas-ops', {
+          detail: { op: 'takeback_flash', reason: 'escape_pressed' },
+        }),
+      )
+    })
+
+    expect(queryByTestId('canvas-live-intent')).toBeNull()
+    const flash = getByTestId('canvas-takeback-flash')
+    expect(flash.textContent).toContain('escape_pressed')
+
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('sunday:canvas-ops', { detail: { op: 'live_clear' } }))
+    })
+    expect(queryByTestId('canvas-takeback-flash')).toBeNull()
+  })
 })

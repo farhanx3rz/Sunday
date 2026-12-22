@@ -83,6 +83,27 @@ class IntrospectionEngine:
             r"\bwhat\s+skills\b",
             r"\bvoice\s+capabilit",
             r"\b(?:text\s+to\s+speech|speech\s+to\s+text)\b",
+            r"\bwhat(?:'s| is)\s+(?:wrong|failing|broken)\b",
+            r"\bwhat\s+(?:needs to be fixed|to fix|should i fix)\b",
+            r"\bhow\s+(?:do i|to)\s+fix\b",
+            r"\bself[- ]?diagnos",
+            r"\bdiagnose\s+(?:yourself|sunday|system)\b",
+            r"\broot\s+cause\b",
+            r"\bhow\s+confident\b",
+            r"\bhow\s+well\s+(?:can|could|would)\s+you\b",
+            r"\bcan\s+you\s+reliably\b",
+            r"\b(?:judge|rate|assess)\s+your\s+confidence\b",
+            r"\bconfidence\s+(?:on|for|in|about)\b",
+            r"\bhow\s+good\s+are\s+you\s+at\b",
+            r"\blikelihood\s+of\s+succeeding\b",
+            r"\bwhat\s+have\s+you\s+learned\b",
+            r"\bpast\s+mistakes?\b",
+            r"\blearned\s+from\b",
+            r"\blessons\s+learned\b",
+            r"\byour\s+mistakes\b",
+            r"\byour\s+track\s+record\b",
+            r"\bsuccess\s+rate\b",
+            r"\bcalibration\b",
         ]
         return any(re.search(p, q) for p in patterns)
 
@@ -92,6 +113,11 @@ class IntrospectionEngine:
         *,
         self_model: SelfModel,
         history: Optional[List[CapabilityChangeRecord]] = None,
+        account_id: str = "default",
+        experience_store: Optional[Any] = None,
+        competence_model: Optional[Any] = None,
+        autonomy_ledger: Optional[Any] = None,
+        event_repo: Optional[Any] = None,
     ) -> Dict[str, Any]:
         q = (question or "").strip().lower()
         op_caps = self_model.operational_capabilities()
@@ -112,13 +138,13 @@ class IntrospectionEngine:
             return {"category": "offline_readiness", "answer": "\n".join(lines), "evidence": state}
 
         if any(k in q for k in ("gained", "changed", "new capabilities", "since the last update")):
-            hist = history if history is not None else self.registry.get_change_history(limit=15)
+            hist = history if history is not None else self.registry.get_change_history(limit=40)
             if not hist:
                 return {"category": "change_history", "answer": "No capability changes have been recorded yet.", "evidence": []}
             lines = ["Recent capability history:"]
-            for h in hist[:10]:
+            for h in hist[:25]:
                 lines.append(f"- `{h.event}`: **{h.capability_id}** v{h.version} (status={h.status}, source={h.source_module})")
-            return {"category": "change_history", "answer": "\n".join(lines), "evidence": [h.model_dump(mode="json") for h in hist[:10]]}
+            return {"category": "change_history", "answer": "\n".join(lines), "evidence": [h.model_dump(mode="json") for h in hist[:25]]}
 
         if any(k in q for k in ("permission", "permissions", "autonomy", "restricted mode", "full autonomy")):
             cur_autonomy = str(state.get("autonomy_mode", "restricted")).lower()
@@ -145,6 +171,110 @@ class IntrospectionEngine:
             for c in matched:
                 lines.append(f"- **{c.name}** (`{c.id}`): status=**{c.status}** — {c.description}")
             return {"category": "companion", "answer": "\n".join(lines), "evidence": [c.model_dump(mode="json") for c in matched]}
+
+        if any(
+            k in q
+            for k in (
+                "how confident",
+                "how well can you",
+                "how well could you",
+                "how well would you",
+                "can you reliably",
+                "judge your confidence",
+                "rate your confidence",
+                "assess your confidence",
+                "confidence on",
+                "confidence for",
+                "confidence in",
+                "confidence about",
+                "how good are you at",
+                "likelihood of succeeding",
+            )
+        ):
+            from sunday.cognition.task_confidence import TaskConfidenceAssessor
+
+            exp = experience_store
+            if exp is None:
+                try:
+                    from sunday.cognition.experience_learner import get_experience_learning_store
+
+                    exp = get_experience_learning_store()
+                except Exception:
+                    exp = None
+            assessment = TaskConfidenceAssessor.assess(
+                question,
+                self_model=self_model,
+                account_id=account_id,
+                experience_store=exp,
+                competence_model=competence_model,
+                autonomy_ledger=autonomy_ledger,
+            )
+            return {
+                "category": "task_confidence",
+                "answer": assessment.detailed_markdown(),
+                "evidence": assessment.model_dump(mode="json"),
+            }
+
+        if any(
+            k in q
+            for k in (
+                "what have you learned",
+                "past mistake",
+                "learned from",
+                "lessons learned",
+                "your mistakes",
+                "track record",
+                "success rate",
+                "calibration",
+            )
+        ):
+            exp = experience_store
+            if exp is None:
+                try:
+                    from sunday.cognition.experience_learner import get_experience_learning_store
+
+                    exp = get_experience_learning_store()
+                except Exception:
+                    exp = None
+            lines = ["**Learned Experience & Empirical Track Record:**"]
+            ev_payload: Dict[str, Any] = {}
+            if exp is not None:
+                summary = exp.get_summary(account_id)
+                ev_payload["learning_summary"] = summary.model_dump(mode="json")
+                lines.append(
+                    f"- **Experience Store:** {summary.active_mistakes} active mistake(s), "
+                    f"{summary.mitigated_mistakes} mitigated, {summary.resolved_mistakes} resolved, "
+                    f"{summary.proven_successes} proven success pattern(s)."
+                )
+                if summary.recent_mistakes:
+                    lines.append("- **Recent Mistakes / Watchouts:**")
+                    for m in summary.recent_mistakes[:4]:
+                        lines.append(f"  - [{m.status}] {m.title}: {m.guidance}")
+                if summary.recent_successes:
+                    lines.append("- **Proven Success Patterns:**")
+                    for s in summary.recent_successes[:4]:
+                        lines.append(f"  - {s.title} (x{s.reinforcement_count} verified)")
+            if competence_model is not None:
+                try:
+                    cal = competence_model.calibration_report()
+                    ev_payload["calibration"] = cal
+                    lines.append(
+                        f"- **Calibration (B1):** samples={cal.get('sample_size', 0)}, "
+                        f"brier={cal.get('brier_score', 0.0)}, ece={cal.get('ece', 0.0)}, "
+                        f"regime_change={cal.get('regime_change_detected', False)}"
+                    )
+                except Exception:
+                    pass
+            tested = [c for c in self_model.capabilities if c.competence.sample_count > 0]
+            if tested:
+                lines.append("- **Measured Capability Competence:**")
+                for c in tested[:8]:
+                    rate_pct = round((c.competence.success_rate or 0.0) * 100)
+                    lines.append(
+                        f"  - **{c.name}** (`{c.id}`): {c.competence.competence_state} "
+                        f"({rate_pct}% over {c.competence.sample_count} verified runs)"
+                    )
+            return {"category": "learning_and_experience", "answer": "\n".join(lines), "evidence": ev_payload}
 
         if any(
             k in q
@@ -181,24 +311,44 @@ class IntrospectionEngine:
                 lines.append("No PC, browser, desktop, or vision automation capabilities are currently registered.")
             return {"category": "pc_and_files", "answer": "\n".join(lines), "evidence": [c.model_dump(mode="json") for c in matched]}
 
-        if any(k in q for k in ("limitation", "unavailable", "why can't", "degraded", "failing", "broken", "down", "working fine", "all of your features")):
-            if not self_model.limitations and not unavail_caps:
-                return {
-                    "category": "limitations",
-                    "answer": "All registered capabilities are currently operational. There are no degraded or failing features.",
-                    "evidence": [],
-                }
-            lines = ["Current system status and capability limitations:"]
-            if unavail_caps:
-                lines.append(f"Unavailable or degraded capabilities ({len(unavail_caps)}):")
-                for c in unavail_caps:
-                    reason = "; ".join(c.limitations) if c.limitations else c.status
-                    lines.append(f"- **{c.name}** (`{c.id}`): {c.status} ({reason})")
-            if self_model.limitations:
-                lines.append("Active limitations:")
-                for lim in self_model.limitations:
-                    lines.append(f"- {lim}")
-            return {"category": "limitations", "answer": "\n".join(lines), "evidence": self_model.limitations}
+        if any(
+            k in q
+            for k in (
+                "limitation",
+                "unavailable",
+                "why can't",
+                "degraded",
+                "failing",
+                "broken",
+                "down",
+                "working fine",
+                "all of your features",
+                "what's wrong",
+                "what is wrong",
+                "what to fix",
+                "needs to be fixed",
+                "should i fix",
+                "how to fix",
+                "how do i fix",
+                "diagnos",
+                "root cause",
+            )
+        ):
+            from sunday.cognition.self_diagnostics import SelfDiagnosticsEngine
+
+            report = SelfDiagnosticsEngine.diagnose(
+                self_model=self_model,
+                event_repo=event_repo,
+                account_id=account_id,
+                experience_store=experience_store,
+                competence_model=competence_model,
+                autonomy_ledger=autonomy_ledger,
+            )
+            return {
+                "category": "diagnostics",
+                "answer": report.detailed_markdown(),
+                "evidence": report.model_dump(mode="json"),
+            }
 
         if any(k in q for k in ("memory", "memories", "cross-session", "across sessions")):
             mem = state.get("memory", {})
@@ -312,4 +462,11 @@ class IntrospectionEngine:
             for c in unavail_caps:
                 reason = "; ".join(c.limitations) if c.limitations else c.status
                 lines.append(f"- **{c.name}** (`{c.id}`): {c.status} ({reason})")
+        if self_model.diagnostics:
+            health = self_model.diagnostics.get("overall_health", "healthy")
+            score_pct = round(float(self_model.diagnostics.get("health_score", 1.0)) * 100)
+            lines.append(f"\n**Self-Health:** {health.upper()} ({score_pct}%)")
+            top_fixes = self_model.diagnostics.get("top_fixes") or []
+            if top_fixes:
+                lines.append("**Top Recommended Fixes:** " + "; ".join(top_fixes[:3]))
         return {"category": "capabilities", "answer": "\n".join(lines), "evidence": [c.model_dump(mode="json") for c in self_model.capabilities]}

@@ -373,6 +373,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         active_model: res.active_model ?? targetRoute?.model ?? prevModel,
         mode_routing: res.mode_routing ?? systemStatus?.mode_routing,
       })
+      void reconcile()
     } catch (err) {
       if (payload.mode && !(err instanceof ApiError)) {
         queueOfflineMode(payload.mode)
@@ -887,6 +888,58 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               </button>
             ))}
           </div>
+        </div>
+
+        <div className="space-y-1.5 pt-1 border-t border-border/60">
+          <div className="flex items-center justify-between">
+            <span className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+              Online Provider
+            </span>
+            <span className="font-mono text-[10px] text-muted-foreground">
+              {configuredOnlineProviders.length} configured
+            </span>
+          </div>
+          {configuredOnlineProviders.length > 0 ? (
+            <div className="flex flex-wrap gap-1.5">
+              {configuredOnlineProviders.map((cp) => {
+                const activeOnlineProv =
+                  routingPrefs?.online_preferred_provider ||
+                  systemStatus?.mode_routing?.online?.provider ||
+                  (mode === 'online' ? systemStatus?.active_provider : undefined)
+                const isSelected = activeOnlineProv === cp.id
+                return (
+                  <button
+                    key={cp.id}
+                    type="button"
+                    onClick={() => {
+                      const nextModel = cp.active_model || cp.models[0] || null
+                      void updateRoutingPrefs({
+                        online_preferred_provider: cp.id,
+                        online_preferred_model: nextModel,
+                        ...(mode === 'online'
+                          ? {
+                              preferred_provider: cp.id,
+                              preferred_model: nextModel,
+                            }
+                          : {}),
+                      })
+                    }}
+                    className={`min-h-[32px] px-2.5 py-1 rounded-lg font-mono text-[10.5px] border transition-colors ${
+                      isSelected
+                        ? 'bg-secondary border-white/[0.18] text-foreground font-medium'
+                        : 'bg-background border-border text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    {cp.name}
+                  </button>
+                )
+              })}
+            </div>
+          ) : (
+            <div className="font-mono text-[10.5px] text-muted-foreground">
+              No online providers configured
+            </div>
+          )}
         </div>
 
         <div className="grid grid-cols-2 gap-2">

@@ -643,10 +643,10 @@ describe('Sunday Mobile Phases C, D & E — Dashboard, Tasks, Devices & Hash App
       expect(batchPayload).not.toBeNull()
     })
 
-    // Go to Settings -> verify v1.1.0 & Emergency Kill-Switch preview + engage
+    // Go to Settings -> verify v1.1.4 & Emergency Kill-Switch preview + engage
     await user.click(screen.getByRole('button', { name: 'Settings' }))
     await waitFor(() => {
-      expect(screen.getByText('v1.1.0')).toBeInTheDocument()
+      expect(screen.getByText('v1.1.4')).toBeInTheDocument()
     })
     await user.click(screen.getByRole('button', { name: 'Kill-Switch' }))
     await waitFor(() => {

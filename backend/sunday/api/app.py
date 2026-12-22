@@ -706,7 +706,7 @@ def _conversation_prompt(
                 "preference, correction, or active goal:\n"
                 '<memory_edit action="core_append|core_replace|archival_insert" block="human|active_goals|persona|scratchpad" '
                 'content="concise fact" old_content="text to replace if core_replace" />\n'
-                "Keep <memory_edit .../> tags strictly factual and free of passwords/tokens."
+                "Keep <memory_edit .../> tags strictly factual and free of login details."
             )
 
         recalled = personal_context.get("recalled_memories") or []
@@ -1554,6 +1554,12 @@ async def lifespan(app: FastAPI):
         except Exception as exc:
             logger.error("Database health check failed during startup: %s", exc)
             raise RuntimeError(f"Database connection failure during startup: {exc}") from exc
+        if "sqlite" in str(settings.database_url or "").lower():
+            from sunday.db import connection as _db_conn, models as _db_models
+
+            if _db_conn._engine is not None:
+                async with _db_conn._engine.begin() as _conn:
+                    await _conn.run_sync(_db_models.Base.metadata.create_all)
     await oc.initialize()
 
     # Ensure token store schema exists & generate initial auth token for desktop app
@@ -1640,6 +1646,10 @@ async def lifespan(app: FastAPI):
             cap_reg.set_session_factory(get_session_factory())
         cap_reg.discover_builtin_capabilities(tool_registry=get_tool_executor().registry)
         logger.info("Capability registry initialized (%d capabilities).", len(cap_reg.list_all()))
+        from sunday.cognition.experience_learner import wire_self_awareness_consumers
+
+        wired = wire_self_awareness_consumers()
+        logger.info("Self-awareness outcome consumers wired: %s", wired)
     except Exception as exc:
         logger.warning("Capability discovery initialization warning: %s", exc)
 
@@ -1858,6 +1868,14 @@ class _HostLiveMicSession:
         self._transcribing = False
         self._last_transcribe_ts = 0.0
         self._last_poll_ts = time.monotonic()
+        self._last_pushed_text = ""
+        self._last_bars_push_ts = 0.0
+        try:
+            raw_iv = float(os.environ.get("SUNDAY_LIVE_VOICE_PARTIAL_INTERVAL_S", "0.35"))
+        except Exception:
+            raw_iv = 0.35
+        self._partial_interval_s = max(0.2, min(2.0, raw_iv))
+        self.push_ws = True
 
     def start(self, loop: Optional[asyncio.AbstractEventLoop] = None) -> tuple[bool, bool]:
         if os.name != "nt":
@@ -1937,8 +1955,40 @@ class _HostLiveMicSession:
                 res = await get_whistle_service().transcribe(wav_bytes, self.language)
                 txt = str(res.get("text") or "").strip()
                 if txt:
+                    changed_txt = False
                     with self._lock:
                         self.latest_text = txt
+                        if txt != self._last_pushed_text:
+                            self._last_pushed_text = txt
+                            changed_txt = True
+                        bars_snap = list(self.latest_bars)
+                        level_snap = self.latest_level
+                    if changed_txt and self.push_ws:
+                        _emit_ws_raw(
+                            self.owner_account_id,
+                            "voice.live_partial",
+                            None,
+                            {
+                                "text": txt,
+                                "bars": bars_snap,
+                                "level": level_snap,
+                                "ts": time.time(),
+                            },
+                        )
+                        try:
+                            from sunday.desktop.live_session import (
+                                _is_cancel_instruction,
+                                get_live_session_manager,
+                            )
+
+                            if _is_cancel_instruction(txt):
+                                active_live = get_live_session_manager().get_active_session_for_account(
+                                    self.owner_account_id
+                                )
+                                if active_live is not None:
+                                    active_live.steer(txt, interrupt=True)
+                        except Exception:
+                            pass
             except Exception:
                 pass
             finally:
@@ -2001,7 +2051,7 @@ class _HostLiveMicSession:
                 with self._lock:
                     idle_since_poll = now_m - self._last_poll_ts
                     pcm_bytes_so_far = self._pcm_total_bytes
-                if idle_since_poll > 6.0 or pcm_bytes_so_far >= 1_920_000:
+                if (not self.push_ws and idle_since_poll > 6.0) or pcm_bytes_so_far >= 1_920_000:
                     break
 
                 for i, h in enumerate(hdrs):
@@ -2016,6 +2066,14 @@ class _HostLiveMicSession:
                                     self._pcm_total_bytes += len(frame)
                                 self.latest_bars = bars
                                 self.latest_level = level
+                            if self.push_ws and (now_m - self._last_bars_push_ts) >= 0.10:
+                                self._last_bars_push_ts = now_m
+                                _emit_ws_raw(
+                                    self.owner_account_id,
+                                    "voice.live_bars",
+                                    None,
+                                    {"bars": bars, "level": level},
+                                )
                         h.dwBytesRecorded = 0
                         h.dwFlags &= ~0x00000001
                         rc = int(winmm.waveInAddBuffer(hwi, ctypes.byref(h), ctypes.sizeof(h)))
@@ -2025,7 +2083,7 @@ class _HostLiveMicSession:
                         if rc != 0:
                             break
 
-                if now_m - self._last_transcribe_ts >= 0.9:
+                if now_m - self._last_transcribe_ts >= self._partial_interval_s:
                     self._last_transcribe_ts = now_m
                     self._schedule_partial_transcribe()
                 time.sleep(0.025)
@@ -2130,6 +2188,19 @@ async def stop_live_voice(
             engine = res.get("engine") or engine
         except Exception as exc:
             logger.debug("Final live STT fallback used partial text: %s", exc)
+    if final_text:
+        _emit_ws_raw(
+            caller_acc,
+            "voice.live_final",
+            None,
+            {"text": final_text, "engine": engine},
+        )
+        try:
+            from sunday.desktop.live_session import get_live_session_manager
+
+            get_live_session_manager().steer_active_for_account(caller_acc, final_text, interrupt=True)
+        except Exception:
+            pass
     return {"text": final_text, "bars": snap_before["bars"], "engine": engine}
 
 
@@ -2692,11 +2763,29 @@ async def _classify_actionable_task_request_in_chat(message: str) -> bool:
     )
     has_desktop_vision_action = bool(
         re.search(
-            r"\b(?:open|launch|focus|inspect|list|show|check)\b.*\b(?:browser|notepad|calculator|chrome|edge|firefox|windows|processes)\b",
+            r"\b(?:open|launch|start|close|kill|quit|terminate|switch|focus|minimize|maximize|inspect|list|show|check|click|press|type|scroll|mute|unmute|play|pause|resume)\b.*\b(?:browser|tab|tabs|brave|chrome|edge|firefox|notepad|calculator|spotify|discord|vscode|vs\s+code|steam|slack|telegram|whatsapp|terminal|powershell|cmd|explorer|task\s+manager|window|windows|process|processes|volume|audio|sound|music|clipboard)\b",
+            lower,
+        )
+        or re.search(
+            r"\b(?:check|show|get|display|inspect|what(?:'s| is)\s+(?:my|the))\b.*\b(?:cpu|ram|memory|battery|disk|storage|wifi|wi-fi|ip\s+address|uptime|system\s+info|running\s+processes)\b",
+            lower,
+        )
+        or re.search(
+            r"\b(?:press\s+(?:ctrl|alt|shift|win|enter|esc|escape|tab|space|f\d+)|volume\s+(?:up|down)|(?:mute|unmute)\s+(?:pc|volume|audio|sound|mic)|(?:read|get|clear|copy\s+to)\s+clipboard)\b",
             lower,
         )
         or re.search(
             r"\b(?:take|capture)\b.*\b(?:screenshot|screen)\b",
+            lower,
+        )
+    )
+    has_power_action = bool(
+        re.search(
+            r"\b(?:shut\s*down|shutdown|shuttdown|power\s*off|turn\s+off|restart|reboot|hibernate|sleep|lock)\b.*\b(?:pc|computer|laptop|desktop|machine|system|windows)\b",
+            lower,
+        )
+        or re.match(
+            r"^(?:please\s+)?(?:shut\s*down|shutdown|shuttdown|power\s*off|restart|reboot|hibernate|lock\s+screen)(?:\s+(?:my\s+|the\s+)?(?:pc|computer|laptop|desktop|machine|system))?[.!?]*$",
             lower,
         )
     )
@@ -2717,6 +2806,7 @@ async def _classify_actionable_task_request_in_chat(message: str) -> bool:
         or has_url_action
         or has_action_domain
         or has_desktop_vision_action
+        or has_power_action
     ):
         return True
 
@@ -2728,7 +2818,7 @@ async def _classify_actionable_task_request_in_chat(message: str) -> bool:
     if re.search(r"\b(?:create|write|edit|delete|remove|read|parse|hash)\b\s+(?:a\s+|the\s+)?(?:file|document|\.[a-z0-9]+)\b", lower):
         return True
 
-    if len(text.split()) <= 2:
+    if len(text.split()) <= 1:
         return False
 
     # Cognitive LLM Intent Classification Fallback
@@ -2752,6 +2842,44 @@ async def _classify_actionable_task_request_in_chat(message: str) -> bool:
                 local_provider = enabled_local[0].provider
                 selected_model = enabled_local[0].name
 
+        op_mode = str(getattr(settings, "operating_mode", "local") or "local").lower()
+        lock_val = str(getattr(settings, "offline_lock", "unlocked") or "unlocked").lower()
+        cls_targets: List[tuple[str, Optional[str], float]] = []
+
+        online_prov: Optional[str] = None
+        online_mod: Optional[str] = None
+        if op_mode in {"online", "auto"} and lock_val != "locked":
+            try:
+                routing_info = _resolve_mode_routing_status()
+                online_route = (routing_info.get("mode_routing") or {}).get("online") or {}
+                online_prov = online_route.get("provider") or routing_info.get("online_active_provider")
+                online_mod = online_route.get("model") or routing_info.get("online_active_model")
+            except Exception:
+                online_prov = None
+            if not online_prov and hasattr(gw, "preferences"):
+                online_prov = (
+                    getattr(gw.preferences, "online_preferred_provider", None)
+                    or getattr(gw.preferences, "preferred_provider", None)
+                )
+                online_mod = (
+                    getattr(gw.preferences, "online_preferred_model", None)
+                    or getattr(gw.preferences, "preferred_model", None)
+                )
+
+        if op_mode == "online" and lock_val != "locked" and online_prov:
+            cls_targets.append((str(online_prov), online_mod, 5.0))
+        elif op_mode == "auto" and lock_val != "locked":
+            prefer_local = bool(getattr(getattr(gw, "preferences", None), "prefer_local", True))
+            if not prefer_local and online_prov:
+                cls_targets.append((str(online_prov), online_mod, 5.0))
+                cls_targets.append((local_provider, selected_model, 2.5))
+            else:
+                cls_targets.append((local_provider, selected_model, 2.5))
+                if online_prov:
+                    cls_targets.append((str(online_prov), online_mod, 5.0))
+        else:
+            cls_targets.append((local_provider, selected_model, 4.0))
+
         prompt = (
             "Analyze the user message. Does it ask the assistant to take an action on the computer "
             "(e.g. read/write/list/delete/search files or folders, open a browser or navigate to websites/URLs, "
@@ -2760,21 +2888,26 @@ async def _classify_actionable_task_request_in_chat(message: str) -> bool:
             f"User message: {text}\n\n"
             'Respond with ONLY "ACTION" if it asks to perform an action on the computer, or "CONVERSATION" if it is chat or general information.\nResponse:'
         )
-        gen_kwargs: Dict[str, Any] = {
-            "prompt": prompt,
-            "provider": local_provider,
-            "temperature": 0.0,
-            "max_tokens": 8,
-        }
-        if selected_model:
-            gen_kwargs["model"] = selected_model
-        if local_provider == "ollama":
-            gen_kwargs["think"] = False
-        elif local_provider in {"sensenova", "bonsai_local"}:
-            gen_kwargs["enable_thinking"] = False
-        res = await asyncio.wait_for(gw.generate(**gen_kwargs), timeout=4.0)
-        ans = (res.text if hasattr(res, "text") else str(res)).strip().upper()
-        return bool(re.match(r"^\s*ACTION\b", ans)) and not bool(re.search(r"\b(?:NOT|NO)\s+ACTION\b", ans))
+        for cls_prov, cls_mod, cls_timeout in cls_targets:
+            try:
+                gen_kwargs: Dict[str, Any] = {
+                    "prompt": prompt,
+                    "provider": cls_prov,
+                    "temperature": 0.0,
+                    "max_tokens": 8,
+                }
+                if cls_mod:
+                    gen_kwargs["model"] = cls_mod
+                if cls_prov == "ollama":
+                    gen_kwargs["think"] = False
+                elif cls_prov in {"sensenova", "bonsai_local"}:
+                    gen_kwargs["enable_thinking"] = False
+                res = await asyncio.wait_for(gw.generate(**gen_kwargs), timeout=cls_timeout)
+                ans = (res.text if hasattr(res, "text") else str(res)).strip().upper()
+                return bool(re.match(r"^\s*ACTION\b", ans)) and not bool(re.search(r"\b(?:NOT|NO)\s+ACTION\b", ans))
+            except Exception as inner_exc:
+                logger.debug("Intent classification attempt (%s/%s) failed: %s", cls_prov, cls_mod, inner_exc)
+        return False
     except Exception as exc:
         logger.debug("Cognitive intent classification fallback bypassed: %s", exc)
         return False
@@ -2808,6 +2941,28 @@ def _is_actionable_task_request_in_chat(message: str) -> bool:
         return True
     if re.search(
         r"\b(?:go\s+to|open|visit|navigate\s+to|browse\s+to)\s+(?:https?://)?[a-z0-9.-]+\.(?:com|org|net|io|dev|gov|edu|ai|co|news|app)\b",
+        lower,
+    ):
+        return True
+    if re.search(
+        r"\b(?:shut\s*down|shutdown|shuttdown|power\s*off|turn\s+off|restart|reboot|hibernate|sleep|lock)\b.*\b(?:pc|computer|laptop|desktop|machine|system|windows)\b",
+        lower,
+    ) or re.match(
+        r"^(?:please\s+)?(?:shut\s*down|shutdown|shuttdown|power\s*off|restart|reboot|hibernate|lock\s+screen)(?:\s+(?:my\s+|the\s+)?(?:pc|computer|laptop|desktop|machine|system))?[.!?]*$",
+        lower,
+    ):
+        return True
+    if re.search(
+        r"\b(?:open|launch|start|close|kill|quit|terminate|switch|focus|minimize|maximize|inspect|list|show|check|click|press|type|scroll|mute|unmute|play|pause|resume)\b.*\b(?:browser|tab|tabs|brave|chrome|edge|firefox|notepad|calculator|spotify|discord|vscode|vs\s+code|steam|slack|telegram|whatsapp|terminal|powershell|cmd|explorer|task\s+manager|window|windows|process|processes|volume|audio|sound|music|clipboard)\b",
+        lower,
+    ) or re.search(
+        r"\b(?:check|show|get|display|inspect|what(?:'s| is)\s+(?:my|the))\b.*\b(?:cpu|ram|memory|battery|disk|storage|wifi|wi-fi|ip\s+address|uptime|system\s+info|running\s+processes)\b",
+        lower,
+    ) or re.search(
+        r"\b(?:press\s+(?:ctrl|alt|shift|win|enter|esc|escape|tab|space|f\d+)|volume\s+(?:up|down)|(?:mute|unmute)\s+(?:pc|volume|audio|sound|mic)|(?:read|get|clear|copy\s+to)\s+clipboard)\b",
+        lower,
+    ) or re.search(
+        r"\b(?:take|capture)\b.*\b(?:screenshot|screen)\b",
         lower,
     ):
         return True
@@ -3448,7 +3603,10 @@ async def stream_conversation(
         if IntrospectionEngine.is_introspection_query(payload.message):
             hist = await cap_reg.load_persisted_history(limit=15)
             introspection_answer = IntrospectionEngine(cap_reg).answer(
-                payload.message, self_model=sm, history=hist
+                payload.message,
+                self_model=sm,
+                history=hist,
+                account_id=str(_account_id(auth)),
             ).get("answer")
     except Exception as exc:
         logger.debug("Introspection grounding skipped: %s", exc)
@@ -3942,10 +4100,16 @@ async def stream_conversation(
                             pass
 
                 try:
+                    stream_hints = {
+                        **(call_kwargs.pop("hints", None) or {}),
+                        "stream": True,
+                        "classification_text": _routing_classification_text(payload.message, payload.attachments),
+                    }
                     async for chunk in gateway.stream(
                         prompt=prompt, provider=active_provider, model=active_model,
                         temperature=0.35,
                         max_tokens=(6144 if payload.enable_drawing else 2048) if not active_is_local else (2048 if payload.enable_drawing else 1536),
+                        hints=stream_hints,
                         **call_kwargs,
                     ):
                         if await request.is_disconnected():
@@ -5780,7 +5944,10 @@ def _build_providers_config_status(sync_online: bool = True) -> Dict[str, Any]:
     ready_providers = list(ready_map.keys())
 
     active_provider: Optional[str] = None
-    if gw.preferences.preferred_provider and gw.preferences.preferred_provider in ready_map:
+    online_pref_prov = getattr(gw.preferences, "online_preferred_provider", None)
+    if online_pref_prov and online_pref_prov in ready_map:
+        active_provider = online_pref_prov
+    elif gw.preferences.preferred_provider and gw.preferences.preferred_provider in ready_map:
         active_provider = gw.preferences.preferred_provider
     else:
         for pri in getattr(gw.preferences, "provider_priority", []) or []:

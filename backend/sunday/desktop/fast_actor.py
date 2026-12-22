@@ -967,6 +967,7 @@ def capture_fast_screen_context(
     include_screen_map: bool = False,
     capture_full_monitor: bool = True,
     max_width: int = 1920,
+    prev_dhash: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Capture active foreground window metadata, tabs/UIA targets, and cropped/full-monitor JPEG snapshot."""
     t0 = time.perf_counter()
@@ -1052,20 +1053,47 @@ def capture_fast_screen_context(
             try:
                 from sunday import native_bridge
 
-                nat = native_bridge.capture_screen_fast(
-                    reg_l,
-                    reg_t,
-                    reg_w,
-                    reg_h,
-                    max_width=max_width,
-                    orb_rect=orb_rect,
-                    quality=85,
+                nat = (
+                    native_bridge.capture_frame_delta(
+                        reg_l,
+                        reg_t,
+                        reg_w,
+                        reg_h,
+                        max_width=max_width,
+                        orb_rect=orb_rect,
+                        quality=85,
+                        prev_dhash=prev_dhash,
+                        timeout_ms=0,
+                        force_encode=(prev_dhash is None),
+                    )
+                    if prev_dhash is not None
+                    else native_bridge.capture_screen_fast(
+                        reg_l,
+                        reg_t,
+                        reg_w,
+                        reg_h,
+                        max_width=max_width,
+                        orb_rect=orb_rect,
+                        quality=85,
+                    )
                 )
                 if nat is not None:
-                    screenshot_b64 = nat["jpeg_b64"]
+                    screenshot_b64 = nat.get("jpeg_b64") or ""
                     img_w = int(nat["width"])
                     img_h = int(nat["height"])
                     computed_dhash = int(nat["dhash"]) if nat.get("dhash") is not None else None
+                    if prev_dhash is None and not screenshot_b64:
+                        nat_full = native_bridge.capture_screen_fast(
+                            reg_l,
+                            reg_t,
+                            reg_w,
+                            reg_h,
+                            max_width=max_width,
+                            orb_rect=orb_rect,
+                            quality=85,
+                        )
+                        if nat_full is not None:
+                            screenshot_b64 = nat_full["jpeg_b64"]
                     used_native_cap = True
             except Exception:
                 used_native_cap = False
