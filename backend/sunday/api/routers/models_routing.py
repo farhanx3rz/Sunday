@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-import importlib
 import logging
 from typing import Any, Dict, Optional
 
@@ -16,14 +15,11 @@ from sunday.api.routers.system_modes import (
     _resolve_mode_routing_status,
 )
 from sunday.core.security import require_auth, require_scope
+from sunday.api import runtime
 
 logger = logging.getLogger("sunday.api.routers.models_routing")
 
 router = APIRouter(tags=["models"])
-
-
-def _app_mod():
-    return importlib.import_module("sunday.api.app")
 
 
 class ProviderConfigConnectRequest(BaseModel):
@@ -66,8 +62,7 @@ async def _discover_local_ollama_if_needed(gw: Any) -> None:
 
 @router.get("/models")
 async def list_models(auth: Any = Depends(require_auth)) -> Dict[str, Any]:
-    app_mod = _app_mod()
-    gw = app_mod.get_model_gateway()
+    gw = runtime.get_model_gateway()
     await _discover_local_ollama_if_needed(gw)
     providers = [p.name for p in gw.registry.list_providers()]
     provider_details = [
@@ -119,8 +114,7 @@ async def toggle_catalog_model(
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
     """Enable or disable a model entry in the ModelCatalog (excluded from routing when disabled)."""
-    app_mod = _app_mod()
-    gw = app_mod.get_model_gateway()
+    gw = runtime.get_model_gateway()
     await _discover_local_ollama_if_needed(gw)
 
     entry = gw.catalog.set_enabled(payload.model_id, payload.enabled)
@@ -129,7 +123,7 @@ async def toggle_catalog_model(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Model '{payload.model_id}' not found in catalog",
         )
-    app_mod._save_runtime_routing_state(gw)
+    runtime._save_runtime_routing_state(gw)
     return {
         "model": entry.to_dict(),
         "models": [m.to_dict() for m in gw.catalog.list()],
@@ -143,20 +137,19 @@ async def models_health(
     force_refresh: bool = Query(default=False),
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
-    app_mod = _app_mod()
-    gw = app_mod.get_model_gateway()
+    gw = runtime.get_model_gateway()
     target_provider = provider or "ollama"
     record = await gw.check_health(
         provider=target_provider,
         model=model,
         force_refresh=force_refresh,
-        operating_mode=app_mod.settings.operating_mode,
-        offline_lock=app_mod.settings.offline_lock,
+        operating_mode=runtime.settings.operating_mode,
+        offline_lock=runtime.settings.offline_lock,
     )
     all_records = await gw.check_all_health(
         force_refresh=force_refresh,
-        operating_mode=app_mod.settings.operating_mode,
-        offline_lock=app_mod.settings.offline_lock,
+        operating_mode=runtime.settings.operating_mode,
+        offline_lock=runtime.settings.offline_lock,
     )
     ollama_rec = all_records.get("ollama") or (record if target_provider == "ollama" else None)
     if force_refresh and ollama_rec is not None and ollama_rec.healthy:
@@ -196,7 +189,6 @@ async def connect_online_provider(
     from sunday.intelligence.model_catalog import HealthStatus
     from sunday.intelligence.providers.openai_compatible import DeepSeekProvider, GeminiProvider, GrokProvider, NvidiaProvider
 
-    app_mod = _app_mod()
     provider_id = payload.provider.strip().lower()
     if provider_id == "xai":
         provider_id = "grok"
@@ -217,7 +209,7 @@ async def connect_online_provider(
             detail="Offline Lock is engaged. Disengage Offline Lock before connecting an external provider.",
         )
 
-    blocked = app_mod._strict_local_profile_rejection("connect online provider", provider_id)
+    blocked = runtime._strict_local_profile_rejection("connect online provider", provider_id)
     if blocked is not None:
         raise HTTPException(status_code=403, detail="Strict local-only profile blocks external provider activation.")
 
@@ -245,7 +237,7 @@ async def connect_online_provider(
         status_code = 401 if health_res.status == HealthStatus.AUTHENTICATION_FAILURE else 400
         raise HTTPException(status_code=status_code, detail=safe_msg)
 
-    gw = app_mod.get_model_gateway()
+    gw = runtime.get_model_gateway()
     CredentialResolver.set_api_key(provider_id, api_key, append=bool(payload.append_key))
 
     if provider_id == "deepseek":
@@ -302,7 +294,7 @@ async def connect_online_provider(
     gw.preferences.provider_priority = [provider_id] + existing_priority
 
     if payload.activate_online:
-        app_mod.settings.operating_mode = "online"
+        runtime.settings.operating_mode = "online"
         gw.preferences.prefer_local = False
         gw.preferences.allow_cloud_fallback = True
         _emit_mode_changed_event(mode="online", provider=provider_id, model=primary_model)
@@ -313,12 +305,12 @@ async def connect_online_provider(
         new_value="configured",
         request_id=request_id,
     )
-    app_mod._save_runtime_routing_state(gw)
+    runtime._save_runtime_routing_state(gw)
 
     cfg = _build_providers_config_status()
     return {
         **cfg,
-        "mode": app_mod.settings.operating_mode,
+        "mode": runtime.settings.operating_mode,
         "offline_lock": _get_effective_offline_lock(),
     }
 
@@ -334,7 +326,6 @@ async def remove_online_provider(
     from sunday.core.audit import log_config_changed
     from sunday.intelligence.credentials import CredentialResolver
 
-    app_mod = _app_mod()
     norm = provider_name.strip().lower()
     if norm == "xai":
         norm = "grok"
@@ -344,7 +335,7 @@ async def remove_online_provider(
         raise HTTPException(status_code=400, detail=f"Unsupported provider: {provider_name}")
 
     CredentialResolver.delete_api_key(norm, key_id=key_id)
-    gw = app_mod.get_model_gateway()
+    gw = runtime.get_model_gateway()
     if not CredentialResolver.has_api_key(norm):
         gw.clear_provider_models(norm)
         gw.health_monitor._cache.pop(norm, None)
@@ -358,8 +349,8 @@ async def remove_online_provider(
     if gw.preferences.preferred_provider is None and cfg.get("active_provider"):
         gw.preferences.preferred_provider = cfg["active_provider"]
         gw.preferences.preferred_model = cfg.get("active_model")
-    if app_mod.settings.operating_mode == "online" and not cfg["online_ready"]:
-        app_mod.settings.operating_mode = "local"
+    if runtime.settings.operating_mode == "online" and not cfg["online_ready"]:
+        runtime.settings.operating_mode = "local"
         gw.preferences.prefer_local = True
         _emit_mode_changed_event(mode="local", reason="online_provider_removed")
 
@@ -369,11 +360,11 @@ async def remove_online_provider(
         new_value="removed" if not CredentialResolver.has_api_key(norm) else f"removed_key:{key_id}",
         request_id=request.headers.get("x-request-id"),
     )
-    app_mod._save_runtime_routing_state(gw)
+    runtime._save_runtime_routing_state(gw)
 
     return {
         **cfg,
-        "mode": app_mod.settings.operating_mode,
+        "mode": runtime.settings.operating_mode,
         "offline_lock": _get_effective_offline_lock(),
     }
 
@@ -388,7 +379,6 @@ async def set_primary_online_provider(
     from sunday.intelligence.credentials import CredentialResolver
     from sunday.intelligence.providers.openai_compatible import DeepSeekProvider, GeminiProvider
 
-    app_mod = _app_mod()
     norm = provider_name.strip().lower()
     if norm == "xai":
         norm = "grok"
@@ -404,7 +394,7 @@ async def set_primary_online_provider(
     if isinstance(key_id, str) and key_id.strip():
         CredentialResolver.set_primary_api_key(norm, key_id.strip())
 
-    gw = app_mod.get_model_gateway()
+    gw = runtime.get_model_gateway()
     gw.preferences.preferred_provider = norm
     rest = [p for p in (gw.preferences.provider_priority or []) if p != norm]
     gw.preferences.provider_priority = [norm] + rest
@@ -428,16 +418,16 @@ async def set_primary_online_provider(
             gw.preferences.preferred_model = entries[0].name
 
     if body.get("activate_online"):
-        app_mod.settings.operating_mode = "online"
+        runtime.settings.operating_mode = "online"
         gw.preferences.prefer_local = False
         gw.preferences.allow_cloud_fallback = True
         _emit_mode_changed_event(mode="online", provider=norm, model=gw.preferences.preferred_model)
 
-    app_mod._save_runtime_routing_state(gw)
+    runtime._save_runtime_routing_state(gw)
     cfg = _build_providers_config_status()
     return {
         **cfg,
-        "mode": app_mod.settings.operating_mode,
+        "mode": runtime.settings.operating_mode,
         "offline_lock": _get_effective_offline_lock(),
     }
 
@@ -448,11 +438,10 @@ async def preview_routing_post(
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
     """Preview model routing decision via POST body without executing model inference."""
-    app_mod = _app_mod()
-    blocked = app_mod._strict_local_profile_rejection(req.prompt, req.provider)
+    blocked = runtime._strict_local_profile_rejection(req.prompt, req.provider)
     if blocked:
         return blocked
-    gw = app_mod.get_model_gateway()
+    gw = runtime.get_model_gateway()
     await _discover_local_ollama_if_needed(gw)
     hints = req.hints or {}
     if req.category:
@@ -480,8 +469,8 @@ async def preview_routing_post(
             "eligible": False,
             "error": str(exc),
             "reasons": reasons,
-            "operating_mode": req.operating_mode or app_mod.settings.operating_mode,
-            "offline_lock": req.offline_lock or app_mod.settings.offline_lock,
+            "operating_mode": req.operating_mode or runtime.settings.operating_mode,
+            "offline_lock": req.offline_lock or runtime.settings.offline_lock,
         }
 
 
@@ -495,11 +484,10 @@ async def preview_routing(
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
     """Preview model routing decision without executing model inference."""
-    app_mod = _app_mod()
-    blocked = app_mod._strict_local_profile_rejection(prompt, provider)
+    blocked = runtime._strict_local_profile_rejection(prompt, provider)
     if blocked:
         return blocked
-    gw = app_mod.get_model_gateway()
+    gw = runtime.get_model_gateway()
     await _discover_local_ollama_if_needed(gw)
     hints = {}
     if category:
@@ -523,15 +511,15 @@ async def preview_routing(
             "eligible": False,
             "error": str(exc),
             "reasons": reasons,
-            "operating_mode": app_mod.settings.operating_mode,
-            "offline_lock": app_mod.settings.offline_lock,
+            "operating_mode": runtime.settings.operating_mode,
+            "offline_lock": runtime.settings.offline_lock,
         }
 
 
 @router.get("/models/routing/preferences")
 async def get_routing_preferences(auth: Any = Depends(require_auth)) -> Dict[str, Any]:
     """Get active user model routing preferences."""
-    gw = _app_mod().get_model_gateway()
+    gw = runtime.get_model_gateway()
     return gw.preferences.to_dict()
 
 
@@ -541,8 +529,7 @@ async def update_routing_preferences(
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
     """Update user model routing preferences."""
-    app_mod = _app_mod()
-    gw = app_mod.get_model_gateway()
+    gw = runtime.get_model_gateway()
     pref = gw.preferences
     if "prefer_local" in payload and isinstance(payload["prefer_local"], bool):
         pref.prefer_local = payload["prefer_local"]
@@ -604,7 +591,7 @@ async def update_routing_preferences(
     if "max_cost_per_request" in payload:
         pref.max_cost_per_request = payload["max_cost_per_request"]
 
-    mode = (getattr(app_mod.settings, "operating_mode", "local") or "local").strip().lower()
+    mode = (getattr(runtime.settings, "operating_mode", "local") or "local").strip().lower()
     if mode not in {"local", "online", "auto"}:
         mode = "local"
 
@@ -668,10 +655,10 @@ async def update_routing_preferences(
         rest = [p for p in (pref.provider_priority or []) if p != priority_candidate]
         pref.provider_priority = [priority_candidate] + rest
 
-    app_mod._save_runtime_routing_state(gw)
+    runtime._save_runtime_routing_state(gw)
     routing_info = _resolve_mode_routing_status(_build_providers_config_status())
     _emit_mode_changed_event(
-        mode=app_mod.settings.operating_mode,
+        mode=runtime.settings.operating_mode,
         provider=routing_info["active_provider"],
         model=routing_info["active_model"],
     )
@@ -689,5 +676,5 @@ async def get_routing_history(
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
     """Get recent routing decision traces."""
-    gw = _app_mod().get_model_gateway()
+    gw = runtime.get_model_gateway()
     return {"history": gw.get_routing_history(limit=limit)}

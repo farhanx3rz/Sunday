@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import hmac
+import logging
 from pathlib import Path, PurePath
+import sqlite3
 from typing import Any, Dict, Iterable, Optional, Set, Union
 from uuid import UUID
 
@@ -20,6 +22,8 @@ from sunday.tools.contracts import (
 from sunday.tools.registry import ToolRegistry
 
 from .approvals import ApprovalStore, compute_bound_proposal_hash
+
+logger = logging.getLogger(__name__)
 
 
 class PermissionBroker(ExecutionPolicy):
@@ -68,7 +72,8 @@ class PermissionBroker(ExecutionPolicy):
         mapped_cat = cat_map.get(category, category)
         try:
             st = self.autonomy_ledger.get_category_card(mapped_cat)
-        except Exception:
+        except (sqlite3.Error, OSError, ValueError, KeyError, RuntimeError) as exc:
+            logger.warning("Autonomy ledger lookup failed for %s: %s", mapped_cat, exc)
             return {"kill_switch": False, "relax_category_approval": False, "level": None}
 
         level = int(st.get("level", 1))
@@ -211,7 +216,8 @@ class PermissionBroker(ExecutionPolicy):
                         or t_resolved.is_relative_to(Path(str(root)).resolve(strict=False))
                         for root in allowed_roots
                     )
-                except Exception:
+                except (OSError, ValueError, TypeError) as exc:
+                    logger.warning("Path scope check failed: %s", exc)
                     in_scope = False
                 if not in_scope:
                     return ApprovalDecision(
@@ -544,12 +550,14 @@ class PermissionBroker(ExecutionPolicy):
             if tid == "files.rename" and args.get("path") and args.get("new_name"):
                 try:
                     dest_candidate = str(Path(str(args["path"])).parent / str(args["new_name"]))
-                except Exception:
+                except (OSError, ValueError, TypeError) as exc:
+                    logger.warning("Destination path resolution failed for %r: %s", args.get("path"), exc)
                     dest_candidate = None
             if dest_candidate:
                 try:
                     target_exists_on_disk = Path(str(dest_candidate)).resolve(strict=False).exists()
-                except Exception:
+                except (OSError, ValueError, TypeError) as exc:
+                    logger.warning("Destination existence probe failed for %r: %s", dest_candidate, exc)
                     target_exists_on_disk = False
 
         file_mutation_needs_approval = (

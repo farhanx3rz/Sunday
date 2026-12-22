@@ -6,6 +6,7 @@ import asyncio
 from datetime import datetime, timezone
 import inspect
 import json
+import sqlite3
 import threading
 import time
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Optional, Tuple
@@ -13,6 +14,7 @@ from uuid import UUID, uuid4
 from weakref import WeakKeyDictionary
 
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from sunday.cognition.schemas import ActionProposal, compute_canonical_proposal_hash
@@ -186,8 +188,8 @@ class ToolExecutor:
                 source_component="tool_executor",
             )
             get_outcome_publisher().publish(ev)
-        except Exception as exc:
-            logger.debug("Ignored error in _record_invocation: %s", exc)
+        except (SQLAlchemyError, sqlite3.Error, OSError, TypeError, ValueError) as exc:
+            logger.warning("Failed to record tool invocation %s: %s", invocation_id, exc)
         return res
 
     def list_invocations(self, task_id: Optional[UUID] = None) -> List[ToolResult]:
@@ -204,7 +206,8 @@ class ToolExecutor:
                 parsed = json.loads(row.result_json)
                 if isinstance(parsed, dict):
                     output_dict = parsed
-            except Exception:
+            except (json.JSONDecodeError, TypeError, ValueError) as exc:
+                logger.warning("Corrupt tool output JSON for invocation %s: %s", getattr(row, "invocation_id", "unknown"), exc)
                 output_dict = {}
         err = None
         if row.error_code or row.error_message:
@@ -427,7 +430,8 @@ class ToolExecutor:
         # 1. Verify canonical proposal hash integrity before touching registry or broker
         try:
             proposal.validate_integrity()
-        except Exception as exc:
+        except (ValueError, TypeError, KeyError) as exc:
+            logger.warning("Proposal hash verification failed for %s: %s", proposal.tool_id, exc)
             err = ToolErrorDetail(code="proposal_hash_mismatch", message=str(exc), retryable=False)
             res = normalize_tool_result(
                 invocation_id=invocation_id,
@@ -1055,6 +1059,7 @@ class ToolExecutor:
                 error=err,
             )
         except Exception as exc:
+            logger.warning("Paired device dispatch failed for %s: %s", contract.tool_id, exc)
             err = ToolErrorDetail(code="device_unavailable", message=str(exc), retryable=True)
             return normalize_tool_result(
                 invocation_id=tool_ctx.invocation_id,

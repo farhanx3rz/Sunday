@@ -429,8 +429,8 @@ class SqlDeviceRepository:
                         loaded_meta = json.loads(dispatch.envelope_metadata)
                         if isinstance(loaded_meta, dict):
                             bound_meta.update(loaded_meta)
-                    except Exception as exc:
-                        logger.debug("Ignored error in create_tool_dispatch: %s", exc)
+                    except (json.JSONDecodeError, TypeError, ValueError) as exc:
+                        logger.warning("Corrupt dispatch arguments JSON in create_tool_dispatch: %s", exc)
                 if dispatch.state in {"queued", "leased"} and dispatch.expires_at > _now():
                     dispatch.state = "leased"
             return DeviceTaskEnvelope(

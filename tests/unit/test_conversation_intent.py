@@ -49,11 +49,24 @@ def _isolate_intent_env(monkeypatch, tmp_path):
         "Can you access my documents?",
         "How do I build a desktop app in Tauri?",
         "Tell me about Rust ownership",
+        "How do I run tests with pytest?",
+        "How do I list files in Linux?",
+        "How do I take a screenshot on Windows?",
+        "Explain how to open the browser in Playwright",
+        "What does run pytest do?",
+        "Tell me about running processes in Linux",
+        "How to create a file in Rust?",
     ],
 )
 def test_conceptual_questions_never_trigger_command_intent(question: str) -> None:
     assert classify_chat_intent_deterministic(question) is False
     assert _is_actionable_task_request_in_chat(question) is False
+
+
+def test_declarative_sentence_with_command_phrase_is_not_action() -> None:
+    msg = "In CI, you usually run tests before merging"
+    assert classify_chat_intent_deterministic(msg) is not True
+    assert _is_actionable_task_request_in_chat(msg) is False
 
 
 @pytest.mark.parametrize(
@@ -69,6 +82,9 @@ def test_conceptual_questions_never_trigger_command_intent(question: str) -> Non
         "check my desktop",
         "list files in C:\\work",
         "What's my CPU usage?",
+        "Run pytest on tests/unit",
+        "Please run tests",
+        "Can you take a screenshot?",
     ],
 )
 def test_imperative_commands_still_trigger_action_intent(command: str) -> None:
@@ -115,4 +131,39 @@ def test_restricted_mode_answers_lock_os_question_without_refusal(monkeypatch) -
     assert not any(e.get("model") == "restricted-guard" for e in events)
     full_text = "".join(e.get("text", "") for e in events if e.get("type") == "delta")
     assert "synchronization primitive" in full_text
+    assert "do not have permission" not in full_text.lower()
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "How do I run tests with pytest?",
+        "How do I list files in Linux?",
+    ],
+)
+def test_restricted_mode_answers_howto_questions_with_command_phrases(monkeypatch, question: str) -> None:
+    token_store._tokens.clear()
+    tok = token_store.generate_token("intent_howto_regression_test")
+    client = TestClient(app)
+    client.headers.update({"Authorization": f"Bearer {tok}"})
+    client.put("/system/modes", json={"mode": "local", "autonomy_mode": "restricted"})
+
+    class StubChatGateway:
+        async def stream(self, **kwargs):
+            yield SimpleNamespace(text="You can run pytest from your terminal with `pytest -q`.", done=False)
+            yield SimpleNamespace(text="", done=True)
+
+    monkeypatch.setattr(api_module, "get_model_gateway", lambda: StubChatGateway())
+    monkeypatch.setattr(api_module, "get_memory_bridge", lambda: None)
+
+    resp = client.post("/conversation/stream", json={"message": question})
+    assert resp.status_code == 200
+    events = [
+        json.loads(chunk.strip()[6:])
+        for chunk in resp.text.split("\n\n")
+        if chunk.strip().startswith("data: ")
+    ]
+    assert not any(e.get("model") == "restricted-guard" for e in events)
+    full_text = "".join(e.get("text", "") for e in events if e.get("type") == "delta")
+    assert "pytest" in full_text.lower()
     assert "do not have permission" not in full_text.lower()

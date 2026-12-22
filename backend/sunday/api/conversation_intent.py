@@ -2,18 +2,15 @@
 from __future__ import annotations
 
 import asyncio
-import importlib
 import logging
 import os
 import re
 import time
 from typing import Any, Dict, List, Optional
 
+from sunday.api import runtime
+
 logger = logging.getLogger("sunday.api.conversation_intent")
-
-
-def _app_mod():
-    return importlib.import_module("sunday.api.app")
 
 
 _GREETING_SET = frozenset({
@@ -113,12 +110,28 @@ _EXPLICIT_COMMAND_TOKENS = (
     "take a screenshot", "take screenshot", "capture screen",
     "capture screenshot", "capture the screen", "inspect my screen",
     "read text from screen", "read text on screen", "ocr screen", "ocr my screen",
+    "connected devices", "remote device", "remote pc",
+    "powershell silently", "in powershell", "uninstall app", "delete app", "remove app",
+    "pc worker", "pc-worker", "paired device", "paired pc", "pairing code",
+    "switch to local mode", "switch to online mode", "switch to auto mode",
+    "local mode", "online mode", "auto mode",
+    "offline lock", "full autonomy", "restricted mode",
+    "list models", "use grok", "use gemini", "use deepseek", "use ollama",
+    "pending approval", "pending approvals", "cancel task", "pause task", "resume task",
+    "create schedule", "pause schedule", "resume schedule", "delete schedule", "list schedules",
+    "list channels", "telegram channels", "discord channels", "slack channels", "whatsapp channels", "send telegram", "send discord", "send slack", "send whatsapp",
+    "coding workspace", "list workspaces", "voice status",
 )
 
 # Imperative clause boundary + optional polite lead-in (prevents matching nouns in conceptual questions)
 _IMPERATIVE_LEAD = (
     r"(?:^|(?:,|;|\band\b|\bthen\b)\s*)"
     r"(?:(?:please|can\s+you|could\s+you|would\s+you|go\s+ahead\s+and)\s+)?"
+)
+
+_EXPLICIT_CMD_RE = re.compile(
+    _IMPERATIVE_LEAD + r"(?:" + "|".join(re.escape(t) for t in _EXPLICIT_COMMAND_TOKENS) + r")\b",
+    re.IGNORECASE,
 )
 
 _POWER_ACTION_RE = re.compile(
@@ -210,14 +223,49 @@ def classify_chat_intent_deterministic(message: str) -> Optional[bool]:
         return False
     lower = text.lower()
 
-    if IntrospectionEngine.is_introspection_query(text):
+    _has_control_bypass = any(
+        tok in lower
+        for tok in (
+            "pc worker",
+            "pc-worker",
+            "paired device",
+            "paired pc",
+            "pairing code",
+            "switch to ",
+            "local mode",
+            "online mode",
+            "auto mode",
+            "set mode",
+            "offline lock",
+            "full autonomy",
+            "restricted mode",
+            "create schedule",
+            "pause schedule",
+            "resume schedule",
+            "delete schedule",
+            "send telegram",
+            "send discord",
+            "send slack",
+            "coding workspace",
+            "cancel task",
+            "pause task",
+            "resume task",
+            "pending approval",
+            "list models",
+            "use grok",
+            "use gemini",
+            "use deepseek",
+            "use ollama",
+        )
+    )
+    if not _has_control_bypass and IntrospectionEngine.is_introspection_query(text):
         return False
 
     normalized = lower.rstrip("?!., ")
     if normalized in _GREETING_SET:
         return False
 
-    has_explicit_cmd = any(p in lower for p in _EXPLICIT_COMMAND_TOKENS)
+    has_explicit_cmd = bool(_EXPLICIT_CMD_RE.search(lower))
     has_explicit_win_path = bool(_WIN_PATH_ACTION_RE.search(text))
     has_explicit_url = bool(_URL_RE.search(text))
     has_url_action = bool(has_explicit_url and _URL_ACTION_VERB_RE.search(lower))
@@ -235,8 +283,7 @@ def classify_chat_intent_deterministic(message: str) -> Optional[bool]:
         re.match(r"^(?:can|could|would|do|does|is|are)\s+(?:a|an|the)\s+", lower)
     )
     if is_conceptual and not (
-        has_explicit_cmd
-        or has_explicit_win_path
+        has_explicit_win_path
         or has_url_action
         or has_action_domain
         or has_possessive_telemetry
@@ -281,11 +328,10 @@ async def _classify_actionable_task_request_in_chat(message: str) -> bool:
         return deterministic
 
     text = (message or "").strip()
-    app_mod = _app_mod()
 
     # Layer 3: Cognitive LLM Intent Classification Fallback for genuinely ambiguous prompts
     try:
-        gw = app_mod.get_model_gateway()
+        gw = runtime.get_model_gateway()
         local_provider = "ollama"
         selected_model: Optional[str] = None
         if hasattr(gw, "catalog"):
@@ -304,15 +350,17 @@ async def _classify_actionable_task_request_in_chat(message: str) -> bool:
                 local_provider = enabled_local[0].provider
                 selected_model = enabled_local[0].name
 
-        op_mode = str(getattr(app_mod.settings, "operating_mode", "local") or "local").lower()
-        lock_val = str(getattr(app_mod.settings, "offline_lock", "unlocked") or "unlocked").lower()
+        op_mode = str(getattr(runtime.settings, "operating_mode", "local") or "local").lower()
+        lock_val = str(getattr(runtime.settings, "offline_lock", "unlocked") or "unlocked").lower()
         cls_targets: List[tuple[str, Optional[str], float]] = []
 
         online_prov: Optional[str] = None
         online_mod: Optional[str] = None
         if op_mode in {"online", "auto"} and lock_val != "locked":
             try:
-                routing_info = app_mod._resolve_mode_routing_status()
+                from sunday.api.routers import system_modes
+
+                routing_info = system_modes._resolve_mode_routing_status()
                 online_route = (routing_info.get("mode_routing") or {}).get("online") or {}
                 online_prov = online_route.get("provider") or routing_info.get("online_active_provider")
                 online_mod = online_route.get("model") or routing_info.get("online_active_model")
@@ -441,7 +489,6 @@ def _message_needs_screen_context(message: str, *, has_cached_highlight: bool = 
 
 def _resolve_visual_gemini_model(gateway: Any) -> Optional[str]:
     """Resolve the active Gemini model name from catalog/config, preferring active flash models."""
-    app_mod = _app_mod()
     gem_entries = (
         [e for e in gateway.catalog.list() if getattr(e, "provider", "") == "gemini"]
         if hasattr(gateway, "catalog")
@@ -454,11 +501,11 @@ def _resolve_visual_gemini_model(gateway: Any) -> Optional[str]:
     def _is_cooling(name: str) -> bool:
         return (
             not os.environ.get("PYTEST_CURRENT_TEST")
-            and app_mod._UNREACHABLE_STREAM_TARGETS.get(("gemini", name), 0.0) > time.monotonic()
+            and runtime._UNREACHABLE_STREAM_TARGETS.get(("gemini", name), 0.0) > time.monotonic()
         )
 
     env_configured = (os.environ.get("SUNDAY_GEMINI_MODEL") or "").strip()
-    configured = (env_configured or getattr(app_mod.settings, "gemini_model", "") or "").strip()
+    configured = (env_configured or getattr(runtime.settings, "gemini_model", "") or "").strip()
     if (
         not os.environ.get("PYTEST_CURRENT_TEST")
         and env_configured
@@ -479,7 +526,7 @@ def _resolve_visual_gemini_model(gateway: Any) -> Optional[str]:
         if pref in enabled_names and not _is_cooling(pref):
             return pref
 
-    base_url = str(getattr(app_mod.settings, "gemini_base_url", "") or os.environ.get("SUNDAY_GEMINI_BASE_URL") or "").lower()
+    base_url = str(getattr(runtime.settings, "gemini_base_url", "") or os.environ.get("SUNDAY_GEMINI_BASE_URL") or "").lower()
     is_local_proxy = any(host in base_url for host in ("127.0.0.1", "localhost", "::1"))
     if not gem_entries and not is_local_proxy:
         return configured or "gemini-3.5-flash-lite"

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
-import importlib
 import logging
 import os
 import re
@@ -14,6 +13,7 @@ import uuid
 from fastapi import Request
 from fastapi.responses import StreamingResponse
 
+from sunday.api import runtime
 from sunday.api.conversation_intent import _infer_chat_task_type
 from sunday.api.conversation_prompt import (
     ConversationRequest,
@@ -27,10 +27,6 @@ from sunday.api.conversation_routing import (
 )
 
 logger = logging.getLogger("sunday.api.conversation_stream_helpers")
-
-
-def _app_mod():
-    return importlib.import_module("sunday.api.app")
 
 
 _TASK_STAGE_FALLBACK_MAP: Dict[str, str] = {
@@ -195,15 +191,15 @@ def _stream_autonomous_task(
     conversation_id: str,
 ) -> StreamingResponse:
     """Execute an actionable chat command via Orchestrator in Full Autonomy and stream live SSE progress."""
-    app_mod = _app_mod()
+    from sunday.api.routers import system_modes
 
     async def autonomous_task_events() -> AsyncIterator[bytes]:
         from sunday.core.task_models import TaskCreate, TaskStatus
         from sunday.intelligence.modes import get_all_system_roots
 
-        acc_uuid = app_mod._account_id(auth)
-        dev_uuid = await app_mod._ensure_local_worker_bound_to_account(acc_uuid)
-        device_env = app_mod.get_device_environment(dev_uuid)
+        acc_uuid = runtime._account_id(auth)
+        dev_uuid = await runtime._ensure_local_worker_bound_to_account(acc_uuid)
+        device_env = runtime.get_device_environment(dev_uuid)
         approved_roots = get_all_system_roots(os.getcwd(), device_environment=device_env)
         meta = {
             "account_id": str(acc_uuid),
@@ -213,10 +209,10 @@ def _stream_autonomous_task(
             "approved_roots": approved_roots,
             "allowed_roots": approved_roots,
             "autonomy_mode": "full_autonomy",
-            "operating_mode": str(getattr(app_mod.settings, "operating_mode", "local") or "local").lower(),
-            "offline_lock": app_mod._get_effective_offline_lock(),
+            "operating_mode": str(getattr(runtime.settings, "operating_mode", "local") or "local").lower(),
+            "offline_lock": system_modes._get_effective_offline_lock(),
         }
-        oc = app_mod.get_orchestrator()
+        oc = runtime.get_orchestrator()
         inferred_task_type = _infer_chat_task_type(payload.message)
         try:
             from sunday.memory.standing_context import get_companion_context_bridge
@@ -249,7 +245,7 @@ def _stream_autonomous_task(
             asyncio.create_task(oc.execute(t_uuid))
             handoff_reply = "On it — running that in the background. You can watch progress in the Notch or Arc Dock."
             yield _sse({"type": "task_handoff", "task_id": str(t_uuid), "user_request": resolved_task_msg})
-            app_mod._emit_ws_raw(
+            runtime._emit_ws_raw(
                 acc_uuid,
                 "task.handoff",
                 str(t_uuid),
@@ -270,7 +266,7 @@ def _stream_autonomous_task(
             t_uuid = uuid.UUID(str(task.id))
             started_mono = time.monotonic()
             raw_init_status = getattr(task, "status", "queued")
-            app_mod._emit_ws_raw(
+            runtime._emit_ws_raw(
                 acc_uuid,
                 "conversation.turn",
                 str(t_uuid),
@@ -416,7 +412,7 @@ def _stream_autonomous_task(
 
             team_info = (final_meta.get("verification_evidence") or {}).get("team_collaboration")
             reply_text = _format_chat_task_execution_reply(final_task, team_info=team_info)
-            app_mod._emit_ws_raw(
+            runtime._emit_ws_raw(
                 acc_uuid,
                 "conversation.turn",
                 str(t_uuid),
@@ -433,7 +429,7 @@ def _stream_autonomous_task(
             )
             yield _sse({"type": "delta", "text": reply_text})
             yield _sse({"type": "done"})
-            mem_bridge = app_mod.get_memory_bridge()
+            mem_bridge = runtime.get_memory_bridge()
             if mem_bridge is not None and payload.message.strip():
                 asyncio.create_task(
                     mem_bridge.process_conversation_turn_async(
@@ -528,7 +524,6 @@ async def _stream_gateway_with_fallback(
     """Stream LLM tokens with inline memory edits, draw DSL ops, subtitles, and pre-output failover."""
     from sunday.voice.draw_dsl import StreamingDirectiveFilter, snap_draw_op_to_screen_context
 
-    app_mod = _app_mod()
     assistant_chunks: list[str] = []
     active_provider = target_provider
     active_model = target_model
@@ -544,7 +539,7 @@ async def _stream_gateway_with_fallback(
     )
     tried_models: set[tuple[str, str]] = set()
     try:
-        app_mod._emit_ws_raw(
+        runtime._emit_ws_raw(
             account_uuid,
             "conversation.turn",
             None,
@@ -623,7 +618,7 @@ async def _stream_gateway_with_fallback(
                             d_op["line"] = chunker.line + 1
                     d_op = snap_draw_op_to_screen_context(d_op, active_screen_ctx)
                     yield _sse({"type": "draw_op", "op": d_op})
-                    app_mod._emit_ws_raw(account_uuid, "canvas.draw_op", None, {"op": d_op, "conversation_id": conversation_id})
+                    runtime._emit_ws_raw(account_uuid, "canvas.draw_op", None, {"op": d_op, "conversation_id": conversation_id})
                 if flush:
                     for sub_txt in chunker.pop_completed(force_all=True):
                         if first_subtitle_ms is None:
@@ -762,11 +757,11 @@ async def _stream_gateway_with_fallback(
 
                 if not os.environ.get("PYTEST_CURRENT_TEST"):
                     if isinstance(stream_exc, RateLimitError):
-                        app_mod._UNREACHABLE_STREAM_TARGETS[(active_provider, active_model)] = time.monotonic() + 90.0
+                        runtime._UNREACHABLE_STREAM_TARGETS[(active_provider, active_model)] = time.monotonic() + 90.0
                     elif isinstance(stream_exc, ProviderUnavailableError):
-                        app_mod._UNREACHABLE_STREAM_TARGETS[(active_provider, active_model)] = time.monotonic() + 25.0
+                        runtime._UNREACHABLE_STREAM_TARGETS[(active_provider, active_model)] = time.monotonic() + 25.0
                     elif isinstance(stream_exc, ProviderError) and not assistant_chunks:
-                        app_mod._UNREACHABLE_STREAM_TARGETS[(active_provider, active_model)] = time.monotonic() + 45.0
+                        runtime._UNREACHABLE_STREAM_TARGETS[(active_provider, active_model)] = time.monotonic() + 45.0
 
                 if isinstance(
                     stream_exc,
@@ -821,7 +816,7 @@ async def _stream_gateway_with_fallback(
         except Exception as exc:
             logger.debug("Companion context turn recording skipped: %s", exc)
 
-        app_mod._emit_ws_raw(
+        runtime._emit_ws_raw(
             account_uuid,
             "conversation.turn",
             None,
@@ -871,8 +866,7 @@ async def _prepare_conversation_context(
     from sunday.api.conversation_prompt import ConversationMessage, _extract_chat_url_documents
     from sunday.api.conversation_screen import _harvest_companion_screen_context
 
-    app_mod = _app_mod()
-    mem_bridge = app_mod.get_memory_bridge()
+    mem_bridge = runtime.get_memory_bridge()
     personal_context: Optional[Dict[str, Any]] = None
     if mem_bridge is not None:
         try:
@@ -895,7 +889,7 @@ async def _prepare_conversation_context(
         from sunday.cognition.introspection import IntrospectionEngine
 
         cap_reg = get_capability_registry()
-        sm = await app_mod.build_live_self_model(auth=auth, force_refresh=False)
+        sm = await runtime.build_live_self_model(auth=auth, force_refresh=False)
         system_awareness_summary = sm.compact_awareness_block()
         if IntrospectionEngine.is_introspection_query(payload.message):
             hist = await cap_reg.load_persisted_history(limit=15)

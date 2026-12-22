@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, Query
@@ -10,12 +9,9 @@ from fastapi.responses import JSONResponse
 
 from sunday.automation.models import ScheduleCreate, ScheduleUpdate
 from sunday.core.security import require_auth
+from sunday.api import runtime
 
 router = APIRouter(tags=["schedules"])
-
-
-def _app_mod():
-    return importlib.import_module("sunday.api.app")
 
 
 @router.post("/schedules")
@@ -23,9 +19,8 @@ async def create_schedule(
     payload: ScheduleCreate,
     auth: Any = Depends(require_auth),
 ) -> Any:
-    app_mod = _app_mod()
-    acc_uuid = app_mod._account_id(auth)
-    svc = app_mod.get_scheduler_service()
+    acc_uuid = runtime._account_id(auth)
+    svc = runtime.get_scheduler_service()
     try:
         rec = await svc.create_schedule(
             account_id=str(acc_uuid),
@@ -43,9 +38,8 @@ async def list_schedules(
     enabled: Optional[bool] = Query(default=None),
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
-    app_mod = _app_mod()
-    acc_uuid = app_mod._account_id(auth)
-    svc = app_mod.get_scheduler_service()
+    acc_uuid = runtime._account_id(auth)
+    svc = runtime.get_scheduler_service()
     rows = await svc.repo.list_schedules(str(acc_uuid), status=status, enabled=enabled)
     return {"schedules": [r.model_dump(mode="json") for r in rows]}
 
@@ -55,9 +49,8 @@ async def get_schedule(
     schedule_id: str,
     auth: Any = Depends(require_auth),
 ) -> Any:
-    app_mod = _app_mod()
-    acc_uuid = app_mod._account_id(auth)
-    svc = app_mod.get_scheduler_service()
+    acc_uuid = runtime._account_id(auth)
+    svc = runtime.get_scheduler_service()
     rec = await svc.repo.get_schedule(str(acc_uuid), schedule_id)
     if rec is None:
         return JSONResponse(status_code=404, content={"error": "schedule_not_found"})
@@ -70,9 +63,8 @@ async def update_schedule(
     payload: ScheduleUpdate,
     auth: Any = Depends(require_auth),
 ) -> Any:
-    app_mod = _app_mod()
-    acc_uuid = app_mod._account_id(auth)
-    svc = app_mod.get_scheduler_service()
+    acc_uuid = runtime._account_id(auth)
+    svc = runtime.get_scheduler_service()
     try:
         rec = await svc.update_schedule(str(acc_uuid), schedule_id, payload)
     except ValueError as exc:
@@ -87,9 +79,8 @@ async def delete_schedule(
     schedule_id: str,
     auth: Any = Depends(require_auth),
 ) -> Any:
-    app_mod = _app_mod()
-    acc_uuid = app_mod._account_id(auth)
-    svc = app_mod.get_scheduler_service()
+    acc_uuid = runtime._account_id(auth)
+    svc = runtime.get_scheduler_service()
     rec = await svc.cancel_schedule(str(acc_uuid), schedule_id)
     if rec is None:
         return JSONResponse(status_code=404, content={"error": "schedule_not_found"})
@@ -101,9 +92,8 @@ async def pause_schedule(
     schedule_id: str,
     auth: Any = Depends(require_auth),
 ) -> Any:
-    app_mod = _app_mod()
-    acc_uuid = app_mod._account_id(auth)
-    svc = app_mod.get_scheduler_service()
+    acc_uuid = runtime._account_id(auth)
+    svc = runtime.get_scheduler_service()
     rec = await svc.pause_schedule(str(acc_uuid), schedule_id)
     if rec is None:
         return JSONResponse(status_code=404, content={"error": "schedule_not_found"})
@@ -115,9 +105,8 @@ async def resume_schedule(
     schedule_id: str,
     auth: Any = Depends(require_auth),
 ) -> Any:
-    app_mod = _app_mod()
-    acc_uuid = app_mod._account_id(auth)
-    svc = app_mod.get_scheduler_service()
+    acc_uuid = runtime._account_id(auth)
+    svc = runtime.get_scheduler_service()
     rec = await svc.resume_schedule(str(acc_uuid), schedule_id)
     if rec is None:
         return JSONResponse(status_code=404, content={"error": "schedule_not_found"})
@@ -130,9 +119,8 @@ async def list_schedule_runs(
     limit: int = Query(default=50, ge=1, le=200),
     auth: Any = Depends(require_auth),
 ) -> Any:
-    app_mod = _app_mod()
-    acc_uuid = app_mod._account_id(auth)
-    svc = app_mod.get_scheduler_service()
+    acc_uuid = runtime._account_id(auth)
+    svc = runtime.get_scheduler_service()
     rec = await svc.repo.get_schedule(str(acc_uuid), schedule_id)
     if rec is None:
         return JSONResponse(status_code=404, content={"error": "schedule_not_found"})

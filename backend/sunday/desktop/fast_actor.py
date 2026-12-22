@@ -4498,9 +4498,9 @@ def _execute_fast_core(
         or "you can see" in low
         or "on screen" in low
     ):
-        app_mod_cur = sys.modules.get("sunday.api.app")
+        runtime_mod_cur = sys.modules.get("sunday.api.runtime")
         cur_autonomy = str(
-            getattr(getattr(app_mod_cur, "settings", None), "autonomy_mode", "")
+            getattr(getattr(runtime_mod_cur, "settings", None), "autonomy_mode", "")
             or os.environ.get("SUNDAY_AUTONOMY_MODE", "restricted")
         ).strip().lower()
         if cur_autonomy != "full_autonomy":

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -19,12 +18,9 @@ from sunday.autonomy import (
 )
 from sunday.autonomy.scenarios import run_s14_cross_verified, run_s18_calibration
 from sunday.core.security import require_auth, require_scope
+from sunday.api import runtime
 
 router = APIRouter(tags=["autonomy"])
-
-
-def _app_mod():
-    return importlib.import_module("sunday.api.app")
 
 
 class OutcomeRequest(BaseModel):
@@ -98,11 +94,8 @@ async def get_preflight_permissions(
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
     """Pre-flight permissions summary (effective roots, modes, and earned L0-L3 levels)."""
-    import importlib
-
-    app_mod = importlib.import_module("sunday.api.app")
-    cfg = getattr(app_mod, "settings", None)
-    net_pol = getattr(app_mod, "network_policy", None)
+    cfg = getattr(runtime, "settings", None)
+    net_pol = getattr(runtime, "network_policy", None)
     off_lock = "unlocked"
     if net_pol is not None:
         try:
@@ -162,8 +155,7 @@ async def reset_autonomy_category(
 ) -> Dict[str, Any]:
     if level > 1:
         raise HTTPException(status_code=403, detail="Direct reset above L1 is forbidden; autonomy must be earned via verified outcomes")
-    app_mod = _app_mod()
-    return get_autonomy_ledger().reset_category(category, level=level, account_id=str(app_mod._account_id(auth)))
+    return get_autonomy_ledger().reset_category(category, level=level, account_id=str(runtime._account_id(auth)))
 
 
 @router.post("/system/autonomy/graduate")
@@ -186,7 +178,6 @@ async def record_autonomy_outcome(
             status_code=403,
             detail="Client-submitted autonomy outcomes are untrusted; outcomes must be derived server-side",
         )
-    app_mod = _app_mod()
     ledger = get_autonomy_ledger()
     rec = VerifiedOutcomeRecord(
         category=payload.category,
@@ -200,7 +191,7 @@ async def record_autonomy_outcome(
         duplicate_side_effect=payload.duplicate_side_effect,
         evidence=payload.evidence,
     )
-    return ledger.record_outcome(rec, account_id=str(app_mod._account_id(auth)))
+    return ledger.record_outcome(rec, account_id=str(runtime._account_id(auth)))
 
 
 @router.post("/system/autonomy/{category}/demote")
@@ -240,8 +231,7 @@ async def export_verified_execution_chain(
     task_id: str,
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
-    app_mod = _app_mod()
-    acct = str(app_mod._account_id(auth))
+    acct = str(runtime._account_id(auth))
     chain_doc = get_execution_chain_ledger().export_chain(task_id, account_id=acct)
     if not chain_doc.get("events"):
         raise HTTPException(status_code=404, detail=f"Execution chain for task '{task_id}' not found")
@@ -256,8 +246,7 @@ async def export_chain_by_correlation(
     correlation_id: str,
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
-    app_mod = _app_mod()
-    acct = str(app_mod._account_id(auth))
+    acct = str(runtime._account_id(auth))
     ledger = get_execution_chain_ledger()
     from contextlib import closing
     from sunday.autonomy._chain_utils import connect_wal
@@ -279,8 +268,7 @@ async def export_chain_by_correlation(
 async def execute_s14_chain_scenario(
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
-    app_mod = _app_mod()
-    return run_s14_cross_verified(account_id=str(app_mod._account_id(auth)))
+    return run_s14_cross_verified(account_id=str(runtime._account_id(auth)))
 
 
 @router.get("/system/calibration")
@@ -328,12 +316,11 @@ async def execute_shadow_run(
     payload: ShadowRunRequest,
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
-    app_mod = _app_mod()
     return get_shadow_runner().run_shadow(
         task_class=payload.task_class,
         steps=payload.steps,
         base_dir=payload.base_dir,
-        account_id=str(app_mod._account_id(auth)),
+        account_id=str(runtime._account_id(auth)),
         shadow_id=payload.shadow_id,
     )
 
@@ -351,8 +338,7 @@ async def get_shadow_run(
     shadow_id: str,
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
-    app_mod = _app_mod()
-    item = get_shadow_runner().get_run(shadow_id, account_id=str(app_mod._account_id(auth)))
+    item = get_shadow_runner().get_run(shadow_id, account_id=str(runtime._account_id(auth)))
     if item is None:
         raise HTTPException(status_code=404, detail=f"Shadow run '{shadow_id}' not found")
     return item
@@ -364,11 +350,10 @@ async def record_shadow_actual_outcome(
     payload: ShadowActualRequest,
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
-    app_mod = _app_mod()
     try:
         res = get_shadow_runner().record_actual(
             shadow_id,
-            account_id=str(app_mod._account_id(auth)),
+            account_id=str(runtime._account_id(auth)),
             actual_created=payload.actual_created,
             actual_modified=payload.actual_modified,
             actual_deleted=payload.actual_deleted,

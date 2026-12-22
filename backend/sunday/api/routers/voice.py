@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import importlib
 import logging
 import os
 import threading
@@ -13,24 +12,20 @@ from fastapi import APIRouter, Body, Depends, Header, Query, Request
 from fastapi.responses import JSONResponse, Response
 
 from sunday.core.security import AuthenticationError, require_auth
+from sunday.api import runtime
 
 logger = logging.getLogger("sunday.api.routers.voice")
 
 router = APIRouter(tags=["voice"])
 
 
-def _app_mod():
-    return importlib.import_module("sunday.api.app")
-
-
 @router.get("/voice/status")
 async def voice_status(auth: Any = Depends(require_auth)) -> Dict[str, Any]:
     """Report only locally verified voice engine availability; no cloud fallback."""
-    app_mod = _app_mod()
     return {
-        "stt": app_mod.get_whistle_service().status(),
+        "stt": runtime.get_whistle_service().status(),
         "tts": {
-            **app_mod.get_kokoro_service().status(),
+            **runtime.get_kokoro_service().status(),
             "retention": "Generated speech exists only in the API response; Sunday does not retain it.",
         },
     }
@@ -81,11 +76,10 @@ async def transcribe_voice(
     """Transcribe browser-captured PCM WAV with the fixed local Whistle runtime."""
     from sunday.voice import WhistleUnavailableError
 
-    app_mod = _app_mod()
-    if request.client is None or not app_mod._is_local_voice_client(request.client.host):
+    if request.client is None or not _is_local_voice_client(request.client.host):
         return JSONResponse(status_code=403, content={"error": "local_voice_only", "detail": "Raw audio transcription is available only through a loopback or local LAN Sunday API."})
     try:
-        return await app_mod.get_whistle_service().transcribe(audio, language)
+        return await runtime.get_whistle_service().transcribe(audio, language)
     except WhistleUnavailableError as exc:
         return JSONResponse(status_code=503, content={"error": "whistle_unavailable", "detail": str(exc)})
     except ValueError as exc:
@@ -218,11 +212,10 @@ class _HostLiveMicSession:
         pcm_window = pcm_all[-480000:]
         wav_bytes = _pcm_to_wav(pcm_window, 16000)
         self._transcribing = True
-        app_mod = _app_mod()
 
         async def _run_partial() -> None:
             try:
-                res = await app_mod.get_whistle_service().transcribe(wav_bytes, self.language)
+                res = await runtime.get_whistle_service().transcribe(wav_bytes, self.language)
                 txt = str(res.get("text") or "").strip()
                 if txt:
                     changed_txt = False
@@ -234,7 +227,7 @@ class _HostLiveMicSession:
                         bars_snap = list(self.latest_bars)
                         level_snap = self.latest_level
                     if changed_txt and self.push_ws:
-                        app_mod._emit_ws_raw(
+                        runtime._emit_ws_raw(
                             self.owner_account_id,
                             "voice.live_partial",
                             None,
@@ -274,7 +267,6 @@ class _HostLiveMicSession:
         import ctypes
         import ctypes.wintypes as wt
 
-        app_mod = _app_mod()
 
         class WAVEFORMATEX(ctypes.Structure):
             _fields_ = [
@@ -341,7 +333,7 @@ class _HostLiveMicSession:
                                 self.latest_level = level
                             if self.push_ws and (now_m - self._last_bars_push_ts) >= 0.10:
                                 self._last_bars_push_ts = now_m
-                                app_mod._emit_ws_raw(
+                                runtime._emit_ws_raw(
                                     self.owner_account_id,
                                     "voice.live_bars",
                                     None,
@@ -395,17 +387,16 @@ async def start_live_voice(
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
     """Start real-time host microphone PCM capture for local/emulator live STT."""
-    app_mod = _app_mod()
-    if request.client is None or not app_mod._is_local_voice_client(request.client.host):
+    if request.client is None or not _is_local_voice_client(request.client.host):
         return JSONResponse(status_code=403, content={"error": "local_voice_only"})
-    caller_acc = str(app_mod._account_id(auth))
+    caller_acc = str(runtime._account_id(auth))
     loop = asyncio.get_running_loop()
-    with app_mod._host_live_mic_lock:
-        if app_mod._host_live_mic is not None:
-            app_mod._host_live_mic.stop_and_get_wav()
-        sess = app_mod._HostLiveMicSession(language=language, owner_account_id=caller_acc)
+    with runtime._host_live_mic_lock:
+        if runtime._host_live_mic is not None:
+            runtime._host_live_mic.stop_and_get_wav()
+        sess = _HostLiveMicSession(language=language, owner_account_id=caller_acc)
         started, available = sess.start(loop=loop)
-        app_mod._host_live_mic = sess if started else None
+        runtime._host_live_mic = sess if started else None
     return {"started": started, "available": available}
 
 
@@ -415,12 +406,11 @@ async def poll_live_voice(
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
     """Poll live waveform bars and streaming partial transcription from host mic."""
-    app_mod = _app_mod()
-    if request.client is None or not app_mod._is_local_voice_client(request.client.host):
+    if request.client is None or not _is_local_voice_client(request.client.host):
         return JSONResponse(status_code=403, content={"error": "local_voice_only"})
-    caller_acc = str(app_mod._account_id(auth))
-    with app_mod._host_live_mic_lock:
-        sess = app_mod._host_live_mic
+    caller_acc = str(runtime._account_id(auth))
+    with runtime._host_live_mic_lock:
+        sess = runtime._host_live_mic
     if sess is None:
         return {"active": False, "text": "", "bars": [0.14] * 28, "level": 0.0}
     if sess.owner_account_id not in {None, caller_acc}:
@@ -435,31 +425,30 @@ async def stop_live_voice(
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
     """Stop live host mic capture and run final Whistle transcription on full audio."""
-    app_mod = _app_mod()
-    if request.client is None or not app_mod._is_local_voice_client(request.client.host):
+    if request.client is None or not _is_local_voice_client(request.client.host):
         return JSONResponse(status_code=403, content={"error": "local_voice_only"})
-    caller_acc = str(app_mod._account_id(auth))
-    with app_mod._host_live_mic_lock:
-        sess = app_mod._host_live_mic
+    caller_acc = str(runtime._account_id(auth))
+    with runtime._host_live_mic_lock:
+        sess = runtime._host_live_mic
         if sess is not None and sess.owner_account_id not in {None, caller_acc}:
             return JSONResponse(status_code=403, content={"error": "live_voice_account_mismatch"})
-        app_mod._host_live_mic = None
+        runtime._host_live_mic = None
     if sess is None:
-        return {"text": "", "bars": [0.14] * 28, "engine": app_mod.get_whistle_service().status().get("engine")}
+        return {"text": "", "bars": [0.14] * 28, "engine": runtime.get_whistle_service().status().get("engine")}
     snap_before = sess.snapshot()
     wav_bytes = await asyncio.to_thread(sess.stop_and_get_wav)
     final_text = snap_before["text"]
-    engine = app_mod.get_whistle_service().status().get("engine")
+    engine = runtime.get_whistle_service().status().get("engine")
     if len(wav_bytes) >= 44 + 1600:
         try:
-            res = await app_mod.get_whistle_service().transcribe(wav_bytes, language or sess.language)
+            res = await runtime.get_whistle_service().transcribe(wav_bytes, language or sess.language)
             if str(res.get("text") or "").strip():
                 final_text = str(res["text"]).strip()
             engine = res.get("engine") or engine
         except Exception as exc:
             logger.debug("Final live STT fallback used partial text: %s", exc)
     if final_text:
-        app_mod._emit_ws_raw(
+        runtime._emit_ws_raw(
             caller_acc,
             "voice.live_final",
             None,
@@ -484,8 +473,7 @@ async def synthesize_voice(
     from sunday.browser.network_guard import BrowserNetworkGuard
     from sunday.voice import ElevenLabsService, ElevenLabsUnavailableError, KokoroUnavailableError
 
-    app_mod = _app_mod()
-    if request.client is None or not app_mod._is_local_voice_client(request.client.host):
+    if request.client is None or not _is_local_voice_client(request.client.host):
         return JSONResponse(status_code=403, content={"error": "local_voice_only", "detail": "Speech synthesis is available only through a loopback or local LAN Sunday API."})
     text = payload.get("text")
     if not isinstance(text, str):
@@ -506,7 +494,7 @@ async def synthesize_voice(
             logger.warning("ElevenLabs synthesis unavailable/failed, falling back to Kokoro: %s", exc)
 
     try:
-        audio_bytes = await asyncio.to_thread(app_mod.get_kokoro_service().synthesize_wav, text)
+        audio_bytes = await asyncio.to_thread(runtime.get_kokoro_service().synthesize_wav, text)
         return Response(content=audio_bytes, media_type="audio/wav")
     except KokoroUnavailableError as exc:
         return JSONResponse(status_code=503, content={"error": "kokoro_unavailable", "detail": str(exc)})

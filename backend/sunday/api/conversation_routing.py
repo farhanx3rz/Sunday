@@ -1,7 +1,6 @@
 """Model routing, collaborative team scouting, stream kwargs, and fallback selection for Sunday Chat."""
 from __future__ import annotations
 
-import importlib
 import logging
 import os
 import time
@@ -9,11 +8,11 @@ from typing import Any, Dict, List, Optional
 
 from fastapi.responses import JSONResponse
 
+from sunday.api import conversation_intent, runtime
 from sunday.api.conversation_intent import (
     _chat_team_analysis_eligible,
     _is_visual_generation_request,
     _message_needs_screen_context,
-    _resolve_visual_gemini_model,
 )
 from sunday.api.conversation_prompt import (
     _CONVERSATION_MODELS,
@@ -25,17 +24,12 @@ from sunday.api.conversation_prompt import (
 logger = logging.getLogger("sunday.api.conversation_routing")
 
 
-def _app_mod():
-    return importlib.import_module("sunday.api.app")
-
-
 async def _resolve_conversation_route(
     gateway: Any,
     payload: ConversationRequest,
     images_b64: List[str],
 ) -> tuple[Optional[str], str, bool, str, str, bool, Optional[JSONResponse]]:
     """Resolve target provider & model automatically or manually within the active mode."""
-    app_mod = _app_mod()
     requested_provider = (payload.provider or "").strip().lower() or None
     req_model = (payload.model or "auto").strip()
     is_full_gateway = (
@@ -173,12 +167,12 @@ async def _resolve_conversation_route(
             and hasattr(gateway, "credential_resolver")
             and gateway.credential_resolver.has_api_key("gemini")
         ):
-            resolved_gem_model = app_mod._resolve_visual_gemini_model(gateway)
+            resolved_gem_model = conversation_intent._resolve_visual_gemini_model(gateway)
             if (
                 resolved_gem_model
                 and (
                     bool(os.environ.get("PYTEST_CURRENT_TEST"))
-                    or app_mod._UNREACHABLE_STREAM_TARGETS.get(("gemini", resolved_gem_model), 0.0) <= time.monotonic()
+                    or runtime._UNREACHABLE_STREAM_TARGETS.get(("gemini", resolved_gem_model), 0.0) <= time.monotonic()
                 )
             ):
                 target_provider = "gemini"
@@ -203,11 +197,13 @@ async def _resolve_conversation_route(
                             "detail": f"No vision-capable model is available in {mode.value.upper()} mode.",
                         },
                     )
-                cfg = app_mod._build_providers_config_status() if mode == OperatingMode.ONLINE and lock == OfflineLock.UNLOCKED else {}
-                routing_info = app_mod._resolve_mode_routing_status(cfg)
+                from sunday.api.routers import system_modes
+
+                cfg = system_modes._build_providers_config_status() if mode == OperatingMode.ONLINE and lock == OfflineLock.UNLOCKED else {}
+                routing_info = system_modes._resolve_mode_routing_status(cfg)
                 if mode == OperatingMode.ONLINE and lock == OfflineLock.UNLOCKED and cfg.get("online_ready") and routing_info.get("active_provider"):
                     target_provider = str(routing_info["active_provider"])
-                    target_model = str(routing_info.get("active_model") or app_mod.settings.preferred_model or "grok-3-mini")
+                    target_model = str(routing_info.get("active_model") or runtime.settings.preferred_model or "grok-3-mini")
                     is_local_model = False
                     route_reason = "Online mode default model fallback"
                 else:
@@ -491,7 +487,6 @@ def _select_fallback_stream_target(
     from sunday.intelligence.modes import OperatingMode
     from sunday.intelligence.task_classifier import TaskClassifier
 
-    app_mod = _app_mod()
     fb_mode, fb_lock = gateway._get_active_modes()
     fb_hints: Dict[str, Any] = {"stream": True}
     if images_b64 and pass_images_to_model:
@@ -514,7 +509,7 @@ def _select_fallback_stream_target(
         and (fb_mode != OperatingMode.LOCAL or m.is_local)
         and (
             bool(os.environ.get("PYTEST_CURRENT_TEST"))
-            or app_mod._UNREACHABLE_STREAM_TARGETS.get((m.provider, m.name), 0.0) <= time.monotonic()
+            or runtime._UNREACHABLE_STREAM_TARGETS.get((m.provider, m.name), 0.0) <= time.monotonic()
         )
     ]
     if not alt_candidates:

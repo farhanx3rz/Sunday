@@ -1,7 +1,8 @@
-import asyncio, json, sys, os
+import asyncio, json, sqlite3, sys, os
 from pathlib import Path
 from uuid import uuid4, uuid5, UUID, NAMESPACE_URL
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sunday.core.security import token_store
 from sunday.db.connection import get_session_factory
 from sunday.db.models import Device
@@ -48,8 +49,8 @@ async def ensure_paired(as_json: bool = False):
                 best = desktop_tokens[0]
                 tok_id_or_name = best.get('id') or best.get('name') or 'desktop'
                 target_account = uuid5(NAMESPACE_URL, f'sunday-account:{tok_id_or_name}')
-        except Exception as exc:
-            logger.debug("Ignored error in ensure_paired: %s", exc)
+        except (OSError, ValueError, TypeError, RuntimeError, ImportError, SQLAlchemyError, sqlite3.Error) as exc:
+            logger.warning("Pairing token store lookup skipped in ensure_paired: %s", exc)
 
     factory = get_session_factory()
     repo = SqlDeviceRepository(factory)
@@ -57,7 +58,8 @@ async def ensure_paired(as_json: bool = False):
     cred = None
     try:
         cred = get_device_credential()
-    except Exception:
+    except (OSError, ValueError, TypeError, RuntimeError, ImportError) as exc:
+        logger.warning("Device credential read failed in ensure_paired: %s", exc)
         cred = None
 
     valid_dev_id = None
@@ -73,7 +75,8 @@ async def ensure_paired(as_json: bool = False):
                 try:
                     await repo.authenticate(UUID(str(dev.id)), cred, dev.credential_epoch)
                     authed = True
-                except Exception:
+                except (OSError, ValueError, TypeError, RuntimeError, SQLAlchemyError, sqlite3.Error) as exc:
+                    logger.warning("Existing device authentication check failed in ensure_paired: %s", exc)
                     authed = False
             if authed and valid_dev_id is None:
                 dev.account_id = str(target_account)

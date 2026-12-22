@@ -248,11 +248,10 @@ class SystemHealthMonitor:
         worker_detail = "No paired PC worker connected"
         online_ws_ids: set[str] = set()
         try:
-            import importlib
+            from sunday.api import runtime as api_runtime
 
-            api_app = importlib.import_module("sunday.api.app")
-            online_ws_ids = {_norm_uuid(k) for k in getattr(api_app, "_device_connections", {}).keys()}
-        except Exception:
+            online_ws_ids = {_norm_uuid(k) for k in getattr(api_runtime, "_device_connections", {}).keys()}
+        except (ImportError, AttributeError):
             online_ws_ids = set()
 
         if device_repo is not None:

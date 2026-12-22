@@ -3,20 +3,16 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-import importlib
 import logging
 import re
 import time
 from typing import Any, Dict, List, Optional
 
+from sunday.api import conversation_prompt
 from sunday.api.conversation_intent import _message_needs_screen_context
 from sunday.api.conversation_prompt import ConversationRequest
 
 logger = logging.getLogger("sunday.api.conversation_screen")
-
-
-def _app_mod():
-    return importlib.import_module("sunday.api.app")
 
 
 @dataclass
@@ -219,10 +215,9 @@ async def _harvest_companion_screen_context(
             ocr_snippet = " ".join(
                 str(it.get("text") or "").strip() for it in (s_ctx.get("ocr_items") or []) if it.get("text")
             ).strip()[:4500]
-            app_mod = _app_mod()
-            if not ocr_snippet and s_ctx.get("screenshot_b64") and hasattr(app_mod, "_extract_text_from_images_ocr"):
+            if not ocr_snippet and s_ctx.get("screenshot_b64") and hasattr(conversation_prompt, "_extract_text_from_images_ocr"):
                 try:
-                    raw_ocr = await app_mod._extract_text_from_images_ocr([s_ctx["screenshot_b64"]])
+                    raw_ocr = await conversation_prompt._extract_text_from_images_ocr([s_ctx["screenshot_b64"]])
                     ocr_snippet = " ".join((raw_ocr or "").split())[:4500]
                 except Exception as exc:
                     logger.debug("Image OCR snippet fallback skipped: %s", exc)

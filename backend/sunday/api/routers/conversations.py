@@ -1,7 +1,6 @@
 """Shared cross-device conversation history API routes."""
 from __future__ import annotations
 
-import importlib
 from typing import Any, Dict, List, Optional
 import uuid
 
@@ -15,12 +14,9 @@ from sunday.db.connection import get_session_factory
 from sunday.db.models import Conversation, Message
 from sunday.memory.session_recall import get_session_recall_store
 from sunday.memory.user_model import get_dialectic_user_model
+from sunday.api import runtime
 
 router = APIRouter(tags=["conversations"])
-
-
-def _app_mod():
-    return importlib.import_module("sunday.api.app")
 
 
 def _conversation_belongs_to_account(conv: Conversation, account_id: uuid.UUID) -> bool:
@@ -40,7 +36,7 @@ async def list_conversations(
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
     """List conversations belonging to the authenticated account, newest first."""
-    acc_str = str(_app_mod()._account_id(auth))
+    acc_str = str(runtime._account_id(auth))
     factory = get_session_factory()
     async with factory() as session:
         stmt = (
@@ -74,7 +70,7 @@ async def get_conversation_messages(
     except ValueError:
         return JSONResponse(status_code=400, content={"error": "invalid_conversation_id"})
 
-    acc_uuid = _app_mod()._account_id(auth)
+    acc_uuid = runtime._account_id(auth)
     factory = get_session_factory()
     async with factory() as session:
         conv = (
@@ -126,7 +122,7 @@ async def index_session_turn(
     payload: SessionIndexRequest,
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
-    acc_str = str(_app_mod()._account_id(auth))
+    acc_str = str(runtime._account_id(auth))
     res = get_session_recall_store().index_turn(
         acc_str,
         payload.session_id,
@@ -144,7 +140,7 @@ async def search_session_recall(
     limit: int = Query(default=10, ge=1, le=50),
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
-    acc_str = str(_app_mod()._account_id(auth))
+    acc_str = str(runtime._account_id(auth))
     hits = get_session_recall_store().search(acc_str, q, limit=limit, session_id=session_id)
     return {"query": q, "results": hits}
 
@@ -154,13 +150,13 @@ async def get_session_summary(
     session_id: str,
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
-    acc_str = str(_app_mod()._account_id(auth))
+    acc_str = str(runtime._account_id(auth))
     return get_session_recall_store().summarize_session(acc_str, session_id)
 
 
 @router.get("/memory/user-model")
 async def get_user_model(auth: Any = Depends(require_auth)) -> Dict[str, Any]:
-    acc_str = str(_app_mod()._account_id(auth))
+    acc_str = str(runtime._account_id(auth))
     return {"user_model": get_dialectic_user_model().get_profile(acc_str)}
 
 
@@ -169,7 +165,7 @@ async def update_user_model(
     payload: UserModelUpdateRequest,
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
-    acc_str = str(_app_mod()._account_id(auth))
+    acc_str = str(runtime._account_id(auth))
     try:
         prof = get_dialectic_user_model().record_signal(
             acc_str,

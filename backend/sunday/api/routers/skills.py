@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib
 from typing import Any, Dict, Optional
 import uuid
 
@@ -14,12 +13,10 @@ from sunday.core.security import require_auth
 from sunday.skills.executor import SkillSecurityError
 from sunday.skills.learning_loop import get_skill_learning_loop
 from sunday.skills.models import SkillDefinition
+from sunday.api import runtime
+from sunday.api.routers import system_modes
 
 router = APIRouter(tags=["skills"])
-
-
-def _app_mod():
-    return importlib.import_module("sunday.api.app")
 
 
 class SkillExecuteRequest(BaseModel):
@@ -36,9 +33,8 @@ async def register_skill(
     payload: SkillDefinition,
     auth: Any = Depends(require_auth),
 ) -> Any:
-    app_mod = _app_mod()
-    acc_uuid = app_mod._account_id(auth)
-    svc = app_mod.get_skill_service()
+    acc_uuid = runtime._account_id(auth)
+    svc = runtime.get_skill_service()
     existing = await svc.get_skill(str(acc_uuid), payload.skill_id, version=payload.version)
     if existing is not None:
         return JSONResponse(
@@ -59,9 +55,8 @@ async def list_skills(
     lifecycle_state: Optional[str] = Query(default=None),
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
-    app_mod = _app_mod()
-    acc_uuid = app_mod._account_id(auth)
-    svc = app_mod.get_skill_service()
+    acc_uuid = runtime._account_id(auth)
+    svc = runtime.get_skill_service()
     items = await svc.list_summaries(
         str(acc_uuid),
         enabled_only=enabled_only,
@@ -76,9 +71,8 @@ async def inspect_skill(
     version: Optional[str] = Query(default=None),
     auth: Any = Depends(require_auth),
 ) -> Any:
-    app_mod = _app_mod()
-    acc_uuid = app_mod._account_id(auth)
-    svc = app_mod.get_skill_service()
+    acc_uuid = runtime._account_id(auth)
+    svc = runtime.get_skill_service()
     rec = await svc.inspect_skill(str(acc_uuid), skill_id, version=version)
     if rec is None:
         return JSONResponse(status_code=404, content={"error": "skill_not_found"})
@@ -91,9 +85,8 @@ async def validate_skill(
     version: Optional[str] = Query(default=None),
     auth: Any = Depends(require_auth),
 ) -> Any:
-    app_mod = _app_mod()
-    acc_uuid = app_mod._account_id(auth)
-    svc = app_mod.get_skill_service()
+    acc_uuid = runtime._account_id(auth)
+    svc = runtime.get_skill_service()
     rec, val = await svc.validate_skill(str(acc_uuid), skill_id, version=version)
     if rec is None:
         return JSONResponse(status_code=404, content={"error": "skill_not_found"})
@@ -111,9 +104,8 @@ async def approve_skill(
     version: Optional[str] = Query(default=None),
     auth: Any = Depends(require_auth),
 ) -> Any:
-    app_mod = _app_mod()
-    acc_uuid = app_mod._account_id(auth)
-    svc = app_mod.get_skill_service()
+    acc_uuid = runtime._account_id(auth)
+    svc = runtime.get_skill_service()
     try:
         rec = await svc.approve_skill(str(acc_uuid), skill_id, version=version)
     except SkillSecurityError as exc:
@@ -129,9 +121,8 @@ async def enable_skill(
     version: Optional[str] = Query(default=None),
     auth: Any = Depends(require_auth),
 ) -> Any:
-    app_mod = _app_mod()
-    acc_uuid = app_mod._account_id(auth)
-    svc = app_mod.get_skill_service()
+    acc_uuid = runtime._account_id(auth)
+    svc = runtime.get_skill_service()
     try:
         rec = await svc.enable_skill(str(acc_uuid), skill_id, version=version)
     except SkillSecurityError as exc:
@@ -147,9 +138,8 @@ async def disable_skill(
     version: Optional[str] = Query(default=None),
     auth: Any = Depends(require_auth),
 ) -> Any:
-    app_mod = _app_mod()
-    acc_uuid = app_mod._account_id(auth)
-    svc = app_mod.get_skill_service()
+    acc_uuid = runtime._account_id(auth)
+    svc = runtime.get_skill_service()
     rec = await svc.disable_skill(str(acc_uuid), skill_id, version=version)
     if rec is None:
         return JSONResponse(status_code=404, content={"error": "skill_not_found"})
@@ -162,9 +152,8 @@ async def revoke_skill(
     version: Optional[str] = Query(default=None),
     auth: Any = Depends(require_auth),
 ) -> Any:
-    app_mod = _app_mod()
-    acc_uuid = app_mod._account_id(auth)
-    svc = app_mod.get_skill_service()
+    acc_uuid = runtime._account_id(auth)
+    svc = runtime.get_skill_service()
     rec = await svc.revoke_skill(str(acc_uuid), skill_id, version=version)
     if rec is None:
         return JSONResponse(status_code=404, content={"error": "skill_not_found"})
@@ -177,9 +166,8 @@ async def execute_skill(
     payload: SkillExecuteRequest,
     auth: Any = Depends(require_auth),
 ) -> Any:
-    app_mod = _app_mod()
-    acc_uuid = app_mod._account_id(auth)
-    svc = app_mod.get_skill_service()
+    acc_uuid = runtime._account_id(auth)
+    svc = runtime.get_skill_service()
     try:
         dev_uuid = uuid.UUID(payload.device_id) if payload.device_id else None
         app_uuid = uuid.UUID(payload.approval_id) if payload.approval_id else None
@@ -192,9 +180,9 @@ async def execute_skill(
             skill_id=skill_id,
             inputs=payload.inputs,
             version=payload.version,
-            operating_mode=str(getattr(app_mod.settings, "operating_mode", "local") or "local").lower(),
-            offline_lock=app_mod._get_effective_offline_lock(),
-            autonomy_mode=str(getattr(app_mod.settings, "autonomy_mode", "restricted") or "restricted").lower(),
+            operating_mode=str(getattr(runtime.settings, "operating_mode", "local") or "local").lower(),
+            offline_lock=system_modes._get_effective_offline_lock(),
+            autonomy_mode=str(getattr(runtime.settings, "autonomy_mode", "restricted") or "restricted").lower(),
             device_id=dev_uuid,
             approval_id=app_uuid,
             approval_receipt=payload.approval_receipt,
@@ -214,9 +202,8 @@ async def delete_skill(
     version: Optional[str] = Query(default=None),
     auth: Any = Depends(require_auth),
 ) -> Any:
-    app_mod = _app_mod()
-    acc_uuid = app_mod._account_id(auth)
-    svc = app_mod.get_skill_service()
+    acc_uuid = runtime._account_id(auth)
+    svc = runtime.get_skill_service()
     deleted = await svc.remove_skill(str(acc_uuid), skill_id, version=version)
     if not deleted:
         return JSONResponse(status_code=404, content={"error": "skill_not_found"})
@@ -245,9 +232,8 @@ async def record_skill_feedback(
     payload: SkillFeedbackRequest,
     auth: Any = Depends(require_auth),
 ) -> Any:
-    app_mod = _app_mod()
-    acc_uuid = app_mod._account_id(auth)
-    svc = app_mod.get_skill_service()
+    acc_uuid = runtime._account_id(auth)
+    svc = runtime.get_skill_service()
     rec = await svc.inspect_skill(str(acc_uuid), skill_id, version=payload.version)
     if rec is None:
         return JSONResponse(status_code=404, content={"error": "skill_not_found"})
@@ -288,9 +274,8 @@ async def export_skill_markdown(
     version: Optional[str] = Query(default=None),
     auth: Any = Depends(require_auth),
 ) -> Any:
-    app_mod = _app_mod()
-    acc_uuid = app_mod._account_id(auth)
-    svc = app_mod.get_skill_service()
+    acc_uuid = runtime._account_id(auth)
+    svc = runtime.get_skill_service()
     rec = await svc.inspect_skill(str(acc_uuid), skill_id, version=version)
     if rec is None:
         return JSONResponse(status_code=404, content={"error": "skill_not_found"})
@@ -303,9 +288,8 @@ async def import_skill_markdown(
     payload: SkillImportMarkdownRequest,
     auth: Any = Depends(require_auth),
 ) -> Any:
-    app_mod = _app_mod()
-    acc_uuid = app_mod._account_id(auth)
-    svc = app_mod.get_skill_service()
+    acc_uuid = runtime._account_id(auth)
+    svc = runtime.get_skill_service()
     definition = get_skill_learning_loop().import_agentskills_md(payload.markdown, skill_id=payload.skill_id)
     existing = await svc.get_skill(str(acc_uuid), definition.skill_id, version=definition.version)
     if existing is not None:

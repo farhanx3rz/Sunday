@@ -418,13 +418,13 @@ class AdaptiveCycleController(
                         )
                     dev_envs: Optional[Dict[str, Any]] = None
                     try:
-                        import importlib
+                        from sunday.api import runtime as api_runtime
 
-                        api_app = importlib.import_module("sunday.api.app")
-                        raw_envs = getattr(api_app, "_device_environments", None)
+                        raw_envs = getattr(api_runtime, "_device_environments", None)
                         if isinstance(raw_envs, dict) and raw_envs:
                             dev_envs = {str(k): v for k, v in raw_envs.items()}
-                    except Exception:
+                    except (ImportError, AttributeError) as exc:
+                        logger.debug("Device environments unavailable in cycle: %s", exc)
                         dev_envs = None
 
                     if cap_reg.list_all():

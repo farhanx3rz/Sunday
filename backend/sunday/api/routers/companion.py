@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib
 import os
 from typing import Any, Dict, List, Optional
 
@@ -25,20 +24,18 @@ from sunday.memory.standing_context import get_companion_context_bridge, get_lea
 from sunday.memory.user_model import get_dialectic_user_model
 from sunday.proactive import get_proactive_coordinator
 import logging
+from sunday.api import conversation_intent
+from sunday.api import runtime
+from sunday.api.routers import system_modes
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["companion"])
 
 
-def _app_mod():
-    return importlib.import_module("sunday.api.app")
-
-
 def _emit_canvas_ws(account_id: Any, event_type: str, payload: Dict[str, Any]) -> None:
-    app_mod = _app_mod()
-    if hasattr(app_mod, "_emit_ws_raw"):
+    if hasattr(runtime, "_emit_ws_raw"):
         try:
-            app_mod._emit_ws_raw(account_id, event_type, None, payload)
+            runtime._emit_ws_raw(account_id, event_type, None, payload)
         except Exception as exc:
             logger.debug("Ignored error in _emit_canvas_ws: %s", exc)
 
@@ -549,8 +546,7 @@ async def refine_companion_figure3d(
         _log.info("[refine_figure3d] id=%s model=%s refined=%s reason=%s", payload.id, None, False, "vision_unavailable")
         return {"ok": True, "refined": False, "reason": "vision_unavailable"}
 
-    app_mod = _app_mod()
-    gateway = app_mod.get_model_gateway()
+    gateway = runtime.get_model_gateway()
     try:
         from sunday.intelligence.modes import OfflineLock, OperatingMode
 
@@ -565,7 +561,7 @@ async def refine_companion_figure3d(
         _log.info("[refine_figure3d] id=%s model=%s refined=%s reason=%s", payload.id, None, False, "vision_unavailable")
         return {"ok": True, "refined": False, "reason": "vision_unavailable"}
 
-    gem_model = app_mod._resolve_visual_gemini_model(gateway)
+    gem_model = conversation_intent._resolve_visual_gemini_model(gateway)
     if not gem_model:
         _log.info("[refine_figure3d] id=%s model=%s refined=%s reason=%s", payload.id, None, False, "vision_unavailable")
         return {"ok": True, "refined": False, "reason": "vision_unavailable"}
@@ -650,7 +646,7 @@ async def start_scroll_watch(
     payload: ScrollWatchStartRequest,
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
-    acc = _app_mod()._account_id(auth)
+    acc = runtime._account_id(auth)
     tracker = get_scroll_and_stale_tracker()
     return tracker.start_tracking(
         hwnd=payload.hwnd,
@@ -695,7 +691,7 @@ async def prompt_walkthrough_scroll_permission(
     payload: WalkthroughPromptScrollRequest,
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
-    acc = _app_mod()._account_id(auth)
+    acc = runtime._account_id(auth)
     tracker = get_scroll_and_stale_tracker()
     state = tracker.prompt_scroll_permission(
         payload.prompt,
@@ -719,7 +715,7 @@ async def resolve_walkthrough_scroll_permission(
     payload: WalkthroughPermissionRequest,
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
-    acc = _app_mod()._account_id(auth)
+    acc = runtime._account_id(auth)
     tracker = get_scroll_and_stale_tracker()
     state = tracker.resolve_scroll_permission(
         granted=payload.granted,
@@ -777,7 +773,7 @@ async def start_guided_walkthrough(
     payload: GuidedStartRequest,
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
-    acc = _app_mod()._account_id(auth)
+    acc = runtime._account_id(auth)
     ctrl = get_guided_walkthrough_controller()
     return ctrl.start_session(
         payload.session_id,
@@ -827,7 +823,7 @@ def _foreground_brief_context() -> tuple[str, str]:
 
 @router.get("/proactive/deck")
 async def get_proactive_deck(auth: Any = Depends(require_auth)) -> Dict[str, Any]:
-    acc = str(_app_mod()._account_id(auth))
+    acc = str(runtime._account_id(auth))
     coord = get_proactive_coordinator()
     deck = coord.get_deck(acc)
     if not deck["cards"]:
@@ -847,7 +843,7 @@ async def get_proactive_deck(auth: Any = Depends(require_auth)) -> Dict[str, Any
 
 @router.post("/proactive/brief")
 async def refresh_proactive_brief(auth: Any = Depends(require_auth)) -> Dict[str, Any]:
-    acc = str(_app_mod()._account_id(auth))
+    acc = str(runtime._account_id(auth))
     profile = get_dialectic_user_model().get_profile(acc)
     recent = get_companion_context_bridge().get_recent_turns(acc)
     fg_app, fg_title = _foreground_brief_context()
@@ -863,7 +859,7 @@ async def refresh_proactive_brief(auth: Any = Depends(require_auth)) -> Dict[str
 
 @router.post("/proactive/cards/{card_id}/accept")
 async def accept_proactive_card(card_id: str, auth: Any = Depends(require_auth)) -> Dict[str, Any]:
-    acc = str(_app_mod()._account_id(auth))
+    acc = str(runtime._account_id(auth))
     card = get_proactive_coordinator().accept_card(acc, card_id)
     if not card:
         raise HTTPException(status_code=404, detail="proactive_card_not_found")
@@ -872,7 +868,7 @@ async def accept_proactive_card(card_id: str, auth: Any = Depends(require_auth))
 
 @router.post("/proactive/cards/{card_id}/dismiss")
 async def dismiss_proactive_card(card_id: str, auth: Any = Depends(require_auth)) -> Dict[str, Any]:
-    acc = str(_app_mod()._account_id(auth))
+    acc = str(runtime._account_id(auth))
     ok = get_proactive_coordinator().dismiss_card(acc, card_id)
     if not ok:
         raise HTTPException(status_code=404, detail="proactive_card_not_found")
@@ -914,10 +910,9 @@ async def run_chrome_cdp_action(
 ) -> Dict[str, Any]:
     from sunday.browser.chrome_cdp_driver import ChromeCdpError, get_chrome_cdp_driver
 
-    app_mod = _app_mod()
-    cfg = getattr(app_mod, "settings", None)
+    cfg = getattr(runtime, "settings", None)
     op_mode = str(getattr(cfg, "operating_mode", "local") or "local").lower()
-    off_lock = app_mod._get_effective_offline_lock() if hasattr(app_mod, "_get_effective_offline_lock") else "unlocked"
+    off_lock = system_modes._get_effective_offline_lock() if hasattr(system_modes, "_get_effective_offline_lock") else "unlocked"
     driver = get_chrome_cdp_driver()
 
     try:
@@ -970,10 +965,9 @@ class LiveSessionStopRequest(BaseModel):
 
 
 def _auth_account_id(auth: Any) -> str:
-    app_mod = _app_mod()
-    if hasattr(app_mod, "_account_id"):
+    if hasattr(runtime, "_account_id"):
         try:
-            return str(app_mod._account_id(auth))
+            return str(runtime._account_id(auth))
         except Exception as exc:
             logger.debug("Ignored error in _auth_account_id: %s", exc)
     if isinstance(auth, dict):

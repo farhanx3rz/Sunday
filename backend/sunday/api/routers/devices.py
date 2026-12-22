@@ -5,17 +5,18 @@ import asyncio
 from datetime import datetime, timezone
 import hashlib
 import hmac
-import importlib
 import json
 import logging
 import os
+import sqlite3
 import sys
 from typing import Any, Dict, Optional
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect, status
+from sqlalchemy.exc import SQLAlchemyError
 
-from sunday.core.security import require_auth, require_scope
+from sunday.core.security import DatabaseAuthError, require_auth, require_scope
 from sunday.device_protocol.contracts import (
     DeviceCapabilityReport,
     DeviceHello,
@@ -26,29 +27,24 @@ from sunday.device_protocol.contracts import (
     DeviceTaskResult,
     export_protocol_schemas,
 )
+from sunday.api import runtime
 
 logger = logging.getLogger("sunday.api.routers.devices")
 
 router = APIRouter(tags=["devices"])
 
 
-def _app_mod():
-    return importlib.import_module("sunday.api.app")
-
-
 @router.post("/devices/pairing-challenges")
 async def create_device_pairing_challenge(auth: Any = Depends(require_scope("desktop", "mobile", "admin"))) -> Dict[str, Any]:
-    app_mod = _app_mod()
-    challenge_id, secret, expires_at = await app_mod.get_device_repository().create_challenge(app_mod._account_id(auth))
+    challenge_id, secret, expires_at = await runtime.get_device_repository().create_challenge(runtime._account_id(auth))
     return {"challenge_id": str(challenge_id), "challenge": secret, "expires_at": expires_at.isoformat()}
 
 
 @router.post("/devices/enroll")
 async def enroll_device(payload: Dict[str, Any], auth: Any = Depends(require_scope("desktop", "admin"))) -> Dict[str, Any]:
-    app_mod = _app_mod()
     try:
-        device, credential = await app_mod.get_device_repository().enroll(
-            app_mod._account_id(auth),
+        device, credential = await runtime.get_device_repository().enroll(
+            runtime._account_id(auth),
             uuid.UUID(payload["challenge_id"]),
             payload["challenge"],
             payload.get("name", "Sunday PC Worker"),
@@ -72,29 +68,28 @@ def _evaluate_all_capabilities_for_current_mode(account_id: Any = None) -> tuple
     from sunday.security.permission_broker import PermissionBroker
     from sunday.tools.registry import create_default_tool_registry
 
-    app_mod = _app_mod()
-    autonomy_mode = str(getattr(app_mod.settings, "autonomy_mode", "restricted") or "restricted").lower()
+    autonomy_mode = str(getattr(runtime.settings, "autonomy_mode", "restricted") or "restricted").lower()
     if autonomy_mode not in {"restricted", "full_autonomy"}:
         autonomy_mode = "restricted"
-    operating_mode = str(getattr(app_mod.settings, "operating_mode", "local") or "local").lower()
+    operating_mode = str(getattr(runtime.settings, "operating_mode", "local") or "local").lower()
     if operating_mode not in {"local", "online", "auto"}:
         operating_mode = "local"
     try:
         offline_lock = str(network_policy.state_store.load().offline_lock.value).lower()
-    except Exception as exc:
-        logger.debug("Offline lock read fallback to locked: %s", exc)
+    except (OSError, ValueError, RuntimeError) as exc:
+        logger.warning("Offline lock read fallback to locked: %s", exc)
         offline_lock = "locked"
 
     try:
-        te = app_mod.get_tool_executor()
+        te = runtime.get_tool_executor()
         reg = te.registry
         broker = te.broker
-    except Exception as exc:
-        logger.debug("Tool executor fallback to default registry: %s", exc)
+    except (RuntimeError, ValueError, OSError) as exc:
+        logger.warning("Tool executor fallback to default registry: %s", exc)
         reg = create_default_tool_registry()
         broker = PermissionBroker(reg, ApprovalStore())
 
-    approved_roots = resolve_server_approved_roots(app_mod)
+    approved_roots = resolve_server_approved_roots(runtime)
     acct_str = str(account_id) if account_id is not None else "default"
     probe_args = {
         "hwnd": 1,
@@ -198,14 +193,13 @@ def _annotate_device_for_mode(item: dict[str, Any], policy_by_id: dict[str, dict
 
 @router.get("/devices")
 async def list_registered_devices(auth: Any = Depends(require_auth)) -> Dict[str, Any]:
-    app_mod = _app_mod()
-    account_id = app_mod._account_id(auth)
-    await app_mod._ensure_local_worker_bound_to_account(account_id)
-    devices = await app_mod.get_device_repository().list_devices_detailed(account_id)
+    account_id = runtime._account_id(auth)
+    await runtime._ensure_local_worker_bound_to_account(account_id)
+    devices = await runtime.get_device_repository().list_devices_detailed(account_id)
     system_capabilities, policy_by_id, capability_summary = _evaluate_all_capabilities_for_current_mode(account_id)
-    async with app_mod._device_connections_lock:
-        online_ids = {str(k) for k in app_mod._device_connections.keys()}
-        envs = {str(k): v for k, v in app_mod._device_environments.items()}
+    async with runtime._device_connections_lock:
+        online_ids = {str(k) for k in runtime._device_connections.keys()}
+        envs = {str(k): v for k, v in runtime._device_environments.items()}
     for item in devices:
         item["online"] = item["id"] in online_ids and not item["revoked"]
         item["environment"] = envs.get(item["id"])
@@ -220,21 +214,20 @@ async def list_registered_devices(auth: Any = Depends(require_auth)) -> Dict[str
 @router.post("/devices/refresh")
 async def refresh_registered_devices(auth: Any = Depends(require_auth)) -> Dict[str, Any]:
     """Request live capability reports from connected workers and return mode-evaluated device/system capabilities."""
-    app_mod = _app_mod()
-    account_id = app_mod._account_id(auth)
-    await app_mod._ensure_local_worker_bound_to_account(account_id)
-    devices = await app_mod.get_device_repository().list_devices_detailed(account_id)
+    account_id = runtime._account_id(auth)
+    await runtime._ensure_local_worker_bound_to_account(account_id)
+    devices = await runtime.get_device_repository().list_devices_detailed(account_id)
     account_device_ids = {uuid.UUID(d["id"]) for d in devices if not d.get("revoked")}
     pinged = 0
-    async with app_mod._device_connections_lock:
+    async with runtime._device_connections_lock:
         sockets = [
-            ws for dev_uid, ws in app_mod._device_connections.items() if dev_uid in account_device_ids
+            ws for dev_uid, ws in runtime._device_connections.items() if dev_uid in account_device_ids
         ]
     for ws in sockets:
         try:
             await ws.send_text(json.dumps({"message_type": "device.refresh_capabilities"}))
             pinged += 1
-        except Exception as exc:
+        except (WebSocketDisconnect, RuntimeError, OSError, ConnectionError) as exc:
             logger.debug("Device refresh ping failed: %s", exc)
     if pinged > 0:
         await asyncio.sleep(0.25)
@@ -246,17 +239,16 @@ async def refresh_registered_devices(auth: Any = Depends(require_auth)) -> Dict[
 
 @router.get("/devices/{device_id}")
 async def get_registered_device(device_id: str, auth: Any = Depends(require_auth)) -> Dict[str, Any]:
-    app_mod = _app_mod()
     try:
         uuid.UUID(device_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="invalid device_id") from exc
-    account_id = app_mod._account_id(auth)
-    devices = await app_mod.get_device_repository().list_devices_detailed(account_id)
+    account_id = runtime._account_id(auth)
+    devices = await runtime.get_device_repository().list_devices_detailed(account_id)
     _, policy_by_id, _ = _evaluate_all_capabilities_for_current_mode(account_id)
-    async with app_mod._device_connections_lock:
-        online_ids = {str(k) for k in app_mod._device_connections.keys()}
-        envs = {str(k): v for k, v in app_mod._device_environments.items()}
+    async with runtime._device_connections_lock:
+        online_ids = {str(k) for k in runtime._device_connections.keys()}
+        envs = {str(k): v for k, v in runtime._device_environments.items()}
     for item in devices:
         if item["id"] == device_id:
             item["online"] = item["id"] in online_ids and not item["revoked"]
@@ -268,21 +260,20 @@ async def get_registered_device(device_id: str, auth: Any = Depends(require_auth
 
 @router.post("/devices/{device_id}/rotate-credential")
 async def rotate_device_credential(device_id: str, auth: Any = Depends(require_scope("desktop", "mobile", "admin"))) -> Dict[str, Any]:
-    app_mod = _app_mod()
     try:
         uid = uuid.UUID(device_id)
-        device, new_credential = await app_mod.get_device_repository().rotate_credential(app_mod._account_id(auth), uid)
+        device, new_credential = await runtime.get_device_repository().rotate_credential(runtime._account_id(auth), uid)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="device not found") from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    async with app_mod._device_connections_lock:
-        active_ws = app_mod._device_connections.pop(uid, None)
-        app_mod._device_environments.pop(uid, None)
+    async with runtime._device_connections_lock:
+        active_ws = runtime._device_connections.pop(uid, None)
+        runtime._device_environments.pop(uid, None)
     if active_ws is not None:
         try:
             await active_ws.close(code=1008, reason="Device credential rotated")
-        except Exception as exc:
+        except (WebSocketDisconnect, RuntimeError, OSError, ConnectionError) as exc:
             logger.debug("Device socket close on credential rotate skipped: %s", exc)
     return {
         "device_id": str(device.id),
@@ -293,31 +284,29 @@ async def rotate_device_credential(device_id: str, auth: Any = Depends(require_s
 
 @router.post("/devices/{device_id}/revoke")
 async def revoke_registered_device(device_id: str, auth: Any = Depends(require_scope("desktop", "mobile", "admin"))) -> Dict[str, Any]:
-    app_mod = _app_mod()
     try:
         uid = uuid.UUID(device_id)
-        await app_mod.get_device_repository().revoke(app_mod._account_id(auth), uid)
+        await runtime.get_device_repository().revoke(runtime._account_id(auth), uid)
     except (KeyError, ValueError) as exc:
         raise HTTPException(status_code=404, detail="device not found") from exc
-    async with app_mod._device_connections_lock:
-        active_ws = app_mod._device_connections.pop(uid, None)
-        app_mod._device_environments.pop(uid, None)
+    async with runtime._device_connections_lock:
+        active_ws = runtime._device_connections.pop(uid, None)
+        runtime._device_environments.pop(uid, None)
     if active_ws is not None:
         try:
             await active_ws.close(code=1008, reason="Device revoked")
-        except Exception as exc:
+        except (WebSocketDisconnect, RuntimeError, OSError, ConnectionError) as exc:
             logger.debug("Device socket close on revoke skipped: %s", exc)
     return {"revoked": True, "device_id": device_id}
 
 
 @router.get("/devices/{device_id}/dispatches")
 async def list_device_dispatches(device_id: str, auth: Any = Depends(require_auth)) -> Dict[str, Any]:
-    app_mod = _app_mod()
     try:
         uid = uuid.UUID(device_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="invalid device_id") from exc
-    rows = await app_mod.get_device_repository().list_dispatches(app_mod._account_id(auth), uid)
+    rows = await runtime.get_device_repository().list_dispatches(runtime._account_id(auth), uid)
     return {
         "dispatches": [
             {
@@ -340,10 +329,9 @@ async def list_device_dispatches(device_id: str, auth: Any = Depends(require_aut
 @router.post("/devices/{device_id}/fixture-dispatch")
 async def dispatch_fixture(device_id: str, payload: Dict[str, Any], auth: Any = Depends(require_auth)) -> Dict[str, Any]:
     """Create a lease for the sole harmless Phase-0.5 fixture capability."""
-    app_mod = _app_mod()
     try:
-        envelope = await app_mod.get_device_repository().create_fixture_dispatch(
-            app_mod._account_id(auth),
+        envelope = await runtime.get_device_repository().create_fixture_dispatch(
+            runtime._account_id(auth),
             uuid.UUID(device_id),
             uuid.UUID(payload["task_id"]),
             payload["proposal_hash"],
@@ -356,14 +344,14 @@ async def dispatch_fixture(device_id: str, payload: Dict[str, Any], auth: Any = 
     except (KeyError, ValueError) as exc:
         raise HTTPException(status_code=400, detail="fixture dispatch rejected") from exc
     serialized = envelope.model_dump(mode="json")
-    app_mod._dispatch_task_map[str(envelope.dispatch_id)] = str(envelope.task_id)
-    async with app_mod._device_connections_lock:
-        connection = app_mod._device_connections.get(uuid.UUID(device_id))
+    runtime._dispatch_task_map[str(envelope.dispatch_id)] = str(envelope.task_id)
+    async with runtime._device_connections_lock:
+        connection = runtime._device_connections.get(uuid.UUID(device_id))
     if connection:
         try:
             await connection.send_text(json.dumps(serialized))
             serialized["delivery"] = "sent"
-            app_mod._record_live_chain_surface(
+            runtime._record_live_chain_surface(
                 task_id=str(envelope.task_id),
                 correlation_id=str(envelope.correlation_id),
                 surface="cloud_dispatch",
@@ -371,8 +359,8 @@ async def dispatch_fixture(device_id: str, payload: Dict[str, Any], auth: Any = 
                 payload={"tool_id": envelope.tool_id, "dispatch_id": str(envelope.dispatch_id), "fixture": True},
                 account_id=str(envelope.account_id),
             )
-        except Exception as exc:
-            logger.debug("Fixture dispatch send failed, pending reconnect: %s", exc)
+        except (WebSocketDisconnect, RuntimeError, OSError, ConnectionError) as exc:
+            logger.warning("Fixture dispatch send failed, pending reconnect: %s", exc)
             serialized["delivery"] = "pending_reconnect"
     else:
         serialized["delivery"] = "pending_reconnect"
@@ -386,27 +374,26 @@ async def cancel_device_dispatch(
     payload: Optional[Dict[str, Any]] = None,
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
-    app_mod = _app_mod()
     reason = str((payload or {}).get("reason", "user_cancelled"))
     try:
         dev_uid = uuid.UUID(device_id)
         disp_uid = uuid.UUID(dispatch_id)
-        dispatch, cancel_msg = await app_mod.get_device_repository().cancel_dispatch(
-            app_mod._account_id(auth), dev_uid, disp_uid, reason=reason
+        dispatch, cancel_msg = await runtime.get_device_repository().cancel_dispatch(
+            runtime._account_id(auth), dev_uid, disp_uid, reason=reason
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="dispatch not found") from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    async with app_mod._device_connections_lock:
-        connection = app_mod._device_connections.get(dev_uid)
+    async with runtime._device_connections_lock:
+        connection = runtime._device_connections.get(dev_uid)
     delivered = False
     if connection is not None:
         try:
             await connection.send_text(cancel_msg.model_dump_json())
             delivered = True
-        except Exception as exc:
-            logger.debug("Cancel dispatch send failed: %s", exc)
+        except (WebSocketDisconnect, RuntimeError, OSError, ConnectionError) as exc:
+            logger.warning("Cancel dispatch send failed: %s", exc)
             delivered = False
     return {
         "dispatch_id": str(dispatch.id),
@@ -443,7 +430,6 @@ def _sync_worker_health_on_event(
 
 async def _resolve_desktop_account_id() -> uuid.UUID:
     """Resolve the active desktop token owner account UUID for local worker pairing."""
-    app_mod = _app_mod()
     target_account = uuid.uuid5(uuid.NAMESPACE_URL, "sunday-account:desktop")
     default_shared = "false" if os.environ.get("SUNDAY_PROFILE", "").lower() == "cloud" else "true"
     if (
@@ -452,7 +438,7 @@ async def _resolve_desktop_account_id() -> uuid.UUID:
     ):
         return target_account
     try:
-        tokens = await app_mod.token_store.list_tokens_async()
+        tokens = await runtime.token_store.list_tokens_async()
         desktop_tokens = [
             v for v in tokens.values()
             if not v.get("revoked") and v.get("scope", "desktop") == "desktop"
@@ -465,8 +451,8 @@ async def _resolve_desktop_account_id() -> uuid.UUID:
             best = desktop_tokens[0]
             tok_id_or_name = best.get("id") or best.get("name") or "desktop"
             target_account = uuid.uuid5(uuid.NAMESPACE_URL, f"sunday-account:{tok_id_or_name}")
-    except Exception as exc:
-        logger.debug("Desktop account lookup fallback to default: %s", exc)
+    except (DatabaseAuthError, SQLAlchemyError, OSError, RuntimeError) as exc:
+        logger.warning("Desktop account lookup fallback to default: %s", exc)
     return target_account
 
 
@@ -482,8 +468,8 @@ def _read_local_os_worker_credential() -> Optional[str]:
         from sunday_worker.security import get_device_credential
 
         return get_device_credential() or None
-    except Exception as exc:
-        logger.debug("Local OS worker credential read skipped: %s", exc)
+    except (ImportError, OSError, RuntimeError) as exc:
+        logger.warning("Local OS worker credential read skipped: %s", exc)
         return None
 
 
@@ -491,9 +477,8 @@ async def _account_id_for_plaintext_token(raw_token: str) -> Optional[uuid.UUID]
     """Derive account UUID for an active plaintext token without mutating use_count."""
     if not raw_token:
         return None
-    app_mod = _app_mod()
-    token_hash = app_mod.token_store._hash_token(raw_token)
-    factory = app_mod.token_store._get_session_factory()
+    token_hash = runtime.token_store._hash_token(raw_token)
+    factory = runtime.token_store._get_session_factory()
     if factory is not None:
         from sqlalchemy import select
         from sunday.db.models import ApiToken
@@ -501,13 +486,13 @@ async def _account_id_for_plaintext_token(raw_token: str) -> Optional[uuid.UUID]
         async with factory() as session:
             row = await session.scalar(select(ApiToken).where(ApiToken.token_hash == token_hash))
             if row is not None and not row.revoked:
-                return app_mod._account_id(row)
+                return runtime._account_id(row)
         return None
 
-    with app_mod.token_store._sync_lock:
-        for rec in app_mod.token_store._tokens.values():
+    with runtime.token_store._sync_lock:
+        for rec in runtime.token_store._tokens.values():
             if not rec.revoked and hmac.compare_digest(rec.token_hash, token_hash):
-                return app_mod._account_id(rec)
+                return runtime._account_id(rec)
     return None
 
 
@@ -519,14 +504,13 @@ async def _bind_verified_local_worker_to_account(
     """Bind the verified loopback local worker (matching OS credential hash) to target_account."""
     from sunday.core.config import settings as active_settings
 
-    app_mod = _app_mod()
     env_val = str(getattr(active_settings, "environment", "") or "").lower()
     if env_val in {"prod", "production"} or not active_settings.database_url:
         return False
     if client_host not in {"127.0.0.1", "::1", "localhost", "testclient"}:
         return False
 
-    local_os_cred = app_mod._read_local_os_worker_credential()
+    local_os_cred = _read_local_os_worker_credential()
     if not local_os_cred:
         return False
 
@@ -624,25 +608,24 @@ async def _authenticate_or_heal_local_worker(
     epoch: int,
 ) -> Any:
     """Authenticate an inbound worker WebSocket, healing missing schema or wiped local worker rows on loopback."""
-    app_mod = _app_mod()
-    await app_mod.token_store.init_db()
-    repo = app_mod.get_device_repository()
+    await runtime.token_store.init_db()
+    repo = runtime.get_device_repository()
     try:
         try:
             return await repo.authenticate(device_id, credential, epoch)
-        except Exception as exc:
-            if app_mod.token_store._is_missing_relation_error(exc):
+        except (SQLAlchemyError, sqlite3.Error, OSError, RuntimeError) as exc:
+            if runtime.token_store._is_missing_relation_error(exc):
                 logger.warning("Missing devices relation during worker auth; forcing schema init: %s", exc)
-                await app_mod.token_store.init_db(force=True)
+                await runtime.token_store.init_db(force=True)
                 return await repo.authenticate(device_id, credential, epoch)
             raise
     except ValueError:
         client_host = ws.client.host if ws.client else None
-        is_prod = str(getattr(app_mod.settings, "environment", "") or "").lower() in {"prod", "production"}
+        is_prod = str(getattr(runtime.settings, "environment", "") or "").lower() in {"prod", "production"}
         if is_prod or client_host not in {"127.0.0.1", "::1", "localhost"}:
             raise
 
-        local_os_cred = app_mod._read_local_os_worker_credential()
+        local_os_cred = _read_local_os_worker_credential()
         if not local_os_cred or not hmac.compare_digest(credential, local_os_cred):
             raise
 
@@ -675,14 +658,13 @@ async def _authenticate_or_heal_local_worker(
 @router.websocket("/devices/connect")
 async def device_connect(ws: WebSocket) -> None:
     """Dedicated outbound worker channel; never a client task or tool endpoint."""
-    app_mod = _app_mod()
     raw_device_id, raw_epoch = ws.headers.get("x-sunday-device-id"), ws.headers.get("x-sunday-device-epoch")
     auth_header = ws.headers.get("Authorization", "")
     if not raw_device_id or not raw_epoch or not auth_header.startswith("Bearer "):
         await ws.close(code=status.WS_1008_POLICY_VIOLATION, reason="Device authentication required")
         return
     try:
-        device = await app_mod._authenticate_or_heal_local_worker(ws, uuid.UUID(raw_device_id), auth_header[7:], int(raw_epoch))
+        device = await _authenticate_or_heal_local_worker(ws, uuid.UUID(raw_device_id), auth_header[7:], int(raw_epoch))
     except (ValueError, TypeError):
         await ws.close(code=status.WS_1008_POLICY_VIOLATION, reason="Invalid device credential")
         return
@@ -692,8 +674,8 @@ async def device_connect(ws: WebSocket) -> None:
         return
     await ws.accept()
     device_uuid = uuid.UUID(str(device.id))
-    async with app_mod._device_connections_lock:
-        app_mod._device_connections[device_uuid] = ws
+    async with runtime._device_connections_lock:
+        runtime._device_connections[device_uuid] = ws
     try:
         while True:
             data = json.loads(await ws.receive_text())
@@ -702,11 +684,11 @@ async def device_connect(ws: WebSocket) -> None:
                 hello = DeviceHello.model_validate(data)
                 if hello.device_id != device_uuid or hello.credential_epoch != device.credential_epoch:
                     raise ValueError("hello binding rejected")
-                repo = app_mod.get_device_repository()
+                repo = runtime.get_device_repository()
                 await repo.record_device_hello(device, hello)
                 if hello.environment is not None:
-                    async with app_mod._device_connections_lock:
-                        app_mod._device_environments[device_uuid] = hello.environment.model_dump(mode="json")
+                    async with runtime._device_connections_lock:
+                        runtime._device_environments[device_uuid] = hello.environment.model_dump(mode="json")
                 _sync_worker_health_on_event(
                     "files.list_directory" in hello.capabilities,
                     browser_healthy="browser.open_url" in hello.capabilities,
@@ -720,7 +702,7 @@ async def device_connect(ws: WebSocket) -> None:
                 report = DeviceCapabilityReport.model_validate(data)
                 if report.device_id != device_uuid or report.credential_epoch != device.credential_epoch:
                     raise ValueError("capability report binding rejected")
-                await app_mod.get_device_repository().update_capabilities(device, report)
+                await runtime.get_device_repository().update_capabilities(device, report)
                 healthy_ids = {c.capability for c in report.capabilities if c.healthy}
                 _sync_worker_health_on_event(
                     "files.list_directory" in healthy_ids,
@@ -732,7 +714,7 @@ async def device_connect(ws: WebSocket) -> None:
                 beat = DeviceHeartbeat.model_validate(data)
                 if beat.device_id != device_uuid or beat.credential_epoch != device.credential_epoch:
                     raise ValueError("heartbeat binding rejected")
-                await app_mod.get_device_repository().heartbeat(device, beat.capabilities)
+                await runtime.get_device_repository().heartbeat(device, beat.capabilities)
                 _sync_worker_health_on_event(
                     "files.list_directory" in beat.capabilities,
                     browser_healthy="browser.open_url" in beat.capabilities,
@@ -743,16 +725,16 @@ async def device_connect(ws: WebSocket) -> None:
                 progress = DeviceTaskProgress.model_validate(data)
                 if progress.device_id != device_uuid:
                     raise ValueError("progress device binding rejected")
-                await app_mod.get_device_repository().accept_progress(device, progress)
+                await runtime.get_device_repository().accept_progress(device, progress)
             elif kind == "device.result":
                 from sunday.device_protocol.contracts import DeviceResultAck
 
                 result = DeviceTaskResult.model_validate(data)
                 if result.device_id != device_uuid:
                     raise ValueError("result device binding rejected")
-                await app_mod.get_device_repository().accept_result(device, result)
-                app_mod._record_live_chain_surface(
-                    task_id=str(getattr(result, "task_id", "") or app_mod._dispatch_task_map.get(str(result.dispatch_id), "")),
+                await runtime.get_device_repository().accept_result(device, result)
+                runtime._record_live_chain_surface(
+                    task_id=str(getattr(result, "task_id", "") or runtime._dispatch_task_map.get(str(result.dispatch_id), "")),
                     correlation_id=str(result.correlation_id),
                     surface="pc_worker_execute",
                     invocation_id=str(result.invocation_id),
@@ -772,15 +754,15 @@ async def device_connect(ws: WebSocket) -> None:
                     result_message_id=result.message_id,
                 )
                 await ws.send_text(ack_msg.model_dump_json())
-                fut = app_mod._pending_device_dispatches.pop(result.dispatch_id, None)
+                fut = runtime._pending_device_dispatches.pop(result.dispatch_id, None)
                 if fut is not None and not fut.done():
                     fut.set_result(result)
             elif kind == "device.reject":
                 reject = DeviceTaskReject.model_validate(data)
                 if reject.device_id != device_uuid:
                     raise ValueError("reject device binding rejected")
-                await app_mod.get_device_repository().accept_reject(device, reject)
-                fut = app_mod._pending_device_dispatches.pop(reject.dispatch_id, None)
+                await runtime.get_device_repository().accept_reject(device, reject)
+                fut = runtime._pending_device_dispatches.pop(reject.dispatch_id, None)
                 if fut is not None and not fut.done():
                     fut.set_result(
                         DeviceTaskResult(
@@ -798,7 +780,7 @@ async def device_connect(ws: WebSocket) -> None:
                 ack = DeviceTaskAck.model_validate(data)
                 if ack.device_id != device_uuid:
                     raise ValueError("ack device binding rejected")
-                await app_mod.get_device_repository().accept_ack(device, ack)
+                await runtime.get_device_repository().accept_ack(device, ack)
             else:
                 raise ValueError(f"unsupported device message: {kind!r}")
     except WebSocketDisconnect:
@@ -807,16 +789,16 @@ async def device_connect(ws: WebSocket) -> None:
         logger.warning("Device channel message rejected: %s", exc)
         await ws.close(code=status.WS_1008_POLICY_VIOLATION)
     finally:
-        async with app_mod._device_connections_lock:
-            is_current_conn = app_mod._device_connections.get(device_uuid) is ws
+        async with runtime._device_connections_lock:
+            is_current_conn = runtime._device_connections.get(device_uuid) is ws
             if is_current_conn:
-                app_mod._device_connections.pop(device_uuid, None)
-                app_mod._device_environments.pop(device_uuid, None)
-            no_devices = len(app_mod._device_connections) == 0
+                runtime._device_connections.pop(device_uuid, None)
+                runtime._device_environments.pop(device_uuid, None)
+            no_devices = len(runtime._device_connections) == 0
         if is_current_conn:
-            for disp_id in [k for k, owner in list(app_mod._pending_device_dispatch_owners.items()) if owner == device_uuid]:
-                app_mod._pending_device_dispatch_owners.pop(disp_id, None)
-                pfut = app_mod._pending_device_dispatches.pop(disp_id, None)
+            for disp_id in [k for k, owner in list(runtime._pending_device_dispatch_owners.items()) if owner == device_uuid]:
+                runtime._pending_device_dispatch_owners.pop(disp_id, None)
+                pfut = runtime._pending_device_dispatches.pop(disp_id, None)
                 if pfut is not None and not pfut.done():
                     pfut.set_exception(RuntimeError(f"Paired device '{device_uuid}' disconnected during execution"))
         if no_devices:

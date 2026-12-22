@@ -1,7 +1,6 @@
 """System status, operating/autonomy modes, and Offline Lock router."""
 from __future__ import annotations
 
-import importlib
 import logging
 import os
 from typing import Any, Dict, Optional
@@ -10,24 +9,20 @@ from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 
 from sunday.core.security import require_auth, require_scope
+from sunday.api import runtime
 
 logger = logging.getLogger("sunday.api.routers.system_modes")
 
 router = APIRouter(tags=["system"])
 
 
-def _app_mod():
-    return importlib.import_module("sunday.api.app")
-
-
 def _get_effective_offline_lock() -> str:
     from sunday.core.network_policy import network_policy
 
-    app_mod = _app_mod()
     durable_state = network_policy.state_store.load()
     if durable_state.offline_lock and durable_state.offline_lock.value == "locked":
         return "locked"
-    return app_mod.settings.offline_lock
+    return runtime.settings.offline_lock
 
 
 def _emit_mode_changed_event(
@@ -37,17 +32,16 @@ def _emit_mode_changed_event(
     reason: Optional[str] = None,
     autonomy_mode: Optional[str] = None,
 ) -> None:
-    app_mod = _app_mod()
     try:
         from sunday.core.events import Event, EventType
 
-        oc = app_mod.get_orchestrator()
+        oc = runtime.get_orchestrator()
         oc.task_manager.publisher.publish(
             Event(
                 type=EventType.MODE_CHANGED,
                 payload={
                     "mode": mode,
-                    "autonomy_mode": autonomy_mode or app_mod.settings.autonomy_mode,
+                    "autonomy_mode": autonomy_mode or runtime.settings.autonomy_mode,
                     "provider": provider,
                     "model": model,
                     "reason": reason,
@@ -63,8 +57,7 @@ def _build_providers_config_status(sync_online: bool = True) -> Dict[str, Any]:
     from sunday.intelligence.model_catalog import HealthStatus
     from sunday.intelligence.providers.openai_compatible import GeminiProvider, NvidiaProvider
 
-    app_mod = _app_mod()
-    gw = app_mod.get_model_gateway()
+    gw = runtime.get_model_gateway()
     effective_lock = _get_effective_offline_lock()
     if sync_online and hasattr(gw, "sync_all_configured_online_providers"):
         gw.sync_all_configured_online_providers()
@@ -267,9 +260,8 @@ def _build_providers_config_status(sync_online: bool = True) -> Dict[str, Any]:
 
 def _resolve_mode_routing_status(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Resolve effective active provider/model for the current operating mode and per-mode routing."""
-    app_mod = _app_mod()
     cfg = cfg or _build_providers_config_status()
-    gw = app_mod.get_model_gateway()
+    gw = runtime.get_model_gateway()
     prefs = gw.preferences
 
     local_catalog = [
@@ -331,7 +323,7 @@ def _resolve_mode_routing_status(cfg: Optional[Dict[str, Any]] = None) -> Dict[s
         elif auto_prov in ready_map:
             auto_mod = ready_map[auto_prov].get("active_model")
 
-    op_mode = str(getattr(app_mod.settings, "operating_mode", "local") or "local").lower()
+    op_mode = str(getattr(runtime.settings, "operating_mode", "local") or "local").lower()
     if op_mode == "local":
         eff_provider, eff_model = local_prov, local_mod
     elif op_mode == "online":
@@ -367,9 +359,8 @@ def _count_by_status(tasks) -> Dict[str, int]:
 
 @router.get("/system/status")
 async def system_status(auth: Any = Depends(require_auth)) -> Dict[str, Any]:
-    app_mod = _app_mod()
-    oc = app_mod.get_orchestrator()
-    acc_str = str(app_mod._account_id(auth))
+    oc = runtime.get_orchestrator()
+    acc_str = str(runtime._account_id(auth))
     tasks = [
         t
         for t in await oc.list()
@@ -388,8 +379,8 @@ async def system_status(auth: Any = Depends(require_auth)) -> Dict[str, Any]:
     cfg = _build_providers_config_status()
     routing_info = _resolve_mode_routing_status(cfg)
     return {
-        "mode": app_mod.settings.operating_mode,
-        "autonomy_mode": app_mod.settings.autonomy_mode,
+        "mode": runtime.settings.operating_mode,
+        "autonomy_mode": runtime.settings.autonomy_mode,
         "offline_lock": _get_effective_offline_lock(),
         "online_ready": cfg["online_ready"],
         "active_provider": routing_info["active_provider"],
@@ -406,12 +397,11 @@ async def system_status(auth: Any = Depends(require_auth)) -> Dict[str, Any]:
 
 @router.get("/system/modes")
 async def get_modes(auth: Any = Depends(require_auth)) -> Dict[str, Any]:
-    app_mod = _app_mod()
     cfg = _build_providers_config_status()
     routing_info = _resolve_mode_routing_status(cfg)
     return {
-        "mode": app_mod.settings.operating_mode,
-        "autonomy_mode": app_mod.settings.autonomy_mode,
+        "mode": runtime.settings.operating_mode,
+        "autonomy_mode": runtime.settings.autonomy_mode,
         "offline_lock": _get_effective_offline_lock(),
         "available_modes": ["local", "online", "auto"],
         "available_autonomy_modes": ["restricted", "full_autonomy"],
@@ -420,13 +410,12 @@ async def get_modes(auth: Any = Depends(require_auth)) -> Dict[str, Any]:
         "active_provider": routing_info["active_provider"],
         "active_model": routing_info["active_model"],
         "mode_routing": routing_info["mode_routing"],
-        "allow_local_browser_egress": getattr(app_mod.settings, "allow_local_browser_egress", False),
+        "allow_local_browser_egress": getattr(runtime.settings, "allow_local_browser_egress", False),
     }
 
 
 @router.put("/system/modes")
 async def put_modes(payload: Dict[str, Any], auth: Any = Depends(require_scope("desktop", "mobile", "admin"))) -> Dict[str, Any]:
-    app_mod = _app_mod()
     mode = payload.get("mode")
     autonomy_mode = payload.get("autonomy_mode")
     offline_lock = payload.get("offline_lock")
@@ -437,19 +426,19 @@ async def put_modes(payload: Dict[str, Any], auth: Any = Depends(require_scope("
     if offline_lock is not None and offline_lock not in {"unlocked", "locked"}:
         return JSONResponse(status_code=400, content={"error": "invalid offline_lock"})
     if autonomy_mode is not None:
-        app_mod.settings.autonomy_mode = autonomy_mode
+        runtime.settings.autonomy_mode = autonomy_mode
         os.environ["SUNDAY_AUTONOMY_MODE"] = autonomy_mode
-        gw = app_mod.get_model_gateway()
+        gw = runtime.get_model_gateway()
         gw_prefs = getattr(gw, "preferences", None)
         _emit_mode_changed_event(
-            mode=app_mod.settings.operating_mode,
+            mode=runtime.settings.operating_mode,
             provider=getattr(gw_prefs, "preferred_provider", None),
             model=getattr(gw_prefs, "preferred_model", None),
             autonomy_mode=autonomy_mode,
         )
     if mode is not None:
-        app_mod.settings.operating_mode = mode
-        gw = app_mod.get_model_gateway()
+        runtime.settings.operating_mode = mode
+        gw = runtime.get_model_gateway()
         if mode == "online":
             gw.preferences.prefer_local = False
             gw.preferences.allow_cloud_fallback = True
@@ -521,7 +510,7 @@ async def put_modes(payload: Dict[str, Any], auth: Any = Depends(require_scope("
             mode=mode,
             provider=gw.preferences.preferred_provider,
             model=gw.preferences.preferred_model,
-            autonomy_mode=app_mod.settings.autonomy_mode,
+            autonomy_mode=runtime.settings.autonomy_mode,
         )
     if offline_lock is not None:
         from sunday.core.network_policy import network_policy
@@ -529,7 +518,7 @@ async def put_modes(payload: Dict[str, Any], auth: Any = Depends(require_scope("
         from sunday.intelligence.modes import OfflineLock
 
         lock_enum = OfflineLock(offline_lock)
-        app_mod.settings.offline_lock = offline_lock
+        runtime.settings.offline_lock = offline_lock
         SocketInterceptor.set_active(lock_enum == OfflineLock.LOCKED)
 
         if lock_enum == OfflineLock.LOCKED and WindowsFirewallManager.is_elevated():
@@ -547,23 +536,23 @@ async def put_modes(payload: Dict[str, Any], auth: Any = Depends(require_scope("
 
     allow_local_browser_egress = payload.get("allow_local_browser_egress")
     if allow_local_browser_egress is not None:
-        app_mod.settings.allow_local_browser_egress = bool(allow_local_browser_egress)
+        runtime.settings.allow_local_browser_egress = bool(allow_local_browser_egress)
         os.environ["SUNDAY_ALLOW_LOCAL_BROWSER_EGRESS"] = "1" if allow_local_browser_egress else "0"
 
-    app_mod._save_runtime_routing_state()
+    runtime._save_runtime_routing_state()
 
     cfg = _build_providers_config_status(sync_online=False)
     routing_info = _resolve_mode_routing_status(cfg)
     return {
-        "mode": app_mod.settings.operating_mode,
-        "autonomy_mode": app_mod.settings.autonomy_mode,
+        "mode": runtime.settings.operating_mode,
+        "autonomy_mode": runtime.settings.autonomy_mode,
         "offline_lock": _get_effective_offline_lock(),
         "available_autonomy_modes": ["restricted", "full_autonomy"],
         "online_ready": cfg["online_ready"],
         "active_provider": routing_info["active_provider"],
         "active_model": routing_info["active_model"],
         "mode_routing": routing_info["mode_routing"],
-        "allow_local_browser_egress": getattr(app_mod.settings, "allow_local_browser_egress", False),
+        "allow_local_browser_egress": getattr(runtime.settings, "allow_local_browser_egress", False),
     }
 
 
@@ -599,9 +588,8 @@ async def set_offline_lock(payload: Dict[str, Any], auth: Any = Depends(require_
     from sunday.core.windows_firewall import SocketInterceptor, WindowsFirewallManager
     from sunday.intelligence.modes import OfflineLock
 
-    app_mod = _app_mod()
     lock_enum = OfflineLock(lock_str)
-    app_mod.settings.offline_lock = lock_str
+    runtime.settings.offline_lock = lock_str
     SocketInterceptor.set_active(lock_enum == OfflineLock.LOCKED)
 
     fw_result = None

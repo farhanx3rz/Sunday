@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import json
 import secrets
+import sqlite3
 import threading
 from typing import Any, Dict, List, Optional
 from uuid import UUID, uuid4
@@ -178,8 +179,8 @@ class ApprovalStore:
                     try:
                         cur.execute("PRAGMA busy_timeout = 5000")
                         cur.execute("PRAGMA journal_mode = WAL")
-                    except Exception as exc:
-                        logger.debug("Ignored error in _set_sqlite_pragmas: %s", exc)
+                    except (sqlite3.Error, OSError) as exc:
+                        logger.warning("Failed to apply SQLite pragmas for approvals store: %s", exc)
                     finally:
                         cur.close()
             self._sync_sessions = sessionmaker(self._sync_engine, expire_on_commit=False)
@@ -198,7 +199,8 @@ class ApprovalStore:
     def _row_to_record(row: Any) -> ProposalApprovalRecord:
         try:
             args = json.loads(row.arguments_json) if row.arguments_json else {}
-        except Exception:
+        except (json.JSONDecodeError, TypeError, ValueError) as exc:
+            logger.warning("Corrupt approval arguments JSON for %s: %s", getattr(row, "approval_id", "unknown"), exc)
             args = {}
         return ProposalApprovalRecord(
             approval_id=UUID(str(row.id)),

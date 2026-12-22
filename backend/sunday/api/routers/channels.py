@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from typing import Any, Dict, Optional
-import importlib
 import json
 from uuid import UUID
 
@@ -13,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sunday.channels import get_channel_gateway
 from sunday.core.security import require_auth, require_scope
 from sunday.devices.push import get_push_service
+from sunday.api import runtime
 
 router = APIRouter(tags=["channels"])
 
@@ -64,8 +64,7 @@ def _account_name(auth: Any) -> str:
 
 
 async def _verify_device_ownership(device_id: str, auth: Any) -> None:
-    app_mod = importlib.import_module("sunday.api.app")
-    repo = app_mod.get_device_repository() if hasattr(app_mod, "get_device_repository") else None
+    repo = runtime.get_device_repository() if hasattr(runtime, "get_device_repository") else None
     if repo is None:
         return
     try:
@@ -73,7 +72,7 @@ async def _verify_device_ownership(device_id: str, auth: Any) -> None:
     except ValueError:
         # Allow synthetic non-UUID device IDs only if no DB record exists or in push unit tests
         return
-    acc_uuid = app_mod._account_id(auth)
+    acc_uuid = runtime._account_id(auth)
     dev = await repo.get_device(dev_uuid)
     if dev is not None and str(dev.account_id) != str(acc_uuid):
         raise HTTPException(status_code=403, detail="Device does not belong to authenticated account")
@@ -204,8 +203,7 @@ async def channel_approval_action(
     payload: ChannelApprovalRequest,
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
-    app_mod = importlib.import_module("sunday.api.app")
-    rt = app_mod.get_tool_executor() if hasattr(app_mod, "get_tool_executor") else None
+    rt = runtime.get_tool_executor() if hasattr(runtime, "get_tool_executor") else None
     store = getattr(rt, "approval_store", None) if rt is not None else None
     if store is None:
         raise HTTPException(status_code=503, detail={"error": "approval_store_unavailable"})
@@ -216,7 +214,7 @@ async def channel_approval_action(
     rec = store.get(app_uuid)
     if rec is None:
         raise HTTPException(status_code=404, detail={"error": "approval_not_found"})
-    acc_str = str(app_mod._account_id(auth))
+    acc_str = str(runtime._account_id(auth))
     if rec.account_id != acc_str and rec.account_id != _account_name(auth):
         raise HTTPException(status_code=403, detail={"error": "approval_account_mismatch"})
 

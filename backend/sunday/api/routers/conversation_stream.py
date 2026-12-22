@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import importlib
 import logging
 from typing import Any
 import uuid
@@ -10,6 +9,7 @@ import uuid
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from sunday.api import conversation_intent, runtime
 from sunday.api.conversation_prompt import (
     ConversationRequest,
     _conversation_prompt,
@@ -27,15 +27,12 @@ from sunday.api.conversation_stream_helpers import (
     _stream_gateway_with_fallback,
     _stream_restricted_refusal,
 )
+from sunday.api.routers import system_modes
 from sunday.core.security import require_auth
 
 logger = logging.getLogger("sunday.api.routers.conversation_stream")
 
 router = APIRouter(tags=["conversation"])
-
-
-def _app_mod():
-    return importlib.import_module("sunday.api.app")
 
 
 @router.post("/conversation/stream")
@@ -45,15 +42,14 @@ async def stream_conversation(
     auth: Any = Depends(require_auth),
 ):
     """Stream a conversation through ModelGateway, or execute tasks when Full Autonomy is enabled."""
-    app_mod = _app_mod()
     try:
-        app_mod._MAIN_EVENT_LOOP = asyncio.get_running_loop()
+        runtime._MAIN_EVENT_LOOP = asyncio.get_running_loop()
     except RuntimeError:
         pass
     if (not payload.message.strip() and not payload.attachments) or len(payload.message) > 4000:
         return JSONResponse(status_code=400, content={"error": "invalid_conversation_message"})
 
-    strict_block = app_mod._strict_local_profile_rejection(
+    strict_block = runtime._strict_local_profile_rejection(
         _routing_classification_text(payload.message, payload.attachments),
         payload.provider,
     )
@@ -64,24 +60,24 @@ async def stream_conversation(
         normalized_attachments = await asyncio.to_thread(
             _normalize_conversation_attachments_sync,
             payload.attachments,
-            allow_ocr=bool(getattr(app_mod.settings, "document_allow_ocr", False)),
-            allow_audio_transcription=bool(getattr(app_mod.settings, "document_allow_audio_transcription", False)),
+            allow_ocr=bool(getattr(runtime.settings, "document_allow_ocr", False)),
+            allow_audio_transcription=bool(getattr(runtime.settings, "document_allow_audio_transcription", False)),
         )
         payload = payload.model_copy(update={"attachments": normalized_attachments})
-        strict_block_post = app_mod._strict_local_profile_rejection(
+        strict_block_post = runtime._strict_local_profile_rejection(
             _routing_classification_text(payload.message, payload.attachments),
             payload.provider,
         )
         if strict_block_post:
             return strict_block_post
 
-    autonomy_mode = str(getattr(app_mod.settings, "autonomy_mode", "restricted") or "restricted").lower()
+    autonomy_mode = str(getattr(runtime.settings, "autonomy_mode", "restricted") or "restricted").lower()
     conversation_id = payload.conversation_id or str(uuid.uuid4())
 
     if _should_bypass_chat_action_classifier(payload):
         is_actionable = False
     else:
-        is_actionable = not payload.attachments and await app_mod._classify_actionable_task_request_in_chat(payload.message)
+        is_actionable = not payload.attachments and await conversation_intent._classify_actionable_task_request_in_chat(payload.message)
 
     if is_actionable:
         if autonomy_mode != "full_autonomy":
@@ -94,7 +90,7 @@ async def stream_conversation(
         if (att.kind == "image" or att.mime_type.startswith("image/")) and att.data_base64
     ][:6]
 
-    gateway = app_mod.get_model_gateway()
+    gateway = runtime.get_model_gateway()
     (
         target_provider,
         target_model,
@@ -107,7 +103,7 @@ async def stream_conversation(
     if err_response is not None or not target_provider:
         return err_response or JSONResponse(status_code=400, content={"error": "unsupported_conversation_model"})
 
-    blocked = app_mod._strict_local_profile_rejection(payload.message, target_provider)
+    blocked = runtime._strict_local_profile_rejection(payload.message, target_provider)
     if blocked:
         return blocked
 
@@ -121,8 +117,8 @@ async def stream_conversation(
         if active_settings.operating_mode == "local":
             return JSONResponse(status_code=403, content={"error": "local_mode_active", "detail": "Switch to ONLINE mode to use an external model."})
 
-    op_mode = str(getattr(app_mod.settings, "operating_mode", "local") or "local").lower()
-    eff_lock = app_mod._get_effective_offline_lock()
+    op_mode = str(getattr(runtime.settings, "operating_mode", "local") or "local").lower()
+    eff_lock = system_modes._get_effective_offline_lock()
     (
         target_provider,
         target_model,
@@ -142,7 +138,7 @@ async def stream_conversation(
         autonomy_mode=autonomy_mode,
     )
 
-    account_uuid = app_mod._account_id(auth)
+    account_uuid = runtime._account_id(auth)
     (
         mem_bridge,
         personal_context,

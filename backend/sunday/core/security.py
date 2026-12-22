@@ -1,6 +1,7 @@
 """Security module for Sunday API authentication and authorization."""
 
 import asyncio
+import binascii
 import hashlib
 import hmac
 import json
@@ -8,6 +9,7 @@ import logging
 import os
 import re
 import secrets
+import sqlite3
 import sys
 import threading
 import time
@@ -22,6 +24,7 @@ import weakref
 from fastapi import Depends, Header, HTTPException, Request, WebSocket, status
 from fastapi.security import APIKeyHeader
 from sqlalchemy import select, update, delete
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -122,8 +125,8 @@ class AuthRateLimiter:
             if isinstance(data, dict):
                 self._failures = {str(k): [float(x) for x in v] for k, v in (data.get("failures") or {}).items() if isinstance(v, list)}
                 self._lockouts = {str(k): float(v) for k, v in (data.get("lockouts") or {}).items()}
-        except Exception as exc:
-            logger.debug("Rate limiter state load skipped: %r", exc)
+        except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
+            logger.warning("Rate limiter state load skipped: %r", exc)
 
     def _save_locked(self) -> None:
         p = self._storage_path()
@@ -134,8 +137,8 @@ class AuthRateLimiter:
             tmp = p.with_suffix(".tmp")
             tmp.write_text(json.dumps({"failures": self._failures, "lockouts": self._lockouts}), encoding="utf-8")
             os.replace(tmp, p)
-        except Exception as exc:
-            logger.debug("Rate limiter state save skipped: %r", exc)
+        except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
+            logger.warning("Rate limiter state save skipped: %r", exc)
 
     def check_rate_limit(self, client_ip: Optional[str]) -> None:
         """Check if client IP is currently locked out.
@@ -344,7 +347,7 @@ class TokenStore:
                             await conn.run_sync(Base.metadata.create_all)
                         self._db_initialized = True
                         return
-                    except Exception as exc:
+                    except (SQLAlchemyError, sqlite3.Error, OSError, RuntimeError) as exc:
                         last_exc = exc
                         err_msg = str(exc).lower()
                         # Concurrent DDL can abort create_all partway through; retry with checkfirst=True
@@ -375,7 +378,7 @@ class TokenStore:
         for attempt in range(2):
             try:
                 return await operation()
-            except Exception as exc:
+            except (SQLAlchemyError, sqlite3.Error, OSError, RuntimeError) as exc:
                 if attempt == 0 and self._is_missing_relation_error(exc):
                     logger.warning("Missing relation detected during auth operation; forcing schema re-init: %s", exc)
                     await self.init_db(force=True)
@@ -938,7 +941,7 @@ class PairingCodeManager:
                             expires_at=expires_dt,
                             consumed=False,
                         ))
-            except Exception as exc:
+            except (SQLAlchemyError, sqlite3.Error, OSError, RuntimeError) as exc:
                 logger.error("Failed to persist pairing code: %s", exc)
                 raise DatabaseAuthError(f"Pairing code persistence failed: {exc}") from exc
 
@@ -1027,7 +1030,7 @@ class PairingCodeManager:
 
             except HTTPException:
                 raise
-            except Exception as exc:
+            except (SQLAlchemyError, sqlite3.Error, OSError, RuntimeError) as exc:
                 logger.error("Pairing code redemption DB error: %s", exc)
                 raise DatabaseAuthError(f"Pairing code validation failed: {exc}") from exc
 
@@ -1418,7 +1421,7 @@ class PasswordAuthManager:
                 if isinstance(data, dict) and data.get("salt_hex") and data.get("hash_hex"):
                     self._memory_record = data
                     return data
-            except Exception as exc:
+            except (OSError, json.JSONDecodeError, ValueError) as exc:
                 logger.warning("Failed to read stored Sunday password file: %s", exc)
         return None
 
@@ -1478,8 +1481,8 @@ class PasswordAuthManager:
                 ).hex()
                 if hmac.compare_digest(derived_hex, expected_hex):
                     return True
-            except Exception as exc:
-                logger.debug("Ignored error in verify_password: %s", exc)
+            except (ValueError, TypeError, binascii.Error) as exc:
+                logger.warning("Password verification failed due to invalid stored record: %s", exc)
         env_pw = os.environ.get("SUNDAY_MASTER_PASSWORD", "").strip()
         if env_pw and hmac.compare_digest(clean, env_pw):
             return True

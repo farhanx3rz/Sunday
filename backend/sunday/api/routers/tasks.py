@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import importlib
 import os
 from typing import Any, Dict, Optional
 import uuid
@@ -12,13 +11,11 @@ from fastapi.responses import JSONResponse
 
 from sunday.core.security import require_auth
 import logging
+from sunday.api import conversation_stream_helpers
+from sunday.api import runtime
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["tasks"])
-
-
-def _app_mod():
-    return importlib.import_module("sunday.api.app")
 
 
 def _task_belongs_to_account(task: Any, account_id: uuid.UUID) -> bool:
@@ -31,28 +28,27 @@ def _task_belongs_to_account(task: Any, account_id: uuid.UUID) -> bool:
 
 @router.post("/tasks")
 async def create_task(payload: Dict[str, Any], auth: Any = Depends(require_auth)) -> Dict[str, Any]:
-    app_mod = _app_mod()
     from sunday.core.task_models import TaskCreate, TaskType
 
     user_request = payload.get("user_request")
     if not user_request or not isinstance(user_request, str):
         return JSONResponse(status_code=400, content={"error": "user_request is required"})
-    blocked = app_mod._strict_local_profile_rejection(user_request, payload.get("provider"))
+    blocked = runtime._strict_local_profile_rejection(user_request, payload.get("provider"))
     if blocked:
         return blocked
     task_type = payload.get("task_type", "unknown")
-    oc = app_mod.get_orchestrator()
+    oc = runtime.get_orchestrator()
     try:
         tt = TaskType(task_type)
     except ValueError:
         tt = TaskType.UNKNOWN
 
-    acc_uuid = app_mod._account_id(auth)
-    dev_uuid = await app_mod._ensure_local_worker_bound_to_account(acc_uuid)
-    device_env = app_mod.get_device_environment(dev_uuid)
+    acc_uuid = runtime._account_id(auth)
+    dev_uuid = await runtime._ensure_local_worker_bound_to_account(acc_uuid)
+    device_env = runtime.get_device_environment(dev_uuid)
     from sunday.intelligence.modes import get_all_system_roots
 
-    autonomy_mode = str(getattr(app_mod.settings, "autonomy_mode", "restricted") or "restricted").lower()
+    autonomy_mode = str(getattr(runtime.settings, "autonomy_mode", "restricted") or "restricted").lower()
     if autonomy_mode == "full_autonomy":
         approved_roots = get_all_system_roots(os.getcwd(), device_environment=device_env)
     else:
@@ -66,12 +62,12 @@ async def create_task(payload: Dict[str, Any], auth: Any = Depends(require_auth)
         "approved_roots": approved_roots,
         "allowed_roots": approved_roots,
         "autonomy_mode": autonomy_mode,
-        "operating_mode": str(getattr(app_mod.settings, "operating_mode", "local") or "local").lower(),
+        "operating_mode": str(getattr(runtime.settings, "operating_mode", "local") or "local").lower(),
     }
 
     task = await oc.submit(TaskCreate(user_request=user_request, task_type=tt, metadata=task_metadata))
     chain_corr_id = str(payload.get("correlation_id") or task.id)
-    app_mod._record_live_chain_surface(
+    runtime._record_live_chain_surface(
         task_id=str(task.id),
         correlation_id=chain_corr_id,
         surface="mobile_submit",
@@ -86,7 +82,7 @@ async def create_task(payload: Dict[str, Any], auth: Any = Depends(require_auth)
             turn_model = f"{autonomy_mode} ({task_metadata['operating_mode']})"
 
             async def _run_mobile_task(task_uuid: uuid.UUID) -> None:
-                app_mod._emit_ws_raw(
+                runtime._emit_ws_raw(
                     acc_uuid,
                     "conversation.turn",
                     str(task_uuid),
@@ -110,23 +106,23 @@ async def create_task(payload: Dict[str, Any], auth: Any = Depends(require_auth)
                 final_task = await oc.get(task_uuid) or task
                 raw_status = getattr(final_task, "status", "unknown")
                 status_val = str(getattr(raw_status, "value", raw_status))
-                reply_text = app_mod._format_chat_task_execution_reply(final_task)
+                reply_text = conversation_stream_helpers._format_chat_task_execution_reply(final_task)
                 verified_ok = status_val.lower() in {"completed", "succeeded", "done"}
-                app_mod._record_live_chain_surface(
+                runtime._record_live_chain_surface(
                     task_id=str(task_uuid),
                     correlation_id=chain_corr_id,
                     surface="external_verify",
                     payload={"passed": verified_ok, "status": status_val},
                     account_id=str(acc_uuid),
                 )
-                app_mod._record_live_chain_surface(
+                runtime._record_live_chain_surface(
                     task_id=str(task_uuid),
                     correlation_id=chain_corr_id,
                     surface="memory_write",
                     payload={"conversation_id": str(task_uuid), "status": status_val},
                     account_id=str(acc_uuid),
                 )
-                app_mod._emit_ws_raw(
+                runtime._emit_ws_raw(
                     acc_uuid,
                     "conversation.turn",
                     str(task_uuid),
@@ -141,7 +137,7 @@ async def create_task(payload: Dict[str, Any], auth: Any = Depends(require_auth)
                         "provider": "sunday-orchestrator",
                     },
                 )
-                mem_bridge = app_mod.get_memory_bridge() if hasattr(app_mod, "get_memory_bridge") else None
+                mem_bridge = runtime.get_memory_bridge() if hasattr(runtime, "get_memory_bridge") else None
                 if mem_bridge is not None and user_request.strip():
                     asyncio.create_task(
                         mem_bridge.process_conversation_turn_async(
@@ -157,17 +153,16 @@ async def create_task(payload: Dict[str, Any], auth: Any = Depends(require_auth)
         else:
             asyncio.create_task(oc.execute(t_uuid))
 
-    return app_mod._task_to_dict(task)
+    return runtime._task_to_dict(task)
 
 
 @router.get("/tasks")
 async def list_tasks(auth: Any = Depends(require_auth)) -> Dict[str, Any]:
-    app_mod = _app_mod()
 
-    acc_uuid = app_mod._account_id(auth)
-    oc = app_mod.get_orchestrator()
+    acc_uuid = runtime._account_id(auth)
+    oc = runtime.get_orchestrator()
     tasks = [t for t in await oc.list() if _task_belongs_to_account(t, acc_uuid)]
-    return {"tasks": [app_mod._task_to_dict(t) for t in tasks]}
+    return {"tasks": [runtime._task_to_dict(t) for t in tasks]}
 
 
 @router.delete("/tasks/past-logs")
@@ -175,10 +170,9 @@ async def delete_past_task_logs(
     include_approvals: bool = False,
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
-    app_mod = _app_mod()
 
-    acc_uuid = app_mod._account_id(auth)
-    oc = app_mod.get_orchestrator()
+    acc_uuid = runtime._account_id(auth)
+    oc = runtime.get_orchestrator()
     tasks = [t for t in await oc.list() if _task_belongs_to_account(t, acc_uuid)]
     active_keep = {"running", "verifying", "queued", "planning"}
     if not include_approvals:
@@ -204,8 +198,8 @@ async def delete_past_task_logs(
             for tid in ids_to_delete:
                 if await oc.delete(tid):
                     deleted += 1
-    if deleted > 0 and hasattr(app_mod, "_emit_ws_raw"):
-        app_mod._emit_ws_raw(
+    if deleted > 0 and hasattr(runtime, "_emit_ws_raw"):
+        runtime._emit_ws_raw(
             acc_uuid,
             "task.past_logs_cleared",
             None,
@@ -216,10 +210,9 @@ async def delete_past_task_logs(
 
 @router.get("/tasks/{task_id}")
 async def get_task(task_id: str, auth: Any = Depends(require_auth)) -> Dict[str, Any]:
-    app_mod = _app_mod()
 
-    acc_uuid = app_mod._account_id(auth)
-    oc = app_mod.get_orchestrator()
+    acc_uuid = runtime._account_id(auth)
+    oc = runtime.get_orchestrator()
     try:
         uid = uuid.UUID(task_id)
     except ValueError:
@@ -230,22 +223,21 @@ async def get_task(task_id: str, auth: Any = Depends(require_auth)) -> Dict[str,
     raw_st = getattr(task, "status", "")
     st_val = str(getattr(raw_st, "value", raw_st)).lower()
     if st_val in {"completed", "failed", "succeeded", "done"}:
-        app_mod._record_live_chain_surface(
+        runtime._record_live_chain_surface(
             task_id=str(uid),
             correlation_id=str(uid),
             surface="mobile_read",
             payload={"status": st_val},
             account_id=str(acc_uuid),
         )
-    return app_mod._task_to_dict(task)
+    return runtime._task_to_dict(task)
 
 
 @router.delete("/tasks/{task_id}")
 async def delete_task(task_id: str, auth: Any = Depends(require_auth)) -> Dict[str, Any]:
-    app_mod = _app_mod()
 
-    acc_uuid = app_mod._account_id(auth)
-    oc = app_mod.get_orchestrator()
+    acc_uuid = runtime._account_id(auth)
+    oc = runtime.get_orchestrator()
     try:
         uid = uuid.UUID(task_id)
     except ValueError:
@@ -258,21 +250,20 @@ async def delete_task(task_id: str, auth: Any = Depends(require_auth)) -> Dict[s
     if st in {"running", "verifying"}:
         return JSONResponse(status_code=409, content={"error": "cannot delete active running task; cancel it first"})
     deleted = await oc.delete(uid)
-    if deleted and hasattr(app_mod, "_emit_ws_raw"):
-        app_mod._emit_ws_raw(acc_uuid, "task.deleted", str(uid), {"task_id": str(uid)})
+    if deleted and hasattr(runtime, "_emit_ws_raw"):
+        runtime._emit_ws_raw(acc_uuid, "task.deleted", str(uid), {"task_id": str(uid)})
     return {"deleted": bool(deleted), "task_id": str(uid)}
 
 
 @router.post("/tasks/{task_id}/cancel")
 async def cancel_task(task_id: str, auth: Any = Depends(require_auth)) -> Dict[str, Any]:
-    app_mod = _app_mod()
 
-    acc_uuid = app_mod._account_id(auth)
+    acc_uuid = runtime._account_id(auth)
     try:
         uid = uuid.UUID(task_id)
     except ValueError:
         return JSONResponse(status_code=400, content={"error": "invalid task_id"})
-    oc = app_mod.get_orchestrator()
+    oc = runtime.get_orchestrator()
     existing = await oc.get(uid)
     if existing is None or not _task_belongs_to_account(existing, acc_uuid):
         return JSONResponse(status_code=404, content={"error": "task not found"})
@@ -282,19 +273,18 @@ async def cancel_task(task_id: str, auth: Any = Depends(require_auth)) -> Dict[s
         return JSONResponse(status_code=404, content={"error": "task not found"})
     except ValueError as exc:
         return JSONResponse(status_code=400, content={"error": str(exc)})
-    return app_mod._task_to_dict(task)
+    return runtime._task_to_dict(task)
 
 
 @router.post("/tasks/{task_id}/pause")
 async def pause_task(task_id: str, auth: Any = Depends(require_auth)) -> Dict[str, Any]:
-    app_mod = _app_mod()
 
-    acc_uuid = app_mod._account_id(auth)
+    acc_uuid = runtime._account_id(auth)
     try:
         uid = uuid.UUID(task_id)
     except ValueError:
         return JSONResponse(status_code=400, content={"error": "invalid task_id"})
-    oc = app_mod.get_orchestrator()
+    oc = runtime.get_orchestrator()
     existing = await oc.get(uid)
     if existing is None or not _task_belongs_to_account(existing, acc_uuid):
         return JSONResponse(status_code=404, content={"error": "task not found"})
@@ -304,19 +294,18 @@ async def pause_task(task_id: str, auth: Any = Depends(require_auth)) -> Dict[st
         return JSONResponse(status_code=404, content={"error": "task not found"})
     except ValueError as exc:
         return JSONResponse(status_code=400, content={"error": str(exc)})
-    return app_mod._task_to_dict(task)
+    return runtime._task_to_dict(task)
 
 
 @router.post("/tasks/{task_id}/resume")
 async def resume_task(task_id: str, auth: Any = Depends(require_auth)) -> Dict[str, Any]:
-    app_mod = _app_mod()
 
-    acc_uuid = app_mod._account_id(auth)
+    acc_uuid = runtime._account_id(auth)
     try:
         uid = uuid.UUID(task_id)
     except ValueError:
         return JSONResponse(status_code=400, content={"error": "invalid task_id"})
-    oc = app_mod.get_orchestrator()
+    oc = runtime.get_orchestrator()
     existing = await oc.get(uid)
     if existing is None or not _task_belongs_to_account(existing, acc_uuid):
         return JSONResponse(status_code=404, content={"error": "task not found"})
@@ -326,19 +315,18 @@ async def resume_task(task_id: str, auth: Any = Depends(require_auth)) -> Dict[s
         return JSONResponse(status_code=404, content={"error": "task not found"})
     except ValueError as exc:
         return JSONResponse(status_code=400, content={"error": str(exc)})
-    return app_mod._task_to_dict(task)
+    return runtime._task_to_dict(task)
 
 
 @router.get("/tasks/{task_id}/plan")
 async def get_task_plan(task_id: str, auth: Any = Depends(require_auth)) -> Dict[str, Any]:
-    app_mod = _app_mod()
 
-    acc_uuid = app_mod._account_id(auth)
+    acc_uuid = runtime._account_id(auth)
     try:
         uid = uuid.UUID(task_id)
     except ValueError:
         return JSONResponse(status_code=400, content={"error": "invalid task_id"})
-    oc = app_mod.get_orchestrator()
+    oc = runtime.get_orchestrator()
     task = await oc.get(uid)
     if task is None or not _task_belongs_to_account(task, acc_uuid):
         return JSONResponse(status_code=404, content={"error": "task not found"})
@@ -354,18 +342,17 @@ async def get_task_plan(task_id: str, auth: Any = Depends(require_auth)) -> Dict
 
 @router.get("/tasks/{task_id}/steps")
 async def get_task_steps(task_id: str, auth: Any = Depends(require_auth)) -> Dict[str, Any]:
-    app_mod = _app_mod()
 
-    acc_uuid = app_mod._account_id(auth)
+    acc_uuid = runtime._account_id(auth)
     try:
         uid = uuid.UUID(task_id)
     except ValueError:
         return JSONResponse(status_code=400, content={"error": "invalid task_id"})
-    oc = app_mod.get_orchestrator()
+    oc = runtime.get_orchestrator()
     task = await oc.get(uid)
     if task is None or not _task_belongs_to_account(task, acc_uuid):
         return JSONResponse(status_code=404, content={"error": "task not found"})
-    rt = app_mod.get_tool_executor()
+    rt = runtime.get_tool_executor()
     invocations = [inv.model_dump(mode="json") for inv in await rt.list_invocations_async(uid)]
     return {
         "task_id": str(task.id),
@@ -377,18 +364,17 @@ async def get_task_steps(task_id: str, auth: Any = Depends(require_auth)) -> Dic
 
 @router.get("/tasks/{task_id}/approvals")
 async def list_task_approvals(task_id: str, auth: Any = Depends(require_auth)) -> Dict[str, Any]:
-    app_mod = _app_mod()
 
-    acc_uuid = app_mod._account_id(auth)
+    acc_uuid = runtime._account_id(auth)
     try:
         uid = uuid.UUID(task_id)
     except ValueError:
         return JSONResponse(status_code=400, content={"error": "invalid task_id"})
-    oc = app_mod.get_orchestrator()
+    oc = runtime.get_orchestrator()
     task = await oc.get(uid)
     if task is None or not _task_belongs_to_account(task, acc_uuid):
         return JSONResponse(status_code=404, content={"error": "task not found"})
-    rt = app_mod.get_tool_executor()
+    rt = runtime.get_tool_executor()
     from sunday.security.approvals import describe_proposal_for_human
 
     records = []
@@ -406,20 +392,19 @@ async def batch_decide_task_approvals(
     payload: Dict[str, Any],
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
-    app_mod = _app_mod()
-    acc_uuid = app_mod._account_id(auth)
+    acc_uuid = runtime._account_id(auth)
     try:
         t_uid = uuid.UUID(task_id)
     except ValueError:
         return JSONResponse(status_code=400, content={"error": "invalid task_id"})
-    oc = app_mod.get_orchestrator()
+    oc = runtime.get_orchestrator()
     existing = await oc.get(t_uid)
     if existing is None or not _task_belongs_to_account(existing, acc_uuid):
         return JSONResponse(status_code=404, content={"error": "task not found"})
 
     from sunday.security.approvals import compute_bound_proposal_hash, compute_canonical_proposal_hash
 
-    rt = app_mod.get_tool_executor()
+    rt = runtime.get_tool_executor()
     approval_store = getattr(rt, "approval_store", None) or getattr(oc, "approval_store", None)
 
     actor = str(payload.get("actor") or getattr(auth, "token_name", None) or getattr(auth, "name", "operator"))
@@ -496,7 +481,7 @@ async def batch_decide_task_approvals(
                 )
         except Exception as exc:
             results.append({"approval_id": str(raw_id), "ok": False, "error": str(exc)})
-    return {"task": app_mod._task_to_dict(latest_task), "results": results}
+    return {"task": runtime._task_to_dict(latest_task), "results": results}
 
 
 @router.post("/tasks/{task_id}/approvals/{approval_id}/approve")
@@ -506,15 +491,14 @@ async def approve_task_proposal(
     payload: Optional[Dict[str, Any]] = None,
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
-    app_mod = _app_mod()
 
-    acc_uuid = app_mod._account_id(auth)
+    acc_uuid = runtime._account_id(auth)
     try:
         t_uid = uuid.UUID(task_id)
         a_uid = uuid.UUID(approval_id)
     except ValueError:
         return JSONResponse(status_code=400, content={"error": "invalid task_id or approval_id"})
-    oc = app_mod.get_orchestrator()
+    oc = runtime.get_orchestrator()
     existing = await oc.get(t_uid)
     if existing is None or not _task_belongs_to_account(existing, acc_uuid):
         return JSONResponse(status_code=404, content={"error": "task or approval not found"})
@@ -527,7 +511,7 @@ async def approve_task_proposal(
     except Exception as exc:
         return JSONResponse(status_code=400, content={"error": str(exc)})
     return {
-        "task": app_mod._task_to_dict(task),
+        "task": runtime._task_to_dict(task),
         "approval": rec.model_dump(mode="json"),
     }
 
@@ -539,15 +523,14 @@ async def reject_task_proposal(
     payload: Optional[Dict[str, Any]] = None,
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
-    app_mod = _app_mod()
 
-    acc_uuid = app_mod._account_id(auth)
+    acc_uuid = runtime._account_id(auth)
     try:
         t_uid = uuid.UUID(task_id)
         a_uid = uuid.UUID(approval_id)
     except ValueError:
         return JSONResponse(status_code=400, content={"error": "invalid task_id or approval_id"})
-    oc = app_mod.get_orchestrator()
+    oc = runtime.get_orchestrator()
     existing = await oc.get(t_uid)
     if existing is None or not _task_belongs_to_account(existing, acc_uuid):
         return JSONResponse(status_code=404, content={"error": "task or approval not found"})
@@ -562,6 +545,6 @@ async def reject_task_proposal(
     except Exception as exc:
         return JSONResponse(status_code=400, content={"error": str(exc)})
     return {
-        "task": app_mod._task_to_dict(task),
+        "task": runtime._task_to_dict(task),
         "approval": rec.model_dump(mode="json"),
     }
