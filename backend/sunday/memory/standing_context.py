@@ -9,6 +9,8 @@ import json
 import os
 import threading
 from typing import Any, Deque, Dict, List, Optional
+import logging
+logger = logging.getLogger(__name__)
 
 
 class StandingContextLedger:
@@ -117,8 +119,8 @@ class LearnedHowToStore:
                 data = json.load(handle)
             if isinstance(data, dict):
                 self._items = data
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in _ensure_loaded_locked: %s", exc)
 
     def _save_locked(self) -> None:
         path = self._active_path()
@@ -127,8 +129,8 @@ class LearnedHowToStore:
         try:
             with open(path, "w", encoding="utf-8") as handle:
                 json.dump(self._items, handle, indent=2)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in _save_locked: %s", exc)
 
     def record(self, topic: str, instructions: str, *, tags: Optional[List[str]] = None) -> Dict[str, Any]:
         clean_topic = " ".join((topic or "").split()).strip()

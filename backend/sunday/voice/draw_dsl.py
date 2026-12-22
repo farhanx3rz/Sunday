@@ -7,6 +7,8 @@ import json
 import math
 import re
 from typing import Any, Dict, List, Optional
+import logging
+logger = logging.getLogger(__name__)
 
 
 SUPPORTED_DRAW_OPS = frozenset({
@@ -185,8 +187,8 @@ def _parse_draw_payload(raw_body: str) -> List[Dict[str, Any]]:
                 ops.append(_normalize_draw_op(item))
         if ops:
             return ops
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Ignored error in _parse_draw_payload: %s", exc)
 
     # Hybrid <<<DRAW {"op":"figure3d",...}\n<js code> >>> support
     lines = text.splitlines()
@@ -203,8 +205,8 @@ def _parse_draw_payload(raw_body: str) -> List[Dict[str, Any]]:
                         hdr = dict(hdr)
                         hdr["code"] = body_code
                         return [_normalize_draw_op(hdr)]
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in _parse_draw_payload: %s", exc)
 
     # Fallback: line-by-line JSON objects inside <<<DRAW ... >>>
     for line in lines:
@@ -241,8 +243,8 @@ def _split_figure3d_header_and_body(raw_content: str) -> tuple[str, str]:
                         val = hdr_obj[k]
                         header_parts.append(f'{k}="{val}"' if isinstance(val, str) else f"{k}={val}")
                 rest = "" if first_nl == -1 else stripped_rest[first_nl + 1 :]
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in _split_figure3d_header_and_body: %s", exc)
     return " ".join(header_parts), rest
 
 
@@ -275,8 +277,8 @@ def _parse_figure3d_block(header: str, body: str) -> Optional[Dict[str, Any]]:
         elif key in ("x", "y", "w", "h", "line"):
             try:
                 op_obj[key] = int(float(val))
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in _parse_figure3d_block: %s", exc)
     return op_obj
 
 
@@ -464,8 +466,8 @@ def snap_draw_op_to_screen_context(
             from sunday.desktop.context_harvester import normalize_screen_ctx_to_canvas_space
 
             normalize_screen_ctx_to_canvas_space(screen_ctx)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in snap_draw_op_to_screen_context: %s", exc)
 
     hl_items = list(screen_ctx.get("highlighted_items") or [])
     src_items = screen_ctx.get("main_content_items") or screen_ctx.get("ocr_items") or []

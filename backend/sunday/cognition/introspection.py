@@ -12,6 +12,8 @@ from typing import Any, Dict, List, Optional
 
 from sunday.cognition.capability_registry import CapabilityChangeRecord, CapabilityRegistry
 from sunday.cognition.self_model import SelfModel
+import logging
+logger = logging.getLogger(__name__)
 
 
 class IntrospectionEngine:
@@ -263,8 +265,8 @@ class IntrospectionEngine:
                         f"brier={cal.get('brier_score', 0.0)}, ece={cal.get('ece', 0.0)}, "
                         f"regime_change={cal.get('regime_change_detected', False)}"
                     )
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Ignored error in answer: %s", exc)
             tested = [c for c in self_model.capabilities if c.competence.sample_count > 0]
             if tested:
                 lines.append("- **Measured Capability Competence:**")

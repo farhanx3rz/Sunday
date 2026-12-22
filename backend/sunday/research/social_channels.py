@@ -246,8 +246,8 @@ async def github_read(target: str, *, path: Optional[str] = None, max_chars: int
             )
             if isinstance(raw_comments, list):
                 comments = raw_comments
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in github_read: %s", exc)
 
         lines = [
             f"### GitHub #{num}: {issue.get('title', '')}",

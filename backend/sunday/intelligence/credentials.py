@@ -20,6 +20,8 @@ from typing import Any, Dict, List, Optional, Tuple
 from cryptography.fernet import Fernet, InvalidToken
 
 from sunday.core import config
+import logging
+logger = logging.getLogger(__name__)
 
 
 def _normalize_provider(provider_name: str) -> str:
@@ -191,8 +193,8 @@ class EncryptedCredentialStore:
                     new_key = base64.urlsafe_b64encode(_secrets.token_bytes(32)).decode("utf-8")
                     keyring.set_password(cls._CRED_TARGET, "sunday-vault", new_key)
                     return new_key.encode("utf-8")
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in _get_or_create_os_keystore_master_key: %s", exc)
         import shutil
         import subprocess
 
@@ -217,8 +219,8 @@ class EncryptedCredentialStore:
                     )
                     if add.returncode == 0:
                         return new_key.encode("utf-8")
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in _get_or_create_os_keystore_master_key: %s", exc)
         return None
 
     @classmethod

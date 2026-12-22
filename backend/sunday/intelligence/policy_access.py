@@ -17,6 +17,8 @@ from .providers.ollama import OllamaProvider
 from .router import OfflineLockBlockedError, PrivacyPolicyViolationError, RoutingDecision
 from .task_classifier import PrivacyLevel, TaskClassifier, TaskRequirement
 from .traces import RoutingTraceRecord
+import logging
+logger = logging.getLogger(__name__)
 
 
 class ModelGatewayPolicyMixin:
@@ -194,8 +196,8 @@ class ModelGatewayPolicyMixin:
         ):
             try:
                 await self.discover_models_async("ollama")
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in _resolve_target_model_for_provider: %s", exc)
             candidates = [
                 m
                 for m in self.catalog.list_by_provider(target_provider)

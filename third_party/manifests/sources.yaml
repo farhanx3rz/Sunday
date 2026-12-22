@@ -285,10 +285,9 @@ sources:
     license_file: "third_party/licenses/LICENSE-GUIActor.txt"
     evaluated_components:
       - "box_overlap_and_overlay_utils"
-      - "vendored_pointer_model_reference"
     decision: "SELECTIVE_HELPERS_ONLY"
     provenance_status: "VERIFIED_UPSTREAM"
-    rationale: "Formally registered provenance for third_party/GUI-Actor/ per Blueprint Section 1.2 & 6C. Ported pure-Python do_boxes_overlap and diagnostic bbox/point overlay utilities into backend/sunday/vision/coordinates.py. CUDA PyTorch pointer head remains excluded from production defaults."
+    rationale: "Ported pure-Python do_boxes_overlap and diagnostic bbox/point overlay utilities into backend/sunday/vision/coordinates.py. Unused vendored third_party/GUI-Actor/ tree and CUDA PyTorch pointer head were removed."
 
   - id: "markitdown"
     name: "Microsoft MarkItDown"

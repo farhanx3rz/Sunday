@@ -10,6 +10,8 @@ from sqlalchemy.orm import DeclarativeBase
 from sqlalchemy.pool import NullPool
 
 from sunday.core.config import settings
+import logging
+logger = logging.getLogger(__name__)
 
 
 def configure_sqlite_engine(engine: object) -> None:
@@ -53,8 +55,8 @@ def reset_engine() -> None:
             sync_eng = getattr(old_engine, "sync_engine", None)
             if sync_eng is not None:
                 sync_eng.dispose()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in reset_engine: %s", exc)
 
 
 def init_engine(database_url: Optional[str] = None) -> None:

@@ -8,6 +8,8 @@ from typing import Any, List, Set, Union
 
 from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+import logging
+logger = logging.getLogger(__name__)
 
 
 class Settings(BaseSettings):
@@ -165,8 +167,8 @@ class Settings(BaseSettings):
                 try:
                     loaded = json.loads(s)
                     return set(loaded) if isinstance(loaded, list) else {str(loaded)}
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Ignored error in _parse_allowed_hosts: %s", exc)
             return {item.strip() for item in s.split(",") if item.strip()}
         return set()
 
@@ -327,8 +329,8 @@ def _try_os_keystore_secret(target: str, account: str, *, create: bool = True) -
                 generated = secrets.token_hex(32)
                 keyring.set_password(target, account, generated)
                 return generated
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Ignored error in _try_os_keystore_secret: %s", exc)
     import shutil
     import subprocess
 
@@ -353,8 +355,8 @@ def _try_os_keystore_secret(target: str, account: str, *, create: bool = True) -
                 )
                 if add.returncode == 0:
                     return generated
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in _try_os_keystore_secret: %s", exc)
     return None
 
 

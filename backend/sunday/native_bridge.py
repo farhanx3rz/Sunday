@@ -130,8 +130,8 @@ def _take_json(lib: Any, ptr: Any) -> Optional[Dict[str, Any]]:
     finally:
         try:
             lib.sunday_free_str(ptr)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in _take_json: %s", exc)
 
 
 def is_native_available() -> bool:

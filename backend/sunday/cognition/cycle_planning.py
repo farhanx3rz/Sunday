@@ -558,7 +558,7 @@ class CyclePlanningMixin:
                     req_fields.append(hint or fname)
                 else:
                     opt_fields.append(hint or fname)
-            key_opt_priority = ("cwd", "overwrite", "title_contains", "process_name", "mode", "recursive", "pattern")
+            key_opt_priority = ("cwd", "overwrite", "title_contains", "process_name", "mode", "recursive", "pattern", "device", "command", "app", "tool_id", "enabled")
             surfaced_opts = [
                 f for f in opt_fields
                 if f.split("[", 1)[0] in key_opt_priority or "[" in f
@@ -860,8 +860,8 @@ class CyclePlanningMixin:
                         step_ctx["approval_id"] = str(rec.approval_id)
                         step_ctx["approval_receipt"] = rec.approval_receipt
                         break
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in _build_step_policy_context: %s", exc)
         return step_ctx
 
     @staticmethod

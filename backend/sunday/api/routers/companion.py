@@ -24,6 +24,8 @@ from sunday.desktop.scroll_and_stale_tracker import get_scroll_and_stale_tracker
 from sunday.memory.standing_context import get_companion_context_bridge, get_learned_howtos
 from sunday.memory.user_model import get_dialectic_user_model
 from sunday.proactive import get_proactive_coordinator
+import logging
+logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["companion"])
 
@@ -37,8 +39,8 @@ def _emit_canvas_ws(account_id: Any, event_type: str, payload: Dict[str, Any]) -
     if hasattr(app_mod, "_emit_ws_raw"):
         try:
             app_mod._emit_ws_raw(account_id, event_type, None, payload)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in _emit_canvas_ws: %s", exc)
 
 
 @router.get("/companion/desktop-health")
@@ -126,8 +128,8 @@ async def snapshot_companion_selection(
     res = snapshot_highlighted_selection(allow_clipboard_fallback=False)
     try:
         prewarm_screen_context(force=True)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Ignored error in snapshot_companion_selection: %s", exc)
     txt = str(res.get("text") or "").strip()
     return {"captured": bool(txt), "length": len(txt), "source": res.get("source", "none")}
 
@@ -415,8 +417,8 @@ async def get_companion_reference_image(
                     safe_q = _re.sub(r"[^a-zA-Z0-9_-]+", "_", query)[:40].strip("_") or "ref"
                     ext = "png" if "png" in ctype else "webp" if "webp" in ctype else "jpg"
                     (debug_dir / f"{ts}_ref_{safe_q}.{ext}").write_bytes(img_resp.content)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in get_companion_reference_image: %s", exc)
             return out
     except Exception:
         return {"data_uri": None, "title": query, "source": "none"}
@@ -556,8 +558,8 @@ async def refine_companion_figure3d(
         if mode == OperatingMode.LOCAL or lock != OfflineLock.UNLOCKED:
             _log.info("[refine_figure3d] id=%s model=%s refined=%s reason=%s", payload.id, None, False, "vision_unavailable")
             return {"ok": True, "refined": False, "reason": "vision_unavailable"}
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Ignored error in refine_companion_figure3d: %s", exc)
 
     if not hasattr(gateway, "credential_resolver") or not gateway.credential_resolver.has_api_key("gemini"):
         _log.info("[refine_figure3d] id=%s model=%s refined=%s reason=%s", payload.id, None, False, "vision_unavailable")
@@ -707,8 +709,8 @@ async def prompt_walkthrough_scroll_permission(
                 float(payload.listen_seconds),
                 conversation_active=True,
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in prompt_walkthrough_scroll_permission: %s", exc)
     return {"ok": True, **state}
 
 
@@ -730,8 +732,8 @@ async def resolve_walkthrough_scroll_permission(
             from sunday.desktop.fast_actor import get_host_wake_monitor
 
             get_host_wake_monitor().deactivate_listening()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in resolve_walkthrough_scroll_permission: %s", exc)
     return {"ok": True, **state}
 
 
@@ -972,8 +974,8 @@ def _auth_account_id(auth: Any) -> str:
     if hasattr(app_mod, "_account_id"):
         try:
             return str(app_mod._account_id(auth))
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in _auth_account_id: %s", exc)
     if isinstance(auth, dict):
         return str(auth.get("account_id") or auth.get("sub") or "default")
     return str(getattr(auth, "account_id", None) or getattr(auth, "sub", None) or "default")

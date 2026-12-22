@@ -8,6 +8,8 @@ from typing import Any, Dict, List, Optional
 from .model_catalog import ModelCapability
 from .modes import OfflineLock, OperatingMode
 from .providers.base import CapabilityNotSupportedError, ProviderError, ProviderUnavailableError
+import logging
+logger = logging.getLogger(__name__)
 
 def generate_deterministic_embeddings(
     texts: List[str],
@@ -183,8 +185,8 @@ class ModelGatewayEmbeddingsMixin:
                         if len(embeddings) == len(texts):
                             self._ollama_embed_unavailable_until = 0.0
                             return embeddings
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in embed: %s", exc)
 
             # Trip circuit breaker for 60s so memory search doesn't spam dead sockets, and use CPU semantic embeddings
             if getattr(self, "_ollama_embed_unavailable_until", 0.0) <= now_mono:

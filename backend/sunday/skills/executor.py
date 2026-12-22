@@ -21,6 +21,8 @@ from sunday.skills.models import (
 )
 from sunday.skills.repository import SqlSkillRepository
 from sunday.skills.validator import SkillValidationResult, SkillValidator
+import logging
+logger = logging.getLogger(__name__)
 
 
 class SkillSecurityError(PermissionError):
@@ -109,13 +111,13 @@ class SkillService:
         if self._publisher is not None:
             try:
                 self._publisher.emit(event_type, task_id=task_id, payload=body, source="sunday.skills")
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in _emit: %s", exc)
         if self._notify is not None:
             try:
                 self._notify(str(account_id), event_type.value, str(task_id) if task_id else None, body)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in _emit: %s", exc)
 
     async def register_skill(
         self,
@@ -567,8 +569,8 @@ class SkillService:
                             source_component="skill_service",
                         )
                     )
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Ignored error in execute_skill: %s", exc)
                 return SkillExecutionResult(
                     skill_id=rec.skill_id,
                     version=rec.version,
@@ -632,8 +634,8 @@ class SkillService:
                     source_component="skill_service",
                 )
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in execute_skill: %s", exc)
         self._emit(
             EventType.SKILL_EXECUTED,
             account_id=str(account_id),

@@ -35,8 +35,8 @@ def _build_ollama_http_error(status_code: int, body_text: str, model: str) -> Pr
             parsed = json.loads(err_detail)
             if isinstance(parsed, dict) and parsed.get("error"):
                 err_detail = str(parsed["error"])
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in _build_ollama_http_error: %s", exc)
     lower_err = err_detail.lower()
     non_retryable = any(
         tok in lower_err for tok in ("unknown model architecture", "not found", "unsupported")
@@ -190,8 +190,8 @@ class OllamaProvider(ProviderAdapter):
                     for key, val in parsed.items():
                         if isinstance(val, dict):
                             self.model_profiles[str(key).lower()] = OllamaModelProfile.model_validate(val)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in __init__: %s", exc)
         if model_profiles:
             for key, prof in model_profiles.items():
                 self.model_profiles[key.lower()] = prof
@@ -686,6 +686,6 @@ class OllamaProvider(ProviderAdapter):
                             },
                         )
                     )
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in discover_models: %s", exc)
         return entries

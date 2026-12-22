@@ -18,6 +18,8 @@ from .policies import ApprovalDecision, ExecutionPolicy, PolicyDecision
 from .persistence import AsyncTaskManager, InMemoryTaskStore, TaskStore, can_safely_resume_action
 from .task_models import Task, TaskCreate, TaskStatus, TaskType
 from .worker import Worker
+import logging
+logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from sunday.cognition.brain import CognitiveBrain
@@ -403,8 +405,8 @@ class Orchestrator:
                         ev,
                         predicted_local_prob=float(conf_raw["confidence_score"]),
                     )
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Ignored error in _cognitive_execution_handler: %s", exc)
 
             get_outcome_publisher().publish(ev)
 
@@ -427,10 +429,10 @@ class Orchestrator:
                         replan_count=int(getattr(result, "replan_attempts", 0) or 0),
                         duration_ms=max(0.0, dur_ms),
                     )
-                except Exception:
-                    pass
-        except Exception:
-            pass
+                except Exception as exc:
+                    logger.debug("Ignored error in _cognitive_execution_handler: %s", exc)
+        except Exception as exc:
+            logger.debug("Ignored error in _cognitive_execution_handler: %s", exc)
 
         mem_svc = getattr(self.brain, "memory_service", None)
         if mem_svc is not None and hasattr(mem_svc, "record_task_outcome") and rec in {
@@ -451,8 +453,8 @@ class Orchestrator:
                     summary=summary or f"Task {rec}",
                     success=(rec == "completed"),
                 )
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in _cognitive_execution_handler: %s", exc)
 
     async def _default_handler(self, task_id: UUID) -> None:
         plan = self._plans.get(task_id)
@@ -531,8 +533,8 @@ class Orchestrator:
         await self.worker.cancel(task_id)
         try:
             await self.task_manager.update(task_id, {"cancelled": True})
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in cancel: %s", exc)
         return await self.task_manager.cancel(task_id)
 
     async def pause(self, task_id: UUID) -> Task:

@@ -20,6 +20,8 @@ from .coordinates import (
     convert_smart_resize_to_bbox,
     norm_to_virtual_screen_px,
 )
+import logging
+logger = logging.getLogger(__name__)
 
 _POINT_TAG_RE = re.compile(r"<point>\s*(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)\s*</point>", re.IGNORECASE)
 _BOX_ARGS_RE = re.compile(
@@ -119,8 +121,8 @@ def parse_vlm_grounding_output(
                     )
             if candidates:
                 return candidates
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in parse_vlm_grounding_output: %s", exc)
 
     # 2. UI-TARS <point>x y</point> or start_box='(x,y)' / start_box='(x1,y1,x2,y2)'
     extracted_coords: List[List[float]] = []

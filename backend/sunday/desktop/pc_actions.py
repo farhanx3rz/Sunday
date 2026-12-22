@@ -570,8 +570,8 @@ def file_info(
         try:
             txt = target.read_text(encoding="utf-8", errors="replace")
             lines = txt.count("\n") + (1 if txt else 0)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in file_info: %s", exc)
     mtime = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat()
     info_str = f"{target.name}: {st.st_size} bytes, {lines} lines, modified {mtime}"
     return {
@@ -624,8 +624,8 @@ def grep_code(
                         })
                         if len(matches) >= max_matches:
                             break
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in _scan_file: %s", exc)
 
     if root_path.is_file():
         _scan_file(root_path)

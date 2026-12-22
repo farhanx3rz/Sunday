@@ -1,6 +1,6 @@
 # Third-Party Open Source Software Notices
 
-Sunday is distributed under the **MIT License** (see [LICENSE](./LICENSE)). All third-party dependencies, absorbed helpers, and reference projects audited in `third_party/` use permissive licenses (**MIT**, **Apache-2.0**, or **BSD-3-Clause**) — **zero GPL or AGPL code is absorbed or distributed**, ensuring full compatibility with MIT distribution. In accordance with Sunday Core principles, external control loops, autonomous agent runtimes, and telemetry systems are stripped.
+Sunday is distributed under the **MIT License** (see [LICENSE](./LICENSE)). All third-party dependencies, absorbed helpers, and reference projects audited in `third_party/manifests/sources.yaml` use permissive licenses (**MIT**, **Apache-2.0**, or **BSD-3-Clause**) — **zero GPL or AGPL code is absorbed or distributed**, ensuring full compatibility with MIT distribution. `third_party/` retains only license notices (`third_party/licenses/`) and the provenance manifest (`third_party/manifests/sources.yaml`). In accordance with Sunday Core principles, external control loops, autonomous agent runtimes, and telemetry systems are stripped.
 
 ---
 
@@ -17,7 +17,7 @@ Sunday is distributed under the **MIT License** (see [LICENSE](./LICENSE)). All 
 | **python-mss** | MIT | `4a503f4def30b71a5ba4b51f3aad7f9bbfe9bcec` (`10.2.0`) | `third_party/licenses/LICENSE-PythonMSS.txt` | Adopted Adapter (`BoboTiG/python-mss`) | Multi-monitor local screen capture. |
 | **RapidOCR** | Apache-2.0 | `2e44a297bc47b23f3d55e76d092431c484d56c76` (`1.4.4`) | `third_party/licenses/LICENSE-RapidOCR.txt` | Adopted Adapter (`RapidAI/RapidOCR`) | Local offline ONNXRuntime OCR. |
 | **UI-TARS** | Apache-2.0 | `582f3a7ea5d285ee8ed9e2e84048d1ab01453c49` | `third_party/licenses/LICENSE-UITARS.txt` | Selective Helpers (`bytedance/UI-TARS`) | Ported `smart_resize` & coordinate parsing into `sunday/vision/`. |
-| **GUI-Actor** | MIT | `23f27214d5043bc79dce3523af030364aadc4a0e` | `third_party/licenses/LICENSE-GUIActor.txt` | Selective Helpers (`microsoft/GUI-Actor`) | Pure-Python `do_boxes_overlap` & overlay helpers; `third_party/GUI-Actor`. |
+| **GUI-Actor** | MIT | `23f27214d5043bc79dce3523af030364aadc4a0e` | `third_party/licenses/LICENSE-GUIActor.txt` | Selective Helpers (`microsoft/GUI-Actor`) | Pure-Python `do_boxes_overlap` & overlay helpers ported into `sunday/vision/coordinates.py`. |
 | **Microsoft MarkItDown** | MIT | `5205b3301b1d1bb30cb603db356cb78ae1160bd7` (`0.1.9`) | `third_party/licenses/LICENSE-MarkItDown.txt` | Adopted Adapter (`microsoft/markitdown`) | Document-to-Markdown normalization (`enable_plugins=False`). |
 | **Mem0** | Apache-2.0 | `f1791daa86d469249c9b002f62644d58a1eb96a0` | `third_party/licenses/LICENSE-Mem0.txt` | Evaluated (`mem0ai/mem0`) | Memory schema concepts evaluated. |
 | **Letta** | Apache-2.0 | `8816d3a8516893bfdc0fa14bfb1235226012e295` | `third_party/licenses/LICENSE-Letta.txt` | Evaluated (`letta-ai/letta`) | Hierarchical context-paging concepts evaluated. |

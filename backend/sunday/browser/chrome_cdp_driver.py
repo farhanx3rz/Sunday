@@ -8,6 +8,8 @@ import urllib.parse
 import urllib.request
 
 from sunday.browser.network_guard import BrowserNetworkGuard
+import logging
+logger = logging.getLogger(__name__)
 
 
 class ChromeCdpError(RuntimeError):
@@ -60,8 +62,8 @@ class ChromeCdpDriver:
                 data = json.loads(resp.read().decode("utf-8", errors="ignore"))
             if isinstance(data, list):
                 return [t for t in data if isinstance(t, dict) and t.get("type") == "page"]
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in list_tabs: %s", exc)
         return []
 
     def open_task_tab(

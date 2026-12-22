@@ -16,6 +16,8 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 from uuid import uuid4
 
 from sunday.desktop.take_back_guard import UserTakeBackError, UserTakeBackGuard, get_take_back_guard
+import logging
+logger = logging.getLogger(__name__)
 
 _CANCEL_PHRASE_RE = re.compile(
     r"^\s*(?:(?:hey|ok|okay)\s+sunday\s*[,.:;!?-]?\s*)?"
@@ -198,8 +200,8 @@ class LiveComputerUseSession:
             )
             if delta is not None:
                 return delta
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in _default_frame_provider: %s", exc)
 
         try:
             from sunday.desktop.fast_actor import capture_fast_screen_context
@@ -290,8 +292,8 @@ class LiveComputerUseSession:
         if self._emit_cb is not None:
             try:
                 self._emit_cb(event_type, {"session_id": self.session_id, **payload})
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in _emit: %s", exc)
 
     def _on_guard_takeback(self, reason: str) -> None:
         t0 = time.perf_counter()
@@ -411,8 +413,8 @@ class LiveComputerUseSession:
                 self._active_vlm_task.cancel()
         try:
             self._guard.end_session()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in stop: %s", exc)
         self._ended_at = time.time()
         self._emit("live.session_state", {"state": self.state, "reason": reason})
         return {"ok": True, "state": self.state, "reason": reason}
@@ -474,8 +476,8 @@ class LiveComputerUseSession:
                 )
         except UserTakeBackError:
             raise
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in _execute_goal_step: %s", exc)
 
         self._check_interrupted()
 
@@ -502,8 +504,8 @@ class LiveComputerUseSession:
                 )
         except UserTakeBackError:
             raise
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in _execute_goal_step: %s", exc)
 
         self._check_interrupted()
 
@@ -559,8 +561,8 @@ class LiveComputerUseSession:
                 )
         except (UserTakeBackError, asyncio.CancelledError):
             raise
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in _execute_goal_step: %s", exc)
 
         self._check_interrupted()
 
@@ -612,8 +614,8 @@ class LiveComputerUseSession:
                 )
         except (UserTakeBackError, asyncio.CancelledError):
             raise
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in _execute_goal_step: %s", exc)
 
         # Tier 5: VLM visual grounding fallback (optional)
         if self.allow_vlm:
@@ -733,8 +735,8 @@ class LiveComputerUseSession:
         finally:
             try:
                 self._guard.end_session()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in run_until_done: %s", exc)
             with self._lock:
                 if self.state == "running":
                     self.state = "stopped" if self._stop_requested else "completed"

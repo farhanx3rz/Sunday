@@ -179,8 +179,8 @@ def _probe_cpu_name() -> str:
                 val, _ = winreg.QueryValueEx(key, "ProcessorNameString")
                 if isinstance(val, str) and val.strip():
                     return " ".join(val.split())
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in _probe_cpu_name: %s", exc)
     proc = platform.processor() or ""
     if proc.strip():
         return " ".join(proc.split())
@@ -369,8 +369,8 @@ class SystemProfiler:
 
             phys = psutil.cpu_count(logical=False) or 0
             logi = psutil.cpu_count(logical=True) or logi
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in _collect_static: %s", exc)
 
         cim_gpus: List[GpuInfo] = []
         if not shutil.which("nvidia-smi"):
@@ -413,8 +413,8 @@ class SystemProfiler:
                 if bat is not None:
                     battery_pct = round(float(bat.percent), 1)
                     power_plugged = bool(bat.power_plugged)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in _collect_dynamic: %s", exc)
 
         gpus = _probe_nvidia_gpus()
         if not gpus:

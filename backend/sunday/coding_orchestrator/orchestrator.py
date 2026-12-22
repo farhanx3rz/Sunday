@@ -15,6 +15,8 @@ from typing import Any, Dict, List, Optional
 from .models import AgentCLIProfile, DispatchResult, WorkspacePane, WorkspaceSession, WorktreeRecord
 from .store import CodingWorkspaceStore
 from .worktrees import DirtyWorktreeError, GitWorktreeError, GitWorktreeManager, WorktreeIsolationError
+import logging
+logger = logging.getLogger(__name__)
 
 _SAFE_PANE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _CMD_SHELL_META_RE = re.compile(r'[&|<>^%!\r\n"]')
@@ -76,15 +78,15 @@ def _terminate_process_tree(proc: subprocess.Popen[str]) -> None:
                 check=False,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in _terminate_process_tree: %s", exc)
     else:
         try:
             import signal
 
             os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in _terminate_process_tree: %s", exc)
     if proc.poll() is None:
         try:
             proc.terminate()
@@ -92,8 +94,8 @@ def _terminate_process_tree(proc: subprocess.Popen[str]) -> None:
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait(timeout=2.0)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in _terminate_process_tree: %s", exc)
 
 _KNOWN_CLIS = (
     ("antigravity", "Antigravity CLI", "agy"),
@@ -318,8 +320,8 @@ class CodingWorkspaceOrchestrator:
             for wt_p in created_wt_paths:
                 try:
                     self._worktrees.remove_worktree(git_top or repo, wt_p, sandbox_root=wt_sandbox_root, force_dirty=True)
-                except Exception:
-                    pass
+                except Exception as cleanup_exc:
+                    logger.debug("Ignored error in create_workspace cleanup: %s", cleanup_exc)
             try:
                 from sunday.core.audit import AuditEvent, AuditEventType, log_security_event
 
@@ -333,8 +335,8 @@ class CodingWorkspaceOrchestrator:
                         details={"error": str(exc)[:200]},
                     )
                 )
-            except Exception:
-                pass
+            except Exception as audit_exc:
+                logger.debug("Ignored error in create_workspace audit: %s", audit_exc)
             if isinstance(exc, GitWorktreeError):
                 raise
             raise WorktreeIsolationError(f"Worktree isolation failed: {exc}") from exc
@@ -435,8 +437,8 @@ class CodingWorkspaceOrchestrator:
                             raise PermissionError(f"Offline Lock blocks cloud coding CLI '{eff}'")
             except PermissionError:
                 raise
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in dispatch: %s", exc)
 
             # Enforce sandbox requirement before spawning any coding process
             from sunday.cognition.coding_sandbox import DockerCodingSandbox, SandboxUnavailableError

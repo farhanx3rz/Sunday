@@ -10,6 +10,8 @@ import threading
 import time
 from typing import Any, Callable, Dict, List, Optional
 from uuid import uuid4
+import logging
+logger = logging.getLogger(__name__)
 
 
 _STOP_WATCH_RE = re.compile(
@@ -145,8 +147,8 @@ class ScreenWatcherManager:
                 meta = _foreground_window_meta()
                 window_title = str(meta.get("title") or "")
                 hwnd = int(meta.get("hwnd") or 0)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in start_watch: %s", exc)
         job = WatchJob(
             id=uuid4().hex[:10],
             target_phrase=clean_phrase,
@@ -232,8 +234,8 @@ class ScreenWatcherManager:
                     if probe.get("handled_fast"):
                         res = execute_fast_screen_command(job.follow_up, dry_run=False)
                         follow_up_summary = str(res.get("summary") or "")
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Ignored error in poll_once: %s", exc)
 
             note = f"Watch matched: '{job.target_phrase}'."
             if follow_up_summary:
@@ -247,8 +249,8 @@ class ScreenWatcherManager:
                 is_test = "pytest" in sys.modules or bool(os.environ.get("PYTEST_CURRENT_TEST"))
                 if not is_test and sys.platform == "win32":
                     mon.speak_text(note, extend_awake=True)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in poll_once: %s", exc)
 
             triggered.append({
                 "id": job.id,

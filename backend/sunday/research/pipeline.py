@@ -17,6 +17,8 @@ from sunday.research.reports import ReportGenerator, ResearchReport
 from sunday.research.search import SearchProvider, SearchService
 from sunday.research.source_registry import SourceRecord, SourceRegistry
 from sunday.research.synthesis import ResearchSynthesis, ResearchSynthesizer
+import logging
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -245,8 +247,8 @@ class ResearchPipeline:
                     )
                     if isinstance(res, dict) and res.get("memory_id"):
                         memory_saved_ids.append(str(res["memory_id"]))
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Ignored error in run: %s", exc)
 
         return ResearchResult(
             plan=plan,

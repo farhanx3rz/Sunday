@@ -5,6 +5,8 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Callable, Dict, List, Optional
 from uuid import UUID
+import logging
+logger = logging.getLogger(__name__)
 
 
 class EventType(str, Enum):
@@ -69,9 +71,9 @@ class EventPublisher:
         for handler in list(self._subscribers):
             try:
                 handler(event)
-            except Exception:
+            except Exception as exc:
                 # Subscriber failures must not break event delivery
-                pass
+                logger.debug("Ignored error in publish: %s", exc)
 
     def emit(
         self,

@@ -121,8 +121,8 @@ class CapabilityRegistry:
         for cb in list(self._listeners):
             try:
                 cb(rec)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in _record_event: %s", exc)
         return rec
 
     async def persist_event(self, rec: CapabilityChangeRecord) -> None:

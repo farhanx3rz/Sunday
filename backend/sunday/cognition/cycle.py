@@ -501,8 +501,8 @@ class AdaptiveCycleController(
                         from sunday.cognition.coding_sandbox import DockerCodingSandbox
 
                         context["coding_sandbox"] = DockerCodingSandbox()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Ignored error in execute_cycle: %s", exc)
 
                 # -----------------------------------------------------------------------
                 # STAGE 1+3+4 FUSION: UNDERSTAND + REASON + PLAN (1 Structured LLM Call)
@@ -1932,8 +1932,8 @@ class AdaptiveCycleController(
                 inst = registry.get(decision.selected_provider)
                 if inst is not None and not inst.is_local and CredentialResolver.has_api_key(decision.selected_provider):
                     return decision.selected_provider
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in _select_frontier_provider: %s", exc)
 
         prefs = getattr(self.model_gateway, "preferences", None)
         pref_prov = getattr(prefs, "preferred_provider", None)

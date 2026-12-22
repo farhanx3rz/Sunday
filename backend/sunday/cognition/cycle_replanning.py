@@ -600,8 +600,8 @@ class CycleReplanningMixin:
                     metadata={"escalation_state": envelope.to_dict()},
                 )
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in _replan_step: %s", exc)
 
         await emit(CognitiveThoughtChunk(
             stage="REPLAN",

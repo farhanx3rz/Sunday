@@ -7,6 +7,8 @@ from sunday.db.connection import get_session_factory
 from sunday.db.models import Device
 from sunday.devices.repository import SqlDeviceRepository
 from sunday_worker.security import get_device_credential, store_device_credential
+import logging
+logger = logging.getLogger(__name__)
 
 
 def _emit_pairing_output(device_id: str, credential_epoch: int, account_id: str, as_json: bool) -> None:
@@ -46,8 +48,8 @@ async def ensure_paired(as_json: bool = False):
                 best = desktop_tokens[0]
                 tok_id_or_name = best.get('id') or best.get('name') or 'desktop'
                 target_account = uuid5(NAMESPACE_URL, f'sunday-account:{tok_id_or_name}')
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in ensure_paired: %s", exc)
 
     factory = get_session_factory()
     repo = SqlDeviceRepository(factory)

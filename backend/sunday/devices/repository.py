@@ -29,6 +29,8 @@ from sunday.device_protocol.contracts import (
     DeviceTaskReject,
     DeviceTaskResult,
 )
+import logging
+logger = logging.getLogger(__name__)
 
 
 def _now() -> datetime:
@@ -427,8 +429,8 @@ class SqlDeviceRepository:
                         loaded_meta = json.loads(dispatch.envelope_metadata)
                         if isinstance(loaded_meta, dict):
                             bound_meta.update(loaded_meta)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.debug("Ignored error in create_tool_dispatch: %s", exc)
                 if dispatch.state in {"queued", "leased"} and dispatch.expires_at > _now():
                     dispatch.state = "leased"
             return DeviceTaskEnvelope(

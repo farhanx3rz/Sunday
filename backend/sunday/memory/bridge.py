@@ -126,8 +126,8 @@ def build_owner_and_daily_context(
                     exp_dt = exp_dt.replace(tzinfo=timezone.utc)
                 if exp_dt <= now_utc:
                     continue
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in build_owner_and_daily_context: %s", exc)
         ts_raw = (item.get("updated_at") or item.get("created_at")) if is_dict else (getattr(item, "updated_at", None) or getattr(item, "created_at", None))
         has_ts = 0
         ts_epoch = 0.0
@@ -138,8 +138,8 @@ def build_owner_and_daily_context(
                     ts_dt = ts_dt.replace(tzinfo=timezone.utc)
                 has_ts = 1
                 ts_epoch = ts_dt.timestamp()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in build_owner_and_daily_context: %s", exc)
         content = item.get("content") if is_dict else getattr(item, "content", str(item))
         mtype_raw = item.get("memory_type") if is_dict else getattr(item, "memory_type", "episodic")
         mtype = str(getattr(mtype_raw, "value", mtype_raw) or "episodic").strip().lower()
@@ -1082,8 +1082,8 @@ class CognitiveMemoryBridge:
         )
         try:
             await self.kg_engine.cognify_item(account_id=account_id, owner_id=owner_id, item=item)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in record_task_outcome: %s", exc)
         return str(item.id)
 
     async def get_memory_graph(
@@ -1154,8 +1154,8 @@ class CognitiveMemoryBridge:
                 await self._best_effort_embed_memory(account_id=acc, owner_id=own, memory_id=mirrored_id, content=clean_text)
                 try:
                     await self.kg_engine.cognify_item(account_id=acc, owner_id=own, item=item)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Ignored error in execute_self_edit: %s", exc)
             self.metrics["self_edits_applied"] = int(self.metrics.get("self_edits_applied", 0)) + 1
             return {
                 "action": f"core_{mode_act}",
@@ -1325,8 +1325,8 @@ class CognitiveMemoryBridge:
             )
             try:
                 await self.kg_engine.cognify_item(account_id=acc, owner_id=own, item=item)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in ingest_parsed_document: %s", exc)
             stored_records.append(
                 {
                     "memory_id": str(item.id),

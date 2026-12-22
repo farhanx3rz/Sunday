@@ -95,8 +95,8 @@ def _get_hwnd_rect(hwnd: int) -> Optional[List[int]]:
         if ctypes.windll.user32.GetWindowRect(int(hwnd), ctypes.byref(rc)):
             if (rc.right - rc.left) >= 180 and (rc.bottom - rc.top) >= 180:
                 return [int(rc.left), int(rc.top), int(rc.right), int(rc.bottom)]
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Ignored error in _get_hwnd_rect: %s", exc)
     return None
 
 
@@ -137,8 +137,8 @@ def _resolve_best_non_sunday_window() -> tuple[int, Optional[List[int]], str]:
                 fallback = cand
         if fallback is not None:
             return fallback
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Ignored error in _resolve_best_non_sunday_window: %s", exc)
     return 0, None, ""
 
 
@@ -261,8 +261,8 @@ class ScrollAndStaleTracker:
         if cb is not None:
             try:
                 cb("canvas.walkthrough_scroll_prompt", payload)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in prompt_scroll_permission: %s", exc)
         return state
 
     def resolve_scroll_permission(
@@ -294,8 +294,8 @@ class ScrollAndStaleTracker:
         if emit_event and cb is not None:
             try:
                 cb("canvas.walkthrough_permission", payload)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in resolve_scroll_permission: %s", exc)
         return state
 
     def clear_walkthrough_state(self) -> None:
@@ -425,8 +425,8 @@ class ScrollAndStaleTracker:
                 if emit_cb:
                     try:
                         emit_cb("canvas.stale_screen", payload)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.debug("Ignored error in evaluate_frame: %s", exc)
                 self.stop_tracking()
                 return {"event": "canvas.stale_screen", "payload": payload}
 
@@ -471,8 +471,8 @@ class ScrollAndStaleTracker:
                         emit_cb("canvas.scroll_delta", delta_payload)
                         if stale_payload is not None:
                             emit_cb("canvas.stale_screen", stale_payload)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.debug("Ignored error in evaluate_frame: %s", exc)
                 return {"event": "canvas.scroll_delta", "payload": delta_payload}
 
             if dy == 0:
@@ -500,8 +500,8 @@ class ScrollAndStaleTracker:
                         if emit_cb:
                             try:
                                 emit_cb("canvas.stale_screen", jump_stale)
-                            except Exception:
-                                pass
+                            except Exception as exc:
+                                logger.debug("Ignored error in evaluate_frame: %s", exc)
                         return {"event": "canvas.stale_screen", "payload": jump_stale}
 
             settled_payload: Optional[Dict[str, Any]] = None
@@ -533,8 +533,8 @@ class ScrollAndStaleTracker:
                 if emit_cb:
                     try:
                         emit_cb("canvas.scroll_settled", settled_payload)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.debug("Ignored error in evaluate_frame: %s", exc)
                 return {"event": "canvas.scroll_settled", "payload": settled_payload}
         return None
 
@@ -653,8 +653,8 @@ class ScrollAndStaleTracker:
                 sent = ctypes.windll.user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(inp))
                 if sent:
                     return
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in _send_wheel_step: %s", exc)
             from sunday.desktop.fast_actor import _win32_scroll
 
             _win32_scroll(int(delta))
@@ -699,8 +699,8 @@ class ScrollAndStaleTracker:
                     if user32.GetCursorPos(ctypes.byref(cur_pt)):
                         if abs(cur_pt.x - cx) <= 12 and abs(cur_pt.y - cy) <= 12:
                             user32.SetCursorPos(orig_pt.x, orig_pt.y)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in _default_win32_smooth_scroll: %s", exc)
             time.sleep(max(0.10, float(settle_s)))
 
         if scroll_fn is not None:
@@ -731,8 +731,8 @@ class ScrollAndStaleTracker:
                         from sunday.desktop.fast_actor import _VK_NEXT, _win32_hotkey
 
                         _win32_hotkey(_VK_NEXT)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.debug("Ignored error in perform_programmatic_scroll_down: %s", exc)
                     time.sleep(0.35)
             after_strip = capture_fn() if capture_fn is not None else self._capture_center_strip()
             dy, mean_diff = _strip_diff(before_strip, after_strip)
@@ -842,8 +842,8 @@ class ScrollAndStaleTracker:
                         "can_scroll": bool(can_more),
                         "source": "win32_scrollinfo",
                     }
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in can_scroll_down: %s", exc)
 
         try:
             from pywinauto.controls.uiawrapper import UIAWrapper
@@ -872,8 +872,8 @@ class ScrollAndStaleTracker:
                     return {"can_scroll": True, "source": "uia", "percent": round(pct, 1)}
                 except Exception:
                     continue
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in can_scroll_down: %s", exc)
 
         return {"can_scroll": True, "source": "unknown"}
 

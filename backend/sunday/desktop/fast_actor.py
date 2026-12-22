@@ -15,6 +15,8 @@ import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 import webbrowser
+import logging
+logger = logging.getLogger(__name__)
 
 
 def _enable_dpi_awareness() -> None:
@@ -29,8 +31,8 @@ def _enable_dpi_awareness() -> None:
         except Exception:
             try:
                 ctypes.windll.user32.SetProcessDPIAware()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in _enable_dpi_awareness: %s", exc)
 
 
 _enable_dpi_awareness()
@@ -492,8 +494,8 @@ def _get_window_process_name(hwnd: int) -> str:
                 return os.path.basename(buf.value or "")
         finally:
             kernel32.CloseHandle(h_proc)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Ignored error in _get_window_process_name: %s", exc)
     return ""
 
 
@@ -519,8 +521,8 @@ def _get_window_rect(hwnd: int) -> Optional[List[int]]:
         if ctypes.windll.user32.GetWindowRect(hwnd, ctypes.byref(rc)):
             if rc.right > rc.left and rc.bottom > rc.top:
                 return [int(rc.left), int(rc.top), int(rc.right), int(rc.bottom)]
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Ignored error in _get_window_rect: %s", exc)
     return None
 
 
@@ -592,14 +594,14 @@ def _enumerate_visible_windows() -> List[Dict[str, Any]]:
                 "minimized": is_minimized,
                 "rect": rect_list,
             })
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in _cb: %s", exc)
         return True
 
     try:
         user32.EnumWindows(enum_proc(_cb), 0)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Ignored error in _enumerate_visible_windows: %s", exc)
     return windows
 
 
@@ -714,8 +716,8 @@ def _collect_foreground_uia_controls(hwnd: int, limit: int = 250) -> List[Dict[s
         )
         if native_res is not None:
             return list(native_res.get("controls") or [])[:limit]
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Ignored error in _collect_foreground_uia_controls: %s", exc)
     controls: List[Dict[str, Any]] = []
     try:
         from pywinauto.uia_defines import IUIA
@@ -793,8 +795,8 @@ def _collect_foreground_uia_controls(hwnd: int, limit: int = 250) -> List[Dict[s
                     continue
             if controls:
                 return controls
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Ignored error in _collect_foreground_uia_controls: %s", exc)
 
     try:
         from pywinauto import Desktop
@@ -843,8 +845,8 @@ def _collect_foreground_uia_controls(hwnd: int, limit: int = 250) -> List[Dict[s
                 })
             except Exception:
                 continue
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Ignored error in _collect_foreground_uia_controls: %s", exc)
     return controls
 
 
@@ -863,8 +865,8 @@ def _collect_window_tabs(hwnd: int, limit: int = 40) -> List[Dict[str, Any]]:
         )
         if native_res is not None:
             return list(native_res.get("tabs") or [])[:limit]
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Ignored error in _collect_window_tabs: %s", exc)
     tabs: List[Dict[str, Any]] = []
     try:
         from pywinauto.uia_defines import IUIA
@@ -903,8 +905,8 @@ def _collect_window_tabs(hwnd: int, limit: int = 40) -> List[Dict[str, Any]]:
                     })
                 except Exception:
                     continue
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Ignored error in _collect_window_tabs: %s", exc)
     tabs.sort(key=lambda t: (t["rect"][1] // 40, t["rect"][0]))
     return tabs
 
@@ -937,8 +939,8 @@ def _get_monitor_rect_for_point_win32(x: int, y: int) -> Optional[Tuple[int, int
         if user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
             r = mi.rcMonitor
             return (int(r.left), int(r.top), int(r.right - r.left), int(r.bottom - r.top))
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Ignored error in _get_monitor_rect_for_point_win32: %s", exc)
     return None
 
 
@@ -1238,8 +1240,8 @@ def prewarm_screen_context(*, force: bool = False) -> None:
 
             if not voice_session_manager.get_wake_config().get("screen_prewarm_enabled", True):
                 return
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in prewarm_screen_context: %s", exc)
     with _PREWARM_LOCK:
         if _PREWARM_INFLIGHT is not None:
             return
@@ -1266,12 +1268,12 @@ def prewarm_screen_context(*, force: bool = False) -> None:
                     if pos_ocr:
                         ctx["ocr_items"] = pos_ocr
                     detect_visual_highlights_and_zones(ctx, pos_ocr)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Ignored error in _worker: %s", exc)
             with _PREWARM_LOCK:
                 _PREWARM_CACHE = (time.monotonic(), ctx)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in _worker: %s", exc)
         finally:
             with _PREWARM_LOCK:
                 if _PREWARM_INFLIGHT is done_ev:
@@ -1415,8 +1417,8 @@ def extract_screen_ocr_items(
             )
         if items:
             return _cache_and_return(items)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Ignored error in extract_screen_ocr_items: %s", exc)
 
     if sys.platform != "win32":
         return []
@@ -1429,8 +1431,8 @@ def extract_screen_ocr_items(
             with _START_APPS_LOCK:
                 _START_APPS_CACHE = (time.time(), native_apps)
             return native_apps
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Ignored error in extract_screen_ocr_items: %s", exc)
 
     import json
     import subprocess
@@ -1513,8 +1515,8 @@ ConvertTo-Json -InputObject @($out) -Compress
                         captured_at=captured_at,
                     )
                 )
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Ignored error in extract_screen_ocr_items: %s", exc)
     finally:
         if tmp_path:
             try:
@@ -1534,8 +1536,8 @@ def _cdp_list_tabs(port: int = 9222, timeout: float = 0.25) -> List[Dict[str, An
             data = _json.loads(resp.read().decode("utf-8", errors="ignore"))
         if isinstance(data, list):
             return [t for t in data if isinstance(t, dict) and t.get("type") == "page" and t.get("url")]
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Ignored error in _cdp_list_tabs: %s", exc)
     return []
 
 
@@ -1880,8 +1882,8 @@ async def visual_ground_and_click(
                 "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                 "summary": f"Clicked {clean_q}.",
             }
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Ignored error in visual_ground_and_click: %s", exc)
 
     return {
         "handled_fast": False,
@@ -1978,8 +1980,8 @@ def _invoke_uia_control_by_name_or_point(
             if fg != int(hwnd):
                 _force_foreground_window(int(hwnd))
                 time.sleep(0.03)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in _invoke_uia_control_by_name_or_point: %s", exc)
     cx, cy = ctrl["center"]
     _win32_click(cx, cy, button=button, double=double)
 
@@ -2009,8 +2011,8 @@ def _force_foreground_window(hwnd: int) -> None:
             user32.SetWindowPos(hwnd, ctypes.c_void_p(-1), 0, 0, 0, 0, _SWP_NOMOVE_NOSIZE_SHOW)
             user32.SetWindowPos(hwnd, ctypes.c_void_p(-2), 0, 0, 0, 0, _SWP_NOMOVE_NOSIZE_SHOW)
             user32.SetForegroundWindow(hwnd)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Ignored error in _force_foreground_window: %s", exc)
 
 
 def _find_window_by_name(query: str, visible_windows: Optional[List[Dict[str, Any]]] = None) -> Optional[Dict[str, Any]]:
@@ -2304,8 +2306,8 @@ def set_clipboard_text(text: str) -> bool:
         if h_mem:
             try:
                 kernel32.GlobalFree(h_mem)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in set_clipboard_text: %s", exc)
         user32.CloseClipboard()
 
 
@@ -2475,8 +2477,8 @@ def _index_windows_start_apps(force: bool = False) -> List[Dict[str, str]]:
             with _START_APPS_LOCK:
                 _START_APPS_CACHE = (time.time(), native_apps)
             return native_apps
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Ignored error in _index_windows_start_apps: %s", exc)
 
     import json
     import subprocess
@@ -2525,8 +2527,8 @@ def _index_windows_start_apps(force: bool = False) -> List[Dict[str, str]]:
             if not name or not app_id or "uninstall" in low or "uninst" in low:
                 continue
             entries.setdefault(low, {"name": name, "kind": "uwp", "target": app_id})
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Ignored error in _index_windows_start_apps: %s", exc)
 
     result = list(entries.values())
     with _START_APPS_LOCK:
@@ -2607,8 +2609,8 @@ def _find_registry_app_path(app_name: str) -> Optional[str]:
                             return cleaned
                 except OSError:
                     continue
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Ignored error in _find_registry_app_path: %s", exc)
     return None
 
 
@@ -2621,8 +2623,8 @@ def _spawn_local_exe(exe_path: str, extra_args: Optional[List[str]] = None) -> O
         try:
             os.startfile(exe_path)
             return exe_path
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in _spawn_local_exe: %s", exc)
     cmd = [exe_path, *(extra_args or [])]
     try:
         subprocess.Popen(cmd, creationflags=creation)
@@ -5402,8 +5404,8 @@ class HostWakeMonitor:
                     import winsound
 
                     winsound.PlaySound(None, 0)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Ignored error in interrupt_speech: %s", exc)
         return True
 
     @staticmethod
@@ -5524,8 +5526,8 @@ class HostWakeMonitor:
 
                 self._whistle = WhistleService()
             _ = self._whistle.status()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in _warmup_stt_engine: %s", exc)
 
     def start(self) -> bool:
         import logging
@@ -5653,8 +5655,8 @@ class HostWakeMonitor:
                     if title and len(title) <= 32 and title.lower() not in seen:
                         seen.add(title.lower())
                         hints.append(title)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in _build_dynamic_prompt: %s", exc)
         try:
             from sunday.desktop.learned_shortcuts import get_learned_shortcuts
 
@@ -5662,8 +5664,8 @@ class HostWakeMonitor:
                 if trig and trig.lower() not in seen:
                     seen.add(trig.lower())
                     hints.append(trig)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in _build_dynamic_prompt: %s", exc)
 
         prompt = "Sunday: " + ", ".join(hints[:36]) + "."
         with self._lock:
@@ -5763,8 +5765,8 @@ class HostWakeMonitor:
                                 self._live_consumed_reply = str(exec_res.get("summary") or "Done.")
                                 self._live_consumed_at = time.time()
                             self.push_step(str(exec_res.get("summary") or "Done."))
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in _worker: %s", exc)
             finally:
                 with self._lock:
                     self._partial_busy = False
@@ -6072,8 +6074,8 @@ class HostWakeMonitor:
                         for h in hdrs:
                             winmm.waveInUnprepareHeader(hwi, ctypes.byref(h), ctypes.sizeof(h))
                         winmm.waveInClose(hwi)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.debug("Ignored error in _listen_loop: %s", exc)
                 if not self._stop_event.is_set():
                     self._stop_event.wait(1.0)
         finally:

@@ -19,6 +19,8 @@ from sqlalchemy.orm import Session, sessionmaker
 from sunday.cognition.schemas import compute_canonical_proposal_hash
 from sunday.core.audit import sanitize_sensitive_payload
 from sunday.tools.contracts import ToolError
+import logging
+logger = logging.getLogger(__name__)
 
 
 def to_sync_db_url(url: str) -> str:
@@ -176,8 +178,8 @@ class ApprovalStore:
                     try:
                         cur.execute("PRAGMA busy_timeout = 5000")
                         cur.execute("PRAGMA journal_mode = WAL")
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.debug("Ignored error in _set_sqlite_pragmas: %s", exc)
                     finally:
                         cur.close()
             self._sync_sessions = sessionmaker(self._sync_engine, expire_on_commit=False)

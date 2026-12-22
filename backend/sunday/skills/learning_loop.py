@@ -18,6 +18,8 @@ from sunday.skills.models import (
     SkillSource,
     SkillStepTemplate,
 )
+import logging
+logger = logging.getLogger(__name__)
 
 
 def _bump_patch_version(version: str) -> str:
@@ -409,8 +411,8 @@ class SkillLearningLoop:
                         parsed_args = json.loads(ma.group(1))
                         if isinstance(parsed_args, dict):
                             steps[-1].argument_template = parsed_args
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.debug("Ignored error in import_agentskills_md: %s", exc)
         if not steps:
             fallback_tool = tools[0] if tools else "files.list_dir"
             steps.append(

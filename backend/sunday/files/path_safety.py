@@ -15,6 +15,8 @@ from uuid import uuid4
 from sunday.tools.contracts import ToolError
 
 from .contracts import RollbackRecord
+import logging
+logger = logging.getLogger(__name__)
 
 WINDOWS_RESERVED_NAMES = {
     "CON",
@@ -291,8 +293,8 @@ class PathSafetyGuard:
                         raise PathSafetyError(f"Symlink or reparse point rejected: {cur.name}")
                 except PathSafetyError:
                     raise
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Ignored error in _check_reparse_chain: %s", exc)
             parent = cur.parent
             if parent == cur:
                 break

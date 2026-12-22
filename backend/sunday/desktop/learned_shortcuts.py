@@ -11,6 +11,8 @@ import tempfile
 import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
+import logging
+logger = logging.getLogger(__name__)
 
 
 _FILLER_STOP = frozenset({
@@ -259,8 +261,8 @@ class LearnedShortcutsStore:
                         cleaned[str(k)] = dict(v)
                 with self._lock:
                     self._entries = cleaned
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in _load: %s", exc)
 
     def _save(self) -> None:
         path = self._storage_path()
@@ -286,8 +288,8 @@ class LearnedShortcutsStore:
                 tmp.write(data)
                 tmp_name = tmp.name
             os.replace(tmp_name, path)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in _save: %s", exc)
 
     @staticmethod
     def is_learnable(utterance: str, commands: List[str], *, user_defined: bool = False) -> bool:

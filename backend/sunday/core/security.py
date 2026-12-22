@@ -1478,8 +1478,8 @@ class PasswordAuthManager:
                 ).hex()
                 if hmac.compare_digest(derived_hex, expected_hex):
                     return True
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in verify_password: %s", exc)
         env_pw = os.environ.get("SUNDAY_MASTER_PASSWORD", "").strip()
         if env_pw and hmac.compare_digest(clean, env_pw):
             return True

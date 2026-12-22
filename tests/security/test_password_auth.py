@@ -1,4 +1,4 @@
-"""Tests for Sunday password, 6-digit Quick PIN authentication, and private-LAN CORS."""
+"""Tests for Sunday password, 8-digit Quick PIN authentication, and private-LAN CORS."""
 
 from fastapi.testclient import TestClient
 
@@ -102,9 +102,12 @@ class TestPasswordAndQuickPinAuth:
         assert pin_login.status_code == 200
         assert pin_login.json()["auth_method"] == "quick_pin"
 
-        # Single-use enforcement: replay fails
+        # Single-use enforcement: replay fails with 8-digit PIN error message
         replay = client.post("/auth/login", json={"password": pin})
         assert replay.status_code == 401
+        replay_detail = replay.json().get("detail", "")
+        assert "8-digit PIN" in replay_detail
+        assert "6-digit PIN" not in replay_detail
 
         # 3 failed PIN attempts invalidate the active PIN
         pin_rate_limiter.clear()

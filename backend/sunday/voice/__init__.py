@@ -15,6 +15,8 @@ from .io_providers import (
     VALID_TTS_ENGINES,
     VALID_WAKE_ENGINES,
 )
+import logging
+logger = logging.getLogger(__name__)
 
 
 class VoiceSessionManager:
@@ -106,8 +108,8 @@ class VoiceSessionManager:
                             self._wake_config[k] = data[k]
                     if "always_on" in data and data["always_on"] is not None:
                         self._wake_config["enabled"] = bool(data["always_on"])
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in _load_persisted_wake_config: %s", exc)
 
     def _save_persisted_wake_config(self) -> None:
         import json
@@ -121,8 +123,8 @@ class VoiceSessionManager:
                 payload = dict(self._wake_config)
                 payload["always_on"] = bool(self._wake_config.get("enabled", True))
             path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in _save_persisted_wake_config: %s", exc)
 
     @staticmethod
     def _desktop_auth_file():
@@ -142,8 +144,8 @@ class VoiceSessionManager:
         if path is not None and path.is_file():
             try:
                 path.unlink()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in _purge_stale_desktop_auth_file: %s", exc)
 
     def mark_desktop_authenticated(self) -> None:
         with self._lock:

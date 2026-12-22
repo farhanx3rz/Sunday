@@ -7,6 +7,8 @@ import re
 from typing import Any, Dict, List, Tuple
 
 from sunday.core.audit import redact_secrets
+import logging
+logger = logging.getLogger(__name__)
 
 _COOKIE_LEAK_RE = re.compile(
     r"(?:document\.cookie|set-cookie\s*:|cookie\s*:\s*[^\n]{8,}|session[_-]?id\s*=\s*[A-Za-z0-9._\-]{12,})",
@@ -26,8 +28,8 @@ def sanitize_browser_evidence(payload: Dict[str, Any]) -> Tuple[Dict[str, Any], 
         cleaned = json.loads(serialized)
         if isinstance(cleaned, dict):
             return cleaned, warnings
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Ignored error in sanitize_browser_evidence: %s", exc)
     return payload, warnings
 
 

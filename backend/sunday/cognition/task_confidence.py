@@ -15,6 +15,8 @@ from typing import Any, Dict, List, Optional, Sequence
 from pydantic import BaseModel, Field
 
 from sunday.cognition.self_diagnostics import SelfDiagnosticsEngine
+import logging
+logger = logging.getLogger(__name__)
 
 _DOMAIN_KEYWORD_MAP: Dict[str, tuple[str, ...]] = {
     "files.operations": ("file", "files", "folder", "directory", "document", "pdf", "docx", "xlsx", "csv", "markdown", "json", "jsonl", "read", "write", "edit", "archive"),
@@ -368,8 +370,8 @@ class TaskConfidenceAssessor:
                         strengths.append(f"Proven workflow ({l.title}, x{l.reinforcement_count} verified).")
                         if not has_active_mistake:
                             success_boost = min(0.08, success_boost + 0.03)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in assess: %s", exc)
 
         # Epistemic status
         if matched_caps and calibrated_caps == len(matched_caps):

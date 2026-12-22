@@ -10,6 +10,8 @@ from collections import deque
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Deque, Dict, List, Optional
+import logging
+logger = logging.getLogger(__name__)
 
 _PARAM_RE = re.compile(r"(\d+(?:\.\d+)?)\s*b\b", re.IGNORECASE)
 
@@ -46,8 +48,8 @@ def sample_power_watts() -> float:
             vals = [float(x.strip()) for x in proc.stdout.splitlines() if x.strip()]
             if vals:
                 return round(max(5.0, sum(vals)), 2)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Ignored error in sample_power_watts: %s", exc)
     try:
         import psutil
 

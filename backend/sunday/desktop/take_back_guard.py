@@ -8,6 +8,8 @@ import os
 import sys
 import threading
 from typing import Callable, Optional, Tuple
+import logging
+logger = logging.getLogger(__name__)
 
 
 class UserTakeBackError(RuntimeError):
@@ -71,8 +73,8 @@ class UserTakeBackGuard:
             pt = _PT()
             if ctypes.windll.user32.GetCursorPos(ctypes.byref(pt)):
                 return (int(pt.x), int(pt.y))
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in _live_cursor_pos: %s", exc)
         return None
 
     @staticmethod
@@ -121,8 +123,8 @@ class UserTakeBackGuard:
         if cb is not None:
             try:
                 cb(reason)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in check_interrupted: %s", exc)
         return True
 
 

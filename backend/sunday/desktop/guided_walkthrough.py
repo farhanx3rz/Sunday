@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
+import logging
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -112,13 +114,13 @@ class GuidedWalkthroughController:
         if emit_cb:
             try:
                 emit_cb("canvas.guided_step", payload)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in arm_current_step: %s", exc)
         if next_step is not None and prefetch_cb:
             try:
                 prefetch_cb(sid, next_step)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in arm_current_step: %s", exc)
         return {"session_id": sid, "active": True, **payload}
 
     def check_step_completed(
@@ -168,8 +170,8 @@ class GuidedWalkthroughController:
             if emit_cb:
                 try:
                     emit_cb("canvas.guided_complete", {"session_id": sid, "keep_notes": True})
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Ignored error in advance: %s", exc)
             return {"advanced": True, "active": False, "completed": True, "session_id": sid}
 
         nxt = self.arm_current_step(sid)
@@ -187,8 +189,8 @@ class GuidedWalkthroughController:
         if emit_cb:
             try:
                 emit_cb("canvas.guided_cancelled", {"session_id": sid})
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in cancel: %s", exc)
         return {"cancelled": True, "was_active": had, "session_id": sid}
 
     def status(self, session_id: str = "default") -> Dict[str, Any]:

@@ -21,6 +21,7 @@ from sunday.core.security import (
     verify_token,
     verify_ws_token,
 )
+logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["intelligence"])
 voice_logger = logging.getLogger("sunday.voice.assist")
@@ -515,8 +516,8 @@ async def preview_kill_switch(auth: Any = Depends(require_auth)) -> Dict[str, An
         from sunday.core.network_policy import network_policy
         from sunday.intelligence.modes import OfflineLock
         cloud_connected = network_policy.state_store.load().offline_lock != OfflineLock.LOCKED
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Ignored error in preview_kill_switch: %s", exc)
     return {
         "running_tasks": len(running),
         "pending_approvals": pending_apps,
@@ -543,15 +544,15 @@ async def engage_kill_switch(auth: Any = Depends(require_auth)) -> Dict[str, Any
         try:
             await oc.cancel(t.id)
             stopped += 1
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in engage_kill_switch: %s", exc)
         for app_rec in rt.approval_store.list_for_task(t.id):
             if app_rec.status.value == "pending":
                 try:
                     rt.approval_store.reject(app_rec.approval_id, actor="kill_switch", reason="Emergency kill switch engaged")
                     cancelled_approvals += 1
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Ignored error in engage_kill_switch: %s", exc)
     revoked_leases = 0
     try:
         pending_map = getattr(app_mod, "_pending_device_dispatches", None)
@@ -569,25 +570,25 @@ async def engage_kill_switch(auth: Any = Depends(require_auth)) -> Dict[str, Any
             for dev_id, ws in list(conns.items()):
                 try:
                     await ws.close(code=1008, reason="Emergency kill switch engaged")
-                except Exception:
-                    pass
-    except Exception:
-        pass
+                except Exception as exc:
+                    logger.debug("Ignored error in engage_kill_switch: %s", exc)
+    except Exception as exc:
+        logger.debug("Ignored error in engage_kill_switch: %s", exc)
     try:
         from sunday.core.network_policy import network_policy
         from sunday.core.windows_firewall import SocketInterceptor
         from sunday.intelligence.modes import OfflineLock
         network_policy.state_store.save(OfflineLock.LOCKED, reason="emergency_kill_switch")
         SocketInterceptor.set_active(True)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Ignored error in engage_kill_switch: %s", exc)
     autonomy_demoted = 0
     try:
         from sunday.autonomy import get_autonomy_ledger
         kill_res = get_autonomy_ledger().kill_switch(actor="kill_switch", reason="emergency_kill_switch")
         autonomy_demoted = int(kill_res.get("demoted_count") or 0)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Ignored error in engage_kill_switch: %s", exc)
     return {
         "engaged": True,
         "stopped_tasks": stopped,
@@ -631,8 +632,8 @@ async def get_system_observability(auth: Any = Depends(require_auth)) -> Dict[st
         gw = app_mod.get_model_gateway() if hasattr(app_mod, "get_model_gateway") else None
         if gw is not None and hasattr(gw, "get_routing_history"):
             routing_traces = gw.get_routing_history(limit=15)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Ignored error in get_system_observability: %s", exc)
 
     memories: List[Dict[str, Any]] = []
     try:
@@ -640,16 +641,16 @@ async def get_system_observability(auth: Any = Depends(require_auth)) -> Dict[st
         if bridge is not None:
             acc = app_mod._account_id(auth)
             memories = await bridge.list_memories(account_id=acc, owner_id=acc, limit=10)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Ignored error in get_system_observability: %s", exc)
 
     devices: List[Dict[str, Any]] = []
     try:
         repo = app_mod.get_device_repository() if hasattr(app_mod, "get_device_repository") else None
         if repo is not None and hasattr(repo, "list_devices_detailed"):
             devices = await repo.list_devices_detailed(acc_uuid)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Ignored error in get_system_observability: %s", exc)
 
     from sunday.core.network_policy import network_policy
     from sunday.intelligence.telemetry import get_inference_profiler
@@ -915,8 +916,8 @@ def _attach_walkthrough_prompt_to_wake_snap(snap: Dict[str, Any]) -> None:
         if awaiting:
             snap["awake"] = True
             snap["idle_timeout_seconds"] = max(25, int(snap.get("idle_timeout_seconds") or 25))
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Ignored error in _attach_walkthrough_prompt_to_wake_snap: %s", exc)
 
 
 @router.get("/voice/wake-events")
@@ -1341,8 +1342,8 @@ async def voice_fast_assist(payload: Dict[str, Any], auth: Any = Depends(_option
                     tts_ms=round(min(350.0, total_ms * 0.25), 1),
                     barge_in_ms=38.0,
                 )
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in _finish: %s", exc)
         live_call_on = bool(voice_session_manager.get_wake_config().get("live_call_mode", False))
         is_dismiss = bool(resp.get("dismiss_orb"))
         if is_dismiss:
@@ -1369,8 +1370,8 @@ async def voice_fast_assist(payload: Dict[str, Any], auth: Any = Depends(_option
 
                 acc_str = str(app_mod._account_id(auth)) if auth is not None and hasattr(app_mod, "_account_id") else "default"
                 get_companion_context_bridge().record_turn(acc_str, transcript, reply_str)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in _finish: %s", exc)
         if (
             reply_str
             and not is_test_run
@@ -1453,8 +1454,8 @@ async def voice_fast_assist(payload: Dict[str, Any], auth: Any = Depends(_option
             try:
                 acc_val = app_mod._account_id(auth) if hasattr(app_mod, "_account_id") else None
                 app_mod._emit_ws_raw(acc_val, ev, None, data)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in _emit_wt_ws: %s", exc)
 
     raw_wt_cmd = str(parsed.get("command") or transcript).strip()
     if awaiting_scroll:
@@ -1567,8 +1568,8 @@ async def voice_fast_assist(payload: Dict[str, Any], auth: Any = Depends(_option
                             })
                             if len(sources) >= 2:
                                 break
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Ignored error in _fetch_realtime_research: %s", exc)
 
             if not isinstance(wiki_resp, Exception) and wiki_resp.status_code == 200:
                 try:
@@ -1593,8 +1594,8 @@ async def voice_fast_assist(payload: Dict[str, Any], auth: Any = Depends(_option
                                         "url": page_url,
                                         "summary": extract[:1400],
                                     })
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Ignored error in _fetch_realtime_research: %s", exc)
 
         deduped: List[Dict[str, str]] = []
         seen_keys: set[str] = set()
@@ -1648,8 +1649,8 @@ async def voice_fast_assist(payload: Dict[str, Any], auth: Any = Depends(_option
                     emotional_assessment=(personal_ctx or {}).get("emotional_assessment"),
                 )
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in _save_voice_memory_turn: %s", exc)
 
     _MEMORY_QUERY_RE = re.compile(
         r"\b(?:"
@@ -1919,8 +1920,8 @@ async def voice_fast_assist(payload: Dict[str, Any], auth: Any = Depends(_option
                 highlighted_text = str(hl.get("text") or get_recent_cached_highlight() or "").strip()
                 if highlighted_text:
                     screen_ctx["highlighted_text"] = highlighted_text
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in _answer_screen_query: %s", exc)
         if screen_ctx.get("screenshot_b64"):
             try:
                 from sunday.desktop.context_harvester import (
@@ -1953,15 +1954,15 @@ async def voice_fast_assist(payload: Dict[str, Any], auth: Any = Depends(_option
                     if calm:
                         screen_ctx["calm_rect"] = calm
                 screen_ctx["screen_map"] = build_structured_screen_map(screen_ctx)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in _answer_screen_query: %s", exc)
         if not screen_ctx.get("screen_map"):
             try:
                 from sunday.desktop.context_harvester import build_structured_screen_map
 
                 screen_ctx["screen_map"] = build_structured_screen_map(screen_ctx)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in _answer_screen_query: %s", exc)
         win_title = screen_ctx.get("window_title") or "your desktop"
         app_name = screen_ctx.get("app_name") or win_title
         process_name = screen_ctx.get("process_name") or "unknown"
@@ -1979,8 +1980,8 @@ async def voice_fast_assist(payload: Dict[str, Any], auth: Any = Depends(_option
 
             acc_str = str(acc_uuid) if acc_uuid is not None else "default"
             get_proactive_coordinator().record_foreground_app(acc_str, str(app_name), str(win_title))
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in _answer_screen_query: %s", exc)
         history_block = _format_rolling_history(rolling_history)
 
         ocr_text = str(screen_ctx.get("ocr_text") or "").strip()
@@ -3033,8 +3034,8 @@ async def voice_fast_assist(payload: Dict[str, Any], auth: Any = Depends(_option
                                         content=t_arg,
                                         memory_type="semantic",
                                     )
-                                except Exception:
-                                    pass
+                                except Exception as exc:
+                                    logger.debug("Ignored error in voice_fast_assist: %s", exc)
                             voice_session_manager.record_turn(session_id, transcript, f"Got it, I'll remember that {t_arg}.", entities=[t_arg])
                             return _finish(
                                 {
@@ -3180,8 +3181,8 @@ async def voice_fast_assist(payload: Dict[str, Any], auth: Any = Depends(_option
             acc_id_val = app_mod._account_id(auth) if auth is not None and hasattr(app_mod, "_account_id") else None
             for dop in draw_ops_out:
                 app_mod._emit_ws_raw(acc_id_val, "canvas.draw_op", None, {"op": dop})
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in voice_fast_assist: %s", exc)
     return _finish(
         {
             "wake_detected": parsed["wake_detected"],

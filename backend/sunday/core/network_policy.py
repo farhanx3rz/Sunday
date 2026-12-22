@@ -154,8 +154,8 @@ class SecurityStateStore:
                 if os.path.exists(tmp_path):
                     try:
                         os.remove(tmp_path)
-                    except Exception:
-                        pass
+                    except Exception as rm_exc:
+                        logger.debug("Ignored error in save cleanup: %s", rm_exc)
                 raise
             return state
 

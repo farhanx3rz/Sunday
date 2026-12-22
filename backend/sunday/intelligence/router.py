@@ -15,6 +15,8 @@ from .orchestration import AdaptiveHybridPolicy, QuotaAndCooldownManager
 from .providers.base import ProviderAdapter, ProviderError
 from .registry import ProviderRegistry
 from .task_classifier import PrivacyLevel, TaskCategory, TaskClassifier, TaskRequirement
+import logging
+logger = logging.getLogger(__name__)
 
 
 class NoEligibleModelError(ProviderError):
@@ -696,8 +698,8 @@ class ModelRouter:
                         reasons.append(
                             f"B1 calibrated competence ({req.category.value}={conf:.2f}, adj={delta:+.1f})"
                         )
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Ignored error in rank_candidates: %s", exc)
 
             reason_str = "; ".join(reasons) if reasons else "Eligible candidate"
             scored.append((model, score, reason_str))

@@ -12,6 +12,8 @@ from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field
 
 from sunday.core.audit import redact_secrets
+import logging
+logger = logging.getLogger(__name__)
 
 _DEPENDENCY_PLAYBOOK: Dict[str, Dict[str, Any]] = {
     "postgresql": {
@@ -408,8 +410,8 @@ class SelfDiagnosticsEngine:
                                 for l in rel_lessons:
                                     if l.lesson_type == "mistake" and l.guidance not in fixes:
                                         fixes.insert(0, l.guidance)
-                            except Exception:
-                                pass
+                            except Exception as exc:
+                                logger.debug("Ignored error in diagnose: %s", exc)
                         issues.append(
                             DiagnosticIssue(
                                 issue_id=f"cluster:{cl['capability_id']}:{cl['tool_id']}:{cl['failure_category']}",
@@ -424,8 +426,8 @@ class SelfDiagnosticsEngine:
                                 evidence=cl["evidence"],
                             )
                         )
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in diagnose: %s", exc)
 
         # 4. Calibration drift / regime change
         calibration_status: Dict[str, Any] = {}
@@ -497,8 +499,8 @@ class SelfDiagnosticsEngine:
                                 evidence=[f"level=0, reason={reason}"],
                             )
                         )
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in diagnose: %s", exc)
 
         # Sort issues by severity & compute health score
         issues.sort(key=lambda i: (_SEVERITY_RANK.get(i.severity, 0), len(i.affected_capabilities)), reverse=True)

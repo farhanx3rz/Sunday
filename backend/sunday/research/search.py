@@ -12,6 +12,8 @@ import httpx
 
 from sunday.browser.network_guard import BrowserNetworkError, BrowserNetworkGuard
 from sunday.research.planner import ResearchBudget, ResearchSecurityError, sanitize_search_query
+import logging
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -311,8 +313,8 @@ class HybridWebSearchProvider:
                 _add(await self.wiki.search(query, max_results=max_results))
             except ResearchSecurityError:
                 raise
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in search: %s", exc)
 
         return collected[:max_results]
 

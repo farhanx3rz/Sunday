@@ -7,6 +7,8 @@ from datetime import datetime
 from enum import Enum
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
+import logging
+logger = logging.getLogger(__name__)
 
 
 class ModelCapability(str, Enum):
@@ -107,8 +109,8 @@ class ModelCatalog:
                 data = json.loads(path.read_text(encoding="utf-8"))
                 if isinstance(data, list):
                     return {str(item) for item in data if isinstance(item, str)}
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in _load_disabled_models: %s", exc)
         return set()
 
     def _save_disabled_models(self) -> None:
@@ -116,8 +118,8 @@ class ModelCatalog:
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(sorted(self._disabled_models), indent=2), encoding="utf-8")
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in _save_disabled_models: %s", exc)
 
     def is_disabled(self, entry: ModelEntry) -> bool:
         return entry.id in self._disabled_models or entry.name in self._disabled_models

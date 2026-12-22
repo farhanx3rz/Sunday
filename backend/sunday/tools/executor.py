@@ -23,6 +23,8 @@ from sunday.device_protocol.contracts import (
     DeviceTaskResult,
     register_protocol_tool,
 )
+import logging
+logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from sunday.security.approvals import ApprovalStore
@@ -184,8 +186,8 @@ class ToolExecutor:
                 source_component="tool_executor",
             )
             get_outcome_publisher().publish(ev)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in _record_invocation: %s", exc)
         return res
 
     def list_invocations(self, task_id: Optional[UUID] = None) -> List[ToolResult]:

@@ -9,6 +9,8 @@ import os
 import sys
 import time
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+import logging
+logger = logging.getLogger(__name__)
 
 
 def _try_uia_selection() -> str:
@@ -23,8 +25,8 @@ def _try_uia_selection() -> str:
             interface=None,
         )
         # Try pywinauto's already-initialized UIA wrapper first for reliability
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Ignored error in _try_uia_selection: %s", exc)
     try:
         from pywinauto.uia_defines import IUIA  # type: ignore
 
@@ -112,8 +114,8 @@ def harvest_highlighted_text(
     if new_clip and new_clip != previous_clip.strip():
         try:
             setter(previous_clip)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in harvest_highlighted_text: %s", exc)
         return {
             "text": new_clip[:max_chars],
             "source": "clipboard",
@@ -203,8 +205,8 @@ def harvest_active_page_context(
                     break
             if not url and tabs:
                 url = str(tabs[0].get("url") or "")
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in harvest_active_page_context: %s", exc)
 
     if window_meta is not None and isinstance(window_meta.get("controls"), list) and window_meta.get("controls"):
         ctrls = list(window_meta.get("controls") or [])[:60]
@@ -648,8 +650,8 @@ def detect_visual_highlights_and_zones(
                             re_text = " ".join(str(getattr(ri, "text", "") or "").strip() for ri in (re_items or [])).strip()
                             if len(re_text) > len(best_hl):
                                 best_hl = re_text
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Ignored error in detect_visual_highlights_and_zones: %s", exc)
             if best_hl:
                 screen_ctx["highlighted_text"] = best_hl[:4000]
                 screen_ctx["highlight_source"] = "visual_selection"

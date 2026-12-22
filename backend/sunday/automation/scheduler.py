@@ -94,13 +94,13 @@ class CloudSchedulerService:
             oc = self._orchestrator_getter()
             if oc is not None and getattr(oc, "publisher", None) is not None:
                 oc.publisher.emit(event_type, task_id=task_id, payload=body, source="sunday.automation")
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignored error in _emit: %s", exc)
         if self._notify is not None:
             try:
                 self._notify(str(account_id), event_type.value, str(task_id) if task_id else None, body)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in _emit: %s", exc)
 
     def _on_core_event(self, event: Event) -> None:
         """Schedule async reaction to core events without blocking EventPublisher."""

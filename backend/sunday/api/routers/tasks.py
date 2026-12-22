@@ -11,6 +11,8 @@ from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 
 from sunday.core.security import require_auth
+import logging
+logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["tasks"])
 
@@ -103,8 +105,8 @@ async def create_task(payload: Dict[str, Any], auth: Any = Depends(require_auth)
                     worker_task = worker_running.get(task_uuid) if isinstance(worker_running, dict) else None
                     if worker_task is not None:
                         await worker_task
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Ignored error in _run_mobile_task: %s", exc)
                 final_task = await oc.get(task_uuid) or task
                 raw_status = getattr(final_task, "status", "unknown")
                 status_val = str(getattr(raw_status, "value", raw_status))

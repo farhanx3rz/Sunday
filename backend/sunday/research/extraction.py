@@ -10,6 +10,8 @@ from typing import List, Optional
 from bs4 import BeautifulSoup, Comment
 
 from sunday.files.untrusted import scan_untrusted_document_text
+import logging
+logger = logging.getLogger(__name__)
 
 
 _WEB_INJECTION_PATTERNS = (
@@ -104,8 +106,8 @@ class ContentExtractor:
                 data = json.loads(script.string or "")
                 if isinstance(data, dict) and data.get("datePublished"):
                     return str(data["datePublished"]).strip()[:64]
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Ignored error in _extract_html_pub_date: %s", exc)
         return None
 
     def extract(
