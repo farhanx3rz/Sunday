@@ -107,7 +107,7 @@ async def generate_pairing_code(request: Request) -> Dict[str, Any]:
             detail="Failed to generate pairing code",
         ) from exc
 
-    logger.info(
+    app_mod.logger.info(
         "============================================================\n"
         "  SUNDAY PAIRING CODE (expires in 5 minutes):\n"
         "  %s\n"
