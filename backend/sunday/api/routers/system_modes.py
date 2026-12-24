@@ -436,7 +436,43 @@ async def put_modes(payload: Dict[str, Any], auth: Any = Depends(require_scope("
             model=getattr(gw_prefs, "preferred_model", None),
             autonomy_mode=autonomy_mode,
         )
+    if offline_lock is not None:
+        from sunday.core.network_policy import network_policy
+        from sunday.core.windows_firewall import SocketInterceptor, WindowsFirewallManager
+        from sunday.intelligence.modes import OfflineLock
+
+        lock_enum = OfflineLock(offline_lock)
+        runtime.settings.offline_lock = offline_lock
+        SocketInterceptor.set_active(lock_enum == OfflineLock.LOCKED)
+        if lock_enum == OfflineLock.LOCKED:
+            gw = runtime.get_model_gateway()
+            gw.preferences.allow_cloud_fallback = False
+
+        if lock_enum == OfflineLock.LOCKED and WindowsFirewallManager.is_elevated():
+            WindowsFirewallManager.apply_firewall_block()
+        elif lock_enum == OfflineLock.UNLOCKED and WindowsFirewallManager.is_elevated():
+            WindowsFirewallManager.remove_firewall_block()
+
+        fw_status = WindowsFirewallManager.get_enforcement_status(requested_lock=offline_lock)
+        level = "os_level" if fw_status.get("rule_active") else "app_level"
+        network_policy.state_store.save(
+            lock_enum,
+            reason=payload.get("reason", "API toggle"),
+            enforcement_level=level,
+        )
+
     if mode is not None:
+        effective_lock = _get_effective_offline_lock()
+        if mode in {"online", "auto"} and effective_lock == "locked":
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "error": "offline_lock_active",
+                    "detail": "Cannot switch to online or auto mode while Offline Lock is active.",
+                    "mode": runtime.settings.operating_mode,
+                    "offline_lock": "locked",
+                },
+            )
         runtime.settings.operating_mode = mode
         gw = runtime.get_model_gateway()
         if mode == "online":
@@ -444,7 +480,7 @@ async def put_modes(payload: Dict[str, Any], auth: Any = Depends(require_scope("
             gw.preferences.allow_cloud_fallback = True
             from sunday.intelligence.model_catalog import HealthStatus
 
-            for prov_name in ("grok", "deepseek", "gemini", "openai", "anthropic"):
+            for prov_name in ("grok", "deepseek", "gemini", "nvidia", "openai", "anthropic"):
                 rec = gw.health_monitor.get_record(prov_name)
                 if rec and rec.status == HealthStatus.LOCAL_POLICY_BLOCKED:
                     gw.health_monitor._cache.pop(prov_name, None)
@@ -455,7 +491,7 @@ async def put_modes(payload: Dict[str, Any], auth: Any = Depends(require_scope("
                 gw.preferences.preferred_provider = saved_on_prov
                 gw.preferences.preferred_model = getattr(gw.preferences, "online_preferred_model", None) or gw.preferences.preferred_model
             if not gw.preferences.preferred_provider or not gw.credential_resolver.has_api_key(gw.preferences.preferred_provider):
-                for cand in list(gw.preferences.provider_priority or []) + ["grok", "deepseek", "gemini"]:
+                for cand in list(gw.preferences.provider_priority or []) + ["grok", "deepseek", "gemini", "nvidia"]:
                     if gw.credential_resolver.has_api_key(cand):
                         gw.preferences.preferred_provider = cand
                         entries = gw.catalog.list_by_provider(cand)
@@ -466,11 +502,13 @@ async def put_modes(payload: Dict[str, Any], auth: Any = Depends(require_scope("
                             gw.preferences.preferred_model = "gemini-2.5-flash" if "gemini-2.5-flash" in names else (names[0] if names else None)
                         elif cand == "deepseek":
                             gw.preferences.preferred_model = names[0] if names else "deepseek-chat"
+                        elif cand == "nvidia":
+                            gw.preferences.preferred_model = names[0] if names else None
                         break
         elif mode == "auto":
             from sunday.intelligence.model_catalog import HealthStatus
 
-            for prov_name in ("grok", "deepseek", "gemini", "openai", "anthropic"):
+            for prov_name in ("grok", "deepseek", "gemini", "nvidia", "openai", "anthropic"):
                 rec = gw.health_monitor.get_record(prov_name)
                 if rec and rec.status == HealthStatus.LOCAL_POLICY_BLOCKED:
                     gw.health_monitor._cache.pop(prov_name, None)
@@ -511,27 +549,6 @@ async def put_modes(payload: Dict[str, Any], auth: Any = Depends(require_scope("
             provider=gw.preferences.preferred_provider,
             model=gw.preferences.preferred_model,
             autonomy_mode=runtime.settings.autonomy_mode,
-        )
-    if offline_lock is not None:
-        from sunday.core.network_policy import network_policy
-        from sunday.core.windows_firewall import SocketInterceptor, WindowsFirewallManager
-        from sunday.intelligence.modes import OfflineLock
-
-        lock_enum = OfflineLock(offline_lock)
-        runtime.settings.offline_lock = offline_lock
-        SocketInterceptor.set_active(lock_enum == OfflineLock.LOCKED)
-
-        if lock_enum == OfflineLock.LOCKED and WindowsFirewallManager.is_elevated():
-            WindowsFirewallManager.apply_firewall_block()
-        elif lock_enum == OfflineLock.UNLOCKED and WindowsFirewallManager.is_elevated():
-            WindowsFirewallManager.remove_firewall_block()
-
-        fw_status = WindowsFirewallManager.get_enforcement_status(requested_lock=offline_lock)
-        level = "os_level" if fw_status.get("rule_active") else "app_level"
-        network_policy.state_store.save(
-            lock_enum,
-            reason=payload.get("reason", "API toggle"),
-            enforcement_level=level,
         )
 
     allow_local_browser_egress = payload.get("allow_local_browser_egress")

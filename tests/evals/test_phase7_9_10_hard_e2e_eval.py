@@ -558,7 +558,7 @@ async def test_p9_hard05_skill_learner_secret_pii_scrubbing_and_roundtrip_execut
     gh_tok = "ghp_1234567890abcdef1234567890abcdef"
     aws_key = "AKIA1234567890ABCDEF"
     task = Task(
-        user_request=rf"Echo C:\Users\Farhan\secrets.txt Bearer secret_token_12345 {aws_key}",
+        user_request=rf"Echo C:\Users\Alice\secrets.txt Bearer secret_token_12345 {aws_key}",
         task_type=TaskType.AUTOMATION,
         status=TaskStatus.COMPLETED,
         metadata={
@@ -567,7 +567,7 @@ async def test_p9_hard05_skill_learner_secret_pii_scrubbing_and_roundtrip_execut
                     "step_id": "1",
                     "description": f"Echo {gh_tok} and {jwt_tok}",
                     "tool": "system.echo",
-                    "arguments": {"message": rf"Path C:\Users\Farhan\doc.md token={jwt_tok} key={aws_key}"},
+                    "arguments": {"message": rf"Path C:\Users\Alice\doc.md token={jwt_tok} key={aws_key}"},
                     "status": "completed",
                 }
             ]
@@ -577,7 +577,7 @@ async def test_p9_hard05_skill_learner_secret_pii_scrubbing_and_roundtrip_execut
     learner = SkillLearner()
     proposed = learner.propose_from_completed_task(task, tool_registry=reg, skill_id="learned.clean_echo")
     raw_json = proposed.model_dump_json()
-    for secret in ("Farhan", jwt_tok, gh_tok, aws_key, "secret_token_12345"):
+    for secret in ("Alice", jwt_tok, gh_tok, aws_key, "secret_token_12345"):
         assert secret not in raw_json
 
     await svc.register_skill(account_id=acc_id, owner_id=acc_id, definition=proposed)

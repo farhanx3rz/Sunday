@@ -97,6 +97,7 @@ def _resolve_pc_approved_roots(
     if raw_env:
         roots.extend(p.strip() for p in raw_env.split(os.pathsep) if p.strip())
 
+    explicit_restricted = bool(roots)
     if not roots:
         home = Path(os.path.expanduser("~")).resolve()
         roots.extend([
@@ -109,9 +110,13 @@ def _resolve_pc_approved_roots(
     if base_dir:
         base_p = Path(base_dir).resolve(strict=False)
         if not _is_protected_root(base_p) and not _is_sensitive_system_path(base_p, DEFAULT_DENIED_SYSTEM_PATHS):
-            base_s = str(base_p)
-            if base_s not in roots:
-                roots.append(base_s)
+            if not explicit_restricted or any(
+                base_p == Path(r).resolve(strict=False) or base_p.is_relative_to(Path(r).resolve(strict=False))
+                for r in roots
+            ):
+                base_s = str(base_p)
+                if base_s not in roots:
+                    roots.append(base_s)
 
     return roots
 

@@ -335,7 +335,7 @@ async def test_phase9_skill_learner_scrubs_secrets_and_requires_approval(tmp_pat
     acc_id = str(uuid.uuid4())
 
     completed_task = Task(
-        user_request=r"Echo status from C:\Users\Farhan\secret_notes.txt using sk-1234567890abcdefghijklmnop",
+        user_request=r"Echo status from C:\Users\Alice\secret_notes.txt using sk-1234567890abcdefghijklmnop",
         task_type=TaskType.AUTOMATION,
         status=TaskStatus.COMPLETED,
         metadata={
@@ -349,9 +349,9 @@ async def test_phase9_skill_learner_scrubs_secrets_and_requires_approval(tmp_pat
                 },
                 {
                     "step_id": "2",
-                    "description": r"Echo C:\Users\Farhan\report.md with sk-1234567890abcdefghijklmnop",
+                    "description": r"Echo C:\Users\Alice\report.md with sk-1234567890abcdefghijklmnop",
                     "tool": "system.echo",
-                    "arguments": {"message": r"Hello C:\Users\Farhan sk-1234567890abcdefghijklmnop"},
+                    "arguments": {"message": r"Hello C:\Users\Alice sk-1234567890abcdefghijklmnop"},
                     "status": "completed",
                 },
             ]
@@ -362,7 +362,7 @@ async def test_phase9_skill_learner_scrubs_secrets_and_requires_approval(tmp_pat
     proposed = learner.propose_from_completed_task(completed_task, tool_registry=reg)
     serialized = proposed.model_dump_json()
     assert "sk-1234567890abcdefghijklmnop" not in serialized
-    assert "Farhan" not in serialized
+    assert "Alice" not in serialized
     assert proposed.source == SkillSource.LEARNED
     assert "{{input." in serialized
     assert len(proposed.tests) == 1

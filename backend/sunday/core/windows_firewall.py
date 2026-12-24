@@ -131,7 +131,6 @@ class WindowsFirewallManager:
         except ValueError:
             return None
 
-    @classmethod
     @staticmethod
     def _parse_netsh_rules(stdout: str) -> List[Dict[str, str]]:
         rules: List[Dict[str, str]] = []
@@ -213,8 +212,8 @@ class WindowsFirewallManager:
                     "program": rules[0].get("program"),
                     "profiles": rules[0].get("profiles"),
                 }
-        except Exception as exc:
-            logger.debug(f"netsh rule check failed: {exc}")
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
+            logger.warning("netsh rule check failed: %s", exc)
 
         try:
             import json as _json

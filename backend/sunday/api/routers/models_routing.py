@@ -331,7 +331,9 @@ async def remove_online_provider(
         norm = "grok"
     elif norm in {"google", "google_gemini"}:
         norm = "gemini"
-    if norm not in {"grok", "openai", "anthropic", "deepseek", "gemini"}:
+    elif norm in {"nvidia_nim", "nim"}:
+        norm = "nvidia"
+    if norm not in {"grok", "openai", "anthropic", "deepseek", "gemini", "nvidia"}:
         raise HTTPException(status_code=400, detail=f"Unsupported provider: {provider_name}")
 
     CredentialResolver.delete_api_key(norm, key_id=key_id)
@@ -384,7 +386,9 @@ async def set_primary_online_provider(
         norm = "grok"
     elif norm in {"google", "google_gemini"}:
         norm = "gemini"
-    if norm not in {"grok", "deepseek", "gemini"}:
+    elif norm in {"nvidia_nim", "nim"}:
+        norm = "nvidia"
+    if norm not in {"grok", "deepseek", "gemini", "nvidia"}:
         raise HTTPException(status_code=400, detail=f"Unsupported online provider: {provider_name}")
     if not CredentialResolver.has_api_key(norm):
         raise HTTPException(status_code=404, detail=f"Provider '{norm}' is not configured.")
@@ -610,7 +614,7 @@ async def update_routing_preferences(
                 pref.local_preferred_provider = pref.preferred_provider or "ollama"
                 pref.local_preferred_model = pref.preferred_model
         elif mode == "online" and "online_preferred_provider" not in payload and "online_preferred_model" not in payload:
-            if not pref.preferred_provider or pref.preferred_provider in {"grok", "deepseek", "gemini"}:
+            if not pref.preferred_provider or pref.preferred_provider in {"grok", "deepseek", "gemini", "nvidia"}:
                 pref.online_preferred_provider = pref.preferred_provider
                 pref.online_preferred_model = pref.preferred_model
         elif mode == "auto" and "auto_preferred_provider" not in payload and "auto_preferred_model" not in payload:
@@ -647,11 +651,11 @@ async def update_routing_preferences(
                     gw._provider_selected_models["gemini"] = norm_gem
 
     priority_candidate = pref.online_preferred_provider or pref.preferred_provider
-    if "online_preferred_provider" in payload and pref.online_preferred_provider in {"grok", "deepseek", "gemini"}:
+    if "online_preferred_provider" in payload and pref.online_preferred_provider in {"grok", "deepseek", "gemini", "nvidia"}:
         priority_candidate = pref.online_preferred_provider
-    elif "preferred_provider" in payload and pref.preferred_provider in {"grok", "deepseek", "gemini"}:
+    elif "preferred_provider" in payload and pref.preferred_provider in {"grok", "deepseek", "gemini", "nvidia"}:
         priority_candidate = pref.preferred_provider
-    if priority_candidate in {"grok", "deepseek", "gemini"}:
+    if priority_candidate in {"grok", "deepseek", "gemini", "nvidia"}:
         rest = [p for p in (pref.provider_priority or []) if p != priority_candidate]
         pref.provider_priority = [priority_candidate] + rest
 

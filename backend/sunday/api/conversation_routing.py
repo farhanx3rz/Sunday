@@ -358,14 +358,14 @@ async def _run_collaborative_team_scout(
         team_req = TaskClassifier.classify(_routing_classification_text(payload.message, payload.attachments))
         allow_cloud_sens = bool(getattr(getattr(gateway, "preferences", None), "allow_cloud_for_sensitive", False))
         if team_req.privacy_level not in {PrivacyLevel.SENSITIVE, PrivacyLevel.PRIVATE} or allow_cloud_sens:
-            if not is_local_model and target_provider in {"grok", "deepseek", "gemini", "openai", "anthropic"}:
+            if not is_local_model and target_provider in {"grok", "deepseek", "gemini", "my_gpu", "openai", "anthropic"}:
                 team_frontier_provider = target_provider
             else:
                 pref_prov_team = getattr(getattr(gateway, "preferences", None), "preferred_provider", None)
                 team_order: List[str] = []
-                if pref_prov_team and str(pref_prov_team).lower() in {"grok", "deepseek", "gemini", "openai", "anthropic"}:
+                if pref_prov_team and str(pref_prov_team).lower() in {"grok", "deepseek", "gemini", "my_gpu", "openai", "anthropic"}:
                     team_order.append(str(pref_prov_team).lower())
-                for cand_prov in ("grok", "deepseek", "gemini", "openai", "anthropic"):
+                for cand_prov in ("grok", "deepseek", "gemini", "my_gpu", "openai", "anthropic"):
                     if cand_prov not in team_order:
                         team_order.append(cand_prov)
                 for cand_prov in team_order:
@@ -377,7 +377,7 @@ async def _run_collaborative_team_scout(
                 if op_mode == "auto" and autonomy_mode == "full_autonomy":
                     team_scout_provider = "ollama"
                 elif op_mode == "online":
-                    for alt_prov in ("gemini", "grok", "deepseek", "openai", "anthropic"):
+                    for alt_prov in ("gemini", "grok", "deepseek", "my_gpu", "openai", "anthropic"):
                         if alt_prov != team_frontier_provider and gateway.credential_resolver.has_api_key(alt_prov):
                             team_scout_provider = alt_prov
                             break
@@ -438,7 +438,8 @@ def _build_stream_kwargs(
     elif companion_screenshot_b64:
         try:
             from sunday.intelligence.model_catalog import ModelCapability
-            from sunday.intelligence.providers import GeminiProvider, GrokProvider, NvidiaProvider, OllamaProvider
+            from sunday.intelligence.providers.ollama import OllamaProvider
+            from sunday.intelligence.providers.openai_compatible import GeminiProvider, GrokProvider, NvidiaProvider
 
             vis_ok = False
             if hasattr(gateway, "catalog"):
@@ -462,8 +463,8 @@ def _build_stream_kwargs(
                     else f"data:image/jpeg;base64,{companion_screenshot_b64}"
                 )
                 kw["images"] = [img_uri]
-        except Exception as exc:
-            logger.debug("Companion screenshot vision capability check skipped: %s", exc)
+        except (ImportError, AttributeError, ValueError, RuntimeError) as exc:
+            logger.warning("Companion screenshot vision capability check failed: %s", exc)
     if p_low == "ollama":
         kw["keep_alive"] = "30m" if m_low.startswith("qwen") else "0"
         if m_low.startswith("qwen"):

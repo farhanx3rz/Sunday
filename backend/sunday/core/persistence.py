@@ -515,20 +515,21 @@ class AsyncTaskManager:
         self._async_lock = asyncio.Lock()
 
     async def create(self, task_create: TaskCreate) -> Task:
-        task = self._logic.create(task_create)
-        try:
-            await self.store.create(task)
-        except Exception:
-            with self._logic._lock:
-                self._logic._tasks.pop(task.id, None)
-            raise
-        # Emit event AFTER successful store operation
-        self.publisher.emit(
-            EventType.TASK_CREATED,
-            task_id=task.id,
-            payload={"task_type": task.task_type.value if hasattr(task.task_type, "value") else str(task.task_type)},
-        )
-        return task
+        async with self._async_lock:
+            task = self._logic.create(task_create)
+            try:
+                await self.store.create(task)
+            except Exception:
+                with self._logic._lock:
+                    self._logic._tasks.pop(task.id, None)
+                raise
+            # Emit event AFTER successful store operation
+            self.publisher.emit(
+                EventType.TASK_CREATED,
+                task_id=task.id,
+                payload={"task_type": task.task_type.value if hasattr(task.task_type, "value") else str(task.task_type)},
+            )
+            return task
 
     async def update_status(self, task_id: UUID, status: TaskStatus) -> Task:
         async with self._async_lock:
@@ -567,34 +568,35 @@ class AsyncTaskManager:
             return task
 
     async def update(self, task_id: UUID, update: TaskUpdate | dict) -> Task:
-        old_task = self._logic.get(task_id)
-        if old_task is None:
-            raise KeyError(f"Task {task_id} not found")
-        old_task_copy = old_task.model_copy(deep=True)
+        async with self._async_lock:
+            old_task = self._logic.get(task_id)
+            if old_task is None:
+                raise KeyError(f"Task {task_id} not found")
+            old_task_copy = old_task.model_copy(deep=True)
 
-        task = self._logic.update(task_id, update)
-        payload_dict = (
-            update
-            if isinstance(update, dict)
-            else update.model_dump(exclude_unset=True)
-        )
-        payload = json.dumps({"update": payload_dict}, default=str)
-
-        try:
-            await self.store.save_with_event(
-                task,
-                EventType.TASK_PROGRESS.value,
-                payload,
+            task = self._logic.update(task_id, update)
+            payload_dict = (
+                update
+                if isinstance(update, dict)
+                else update.model_dump(exclude_unset=True)
             )
-        except Exception:
-            with self._logic._lock:
-                self._logic._tasks[task_id] = old_task_copy
-            raise
+            payload = json.dumps({"update": payload_dict}, default=str)
 
-        self.publisher.emit(
-            EventType.TASK_PROGRESS, task_id=task_id, payload={"update": payload_dict}
-        )
-        return task
+            try:
+                await self.store.save_with_event(
+                    task,
+                    EventType.TASK_PROGRESS.value,
+                    payload,
+                )
+            except Exception:
+                with self._logic._lock:
+                    self._logic._tasks[task_id] = old_task_copy
+                raise
+
+            self.publisher.emit(
+                EventType.TASK_PROGRESS, task_id=task_id, payload={"update": payload_dict}
+            )
+            return task
 
     async def checkpoint_plan(
         self,
@@ -630,21 +632,23 @@ class AsyncTaskManager:
         return self._logic.list()
 
     async def delete(self, task_id: UUID) -> bool:
-        deleted = await self.store.delete(task_id)
-        with self._logic._lock:
-            existed_mem = self._logic._tasks.pop(task_id, None) is not None
-        return deleted or existed_mem
+        async with self._async_lock:
+            deleted = await self.store.delete(task_id)
+            with self._logic._lock:
+                existed_mem = self._logic._tasks.pop(task_id, None) is not None
+            return deleted or existed_mem
 
     async def delete_many(self, task_ids: List[UUID]) -> int:
         if not task_ids:
             return 0
-        deleted_store = await self.store.delete_many(task_ids)
-        deleted_mem = 0
-        with self._logic._lock:
-            for tid in task_ids:
-                if self._logic._tasks.pop(tid, None) is not None:
-                    deleted_mem += 1
-        return max(deleted_store, deleted_mem)
+        async with self._async_lock:
+            deleted_store = await self.store.delete_many(task_ids)
+            deleted_mem = 0
+            with self._logic._lock:
+                for tid in task_ids:
+                    if self._logic._tasks.pop(tid, None) is not None:
+                        deleted_mem += 1
+            return max(deleted_store, deleted_mem)
 
     async def get_events(self, task_id: UUID) -> List[tuple]:
         return await self.store.get_events(task_id)

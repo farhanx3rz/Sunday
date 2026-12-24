@@ -615,14 +615,23 @@ def _subscribe_events(oc: Orchestrator) -> None:
     oc.task_manager.publisher.subscribe(handler)
 
 
+_GLOBAL_WS_EVENT_TYPES = frozenset(
+    {"system.mode_changed", "system.offline_lock_changed", "system.error"}
+)
+
+
 async def _broadcast_raw(
     target_account_id: Optional[str],
     event_type: str,
     task_id: Optional[str],
     payload_data: Dict[str, Any],
 ) -> None:
+    ev_type_str = getattr(event_type, "value", str(event_type))
+    if target_account_id is None and ev_type_str not in _GLOBAL_WS_EVENT_TYPES:
+        logger.warning("Dropping unscoped WebSocket event %s with no target_account_id", ev_type_str)
+        return
     payload = {
-        "type": event_type,
+        "type": ev_type_str,
         "task_id": task_id,
         "payload": payload_data,
         "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -678,6 +687,10 @@ async def _broadcast(event) -> None:
             logger.debug("Broadcast task lookup skipped: %s", exc)
             target_account_id = None
 
+    ev_type_str = getattr(event.type, "value", str(event.type))
+    if target_account_id is None and ev_type_str not in _GLOBAL_WS_EVENT_TYPES:
+        logger.warning("Dropping unscoped WebSocket event %s with no target_account_id", ev_type_str)
+        return
     payload = {
         "type": event.type,
         "task_id": str(event.task_id) if event.task_id else None,

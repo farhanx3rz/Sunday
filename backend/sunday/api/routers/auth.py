@@ -237,32 +237,37 @@ async def validate_token_endpoint(
             and password_auth_manager.verify_password(token)
         )
         if matched_pin or matched_pw:
+            is_loopback = client_ip in {"127.0.0.1", "::1", "localhost", "testclient"}
+            grant_desktop = bool(matched_pw and is_loopback)
+            issued_scope = "desktop" if grant_desktop else "mobile"
+            issued_name = "desktop" if grant_desktop else "mobile"
             ttl_seconds = secret_settings.auth_token_ttl_seconds if secret_settings.auth_token_ttl_seconds > 0 else None
             issued_token = await runtime.token_store.generate_token_async(
-                name="desktop",
+                name=issued_name,
                 ttl_seconds=ttl_seconds,
-                scope="desktop",
+                scope=issued_scope,
                 client_identity=client_ip,
                 request_id=request_id,
             )
             auth_rate_limiter.record_success(client_ip)
-            new_acc = await devices_router._account_id_for_plaintext_token(issued_token)
-            if new_acc is not None and client_ip in {"127.0.0.1", "::1", "localhost", "testclient"}:
+            if grant_desktop:
+                new_acc = await devices_router._account_id_for_plaintext_token(issued_token)
+                if new_acc is not None:
+                    try:
+                        await devices_router._bind_verified_local_worker_to_account(new_acc, client_host=client_ip)
+                    except (DatabaseAuthError, SQLAlchemyError, OSError, ValueError, RuntimeError) as bind_exc:
+                        logger.warning("Local worker bind on password validate skipped: %s", bind_exc)
                 try:
-                    await devices_router._bind_verified_local_worker_to_account(new_acc, client_host=client_ip)
-                except (DatabaseAuthError, SQLAlchemyError, OSError, ValueError, RuntimeError) as bind_exc:
-                    logger.warning("Local worker bind on password validate skipped: %s", bind_exc)
-            try:
-                from sunday.voice import voice_session_manager
+                    from sunday.voice import voice_session_manager
 
-                voice_session_manager.mark_desktop_authenticated()
-            except (ImportError, AttributeError, RuntimeError, OSError) as exc:
-                logger.warning("Voice session auth mark skipped: %s", exc)
+                    voice_session_manager.mark_desktop_authenticated()
+                except (ImportError, AttributeError, RuntimeError, OSError) as exc:
+                    logger.warning("Voice session auth mark skipped: %s", exc)
             return {
                 "valid": True,
                 "token": issued_token,
-                "name": "desktop",
-                "scope": "desktop",
+                "name": issued_name,
+                "scope": issued_scope,
                 "auth_method": "quick_pin" if matched_pin else "password",
                 "password_configured": True,
             }

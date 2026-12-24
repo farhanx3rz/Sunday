@@ -63,19 +63,27 @@ def _account_name(auth: Any) -> str:
     )
 
 
-async def _verify_device_ownership(device_id: str, auth: Any) -> None:
-    repo = runtime.get_device_repository() if hasattr(runtime, "get_device_repository") else None
-    if repo is None:
-        return
-    try:
-        dev_uuid = UUID(str(device_id))
-    except ValueError:
-        # Allow synthetic non-UUID device IDs only if no DB record exists or in push unit tests
-        return
-    acc_uuid = runtime._account_id(auth)
-    dev = await repo.get_device(dev_uuid)
-    if dev is not None and str(dev.account_id) != str(acc_uuid):
+async def _verify_device_ownership(device_id: str, auth: Any, *, require_existing: bool = False) -> None:
+    existing_sub = get_push_service().get_subscription(device_id)
+    caller_name = _account_name(auth)
+    if existing_sub is not None and existing_sub.get("account_id") != caller_name:
         raise HTTPException(status_code=403, detail="Device does not belong to authenticated account")
+
+    repo = runtime.get_device_repository() if hasattr(runtime, "get_device_repository") else None
+    dev = None
+    if repo is not None:
+        try:
+            dev_uuid = UUID(str(device_id))
+        except ValueError:
+            dev_uuid = None
+        if dev_uuid is not None:
+            acc_uuid = runtime._account_id(auth)
+            dev = await repo.get_device(dev_uuid)
+            if dev is not None and str(dev.account_id) != str(acc_uuid):
+                raise HTTPException(status_code=403, detail="Device does not belong to authenticated account")
+
+    if require_existing and dev is None and existing_sub is None:
+        raise HTTPException(status_code=403, detail="Device is not registered to authenticated account")
 
 
 @router.get("/channels")
@@ -260,5 +268,5 @@ async def get_device_notifications(
     device_id: str,
     auth: Any = Depends(require_auth),
 ) -> Dict[str, Any]:
-    await _verify_device_ownership(device_id, auth)
+    await _verify_device_ownership(device_id, auth, require_existing=True)
     return {"device_id": device_id, "notifications": get_push_service().list_notifications(device_id)}

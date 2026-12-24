@@ -39,6 +39,11 @@ class PushNotificationService:
             self._subscriptions[str(device_id)] = sub
         return sub
 
+    def get_subscription(self, device_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            sub = self._subscriptions.get(str(device_id))
+            return dict(sub) if sub is not None else None
+
     def enqueue_alert(
         self,
         *,

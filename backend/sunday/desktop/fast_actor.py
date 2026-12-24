@@ -111,7 +111,7 @@ _ONLINE_REQUIRED_RE = re.compile(
     r"search\s+(?:the\s+)?web|web\s+search|look\s+up\s+online|search\s+online|"
     r"google\s+(?:this|that|for)|browse\s+(?:the\s+)?web|"
     r"latest\s+news|current\s+(?:price|weather|stock|score)|weather\s+in|"
-    r"research\s+online|use\s+(?:frontier|cloud|grok|gemini|deepseek)"
+    r"research\s+online|use\s+(?:frontier|cloud|grok|gemini|deepseek|my\s+gpu)"
     r")\b",
     re.IGNORECASE,
 )
@@ -1422,17 +1422,6 @@ def extract_screen_ocr_items(
 
     if sys.platform != "win32":
         return []
-
-    try:
-        from sunday import native_bridge
-
-        native_apps = native_bridge.index_windows_start_apps()
-        if native_apps:
-            with _START_APPS_LOCK:
-                _START_APPS_CACHE = (time.time(), native_apps)
-            return native_apps
-    except Exception as exc:
-        logger.debug("Ignored error in extract_screen_ocr_items: %s", exc)
 
     import json
     import subprocess

@@ -409,11 +409,19 @@ async def batch_decide_task_approvals(
 
     actor = str(payload.get("actor") or getattr(auth, "token_name", None) or getattr(auth, "name", "operator"))
     decisions = payload.get("decisions") or []
+    if not isinstance(decisions, list):
+        return JSONResponse(status_code=400, content={"error": "decisions must be a list"})
     results = []
     latest_task = existing
     for item in decisions:
+        if not isinstance(item, dict):
+            results.append({"approval_id": None, "ok": False, "error": "invalid_decision_item"})
+            continue
         raw_id = item.get("approval_id")
-        action = str(item.get("action") or "approve").strip().lower()
+        action = str(item.get("action") or "").strip().lower()
+        if action not in {"approve", "reject"}:
+            results.append({"approval_id": str(raw_id), "ok": False, "error": f"invalid_action:{action or 'missing'}"})
+            continue
         try:
             a_uid = uuid.UUID(str(raw_id))
             if action == "reject":
@@ -425,7 +433,7 @@ async def batch_decide_task_approvals(
                     replan=bool(item.get("replan", False)),
                 )
                 results.append({"approval_id": str(a_uid), "status": rec.status.value, "ok": True})
-            else:
+            elif action == "approve":
                 if approval_store is None:
                     results.append({"approval_id": str(a_uid), "ok": False, "error": "approval store unavailable"})
                     continue

@@ -836,6 +836,6 @@ async def test_untrusted_document_controls_and_malformed_input_defense(tmp_path:
     assert bomb_err.value.detail.code == "malformed_document"
 
     # 6. Telemetry path redaction removes OS user profile directory names
-    redacted = redact_local_path_for_telemetry(r"C:\Users\Farhan\Documents\secret.docx")
-    assert "Farhan" not in redacted
+    redacted = redact_local_path_for_telemetry(r"C:\Users\Alice\Documents\secret.docx")
+    assert "Alice" not in redacted
     assert "<USER_HOME>" in redacted

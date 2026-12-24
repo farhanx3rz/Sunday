@@ -187,7 +187,7 @@ async def test_bonsai_local_provider_discovery_health_and_thinking_toggle(monkey
                     "object": "list",
                     "data": [
                         {
-                            "id": r"C:\Users\Farhan\.ollama\models\blobs\sha256-103a11c94324029d8bae3f8152f30bba414730064cfb77438f8589db72e1aa85",
+                            "id": r"C:\Users\Alice\.ollama\models\blobs\sha256-103a11c94324029d8bae3f8152f30bba414730064cfb77438f8589db72e1aa85",
                             "meta": {"n_ctx": 4096},
                         }
                     ],

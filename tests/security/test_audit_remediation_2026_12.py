@@ -384,6 +384,7 @@ def test_coding_orchestrator_production_docker_enforcement(tmp_path: Path, monke
     from sunday.coding_orchestrator.store import CodingWorkspaceStore
     from sunday.core.config import is_production_env
 
+    monkeypatch.delenv("SUNDAY_ENV", raising=False)
     monkeypatch.setenv("ENVIRONMENT", "production")
     assert is_production_env() is True
 

@@ -112,7 +112,7 @@ def test_2_windows_sandbox_wsb_traversal_and_elevation_boundary(tmp_path: Path) 
 
     # Traversal in mapped folder must fail closed
     with pytest.raises(PathSafetyError):
-        generate_wsb_xml([{"host_folder": r"C:\Users\Farhan\..\Windows\System32", "read_only": False}])
+        generate_wsb_xml([{"host_folder": r"C:\Users\Alice\..\Windows\System32", "read_only": False}])
 
     elev_req = check_elevation_boundary(target_elevated=True, require_admin=True)
     if not elev_req["current_elevated"]:
@@ -196,7 +196,7 @@ def test_4_memory_session_gating_owner_daily_efficiency_and_markdown_api(authed_
 
     # Token/char efficiency measurement: OWNER + DAILY compact summary vs 30 raw items
     profile = PersonalProfile(
-        explicit_facts=["Name: Farhan"],
+        explicit_facts=["Name: Alice"],
         active_projects=["Sunday Hybrid Agent"],
         preferred_workflows=["Audit-first TDD"],
         communication_preferences=["Concise technical answers"],
@@ -213,7 +213,7 @@ def test_4_memory_session_gating_owner_daily_efficiency_and_markdown_api(authed_
     assert reduction_pct > 75.0
 
     md_doc = export_markdown_memory(profile, raw_items[:3])
-    assert "# USER.md" in md_doc["USER.md"] and "Farhan" in md_doc["USER.md"]
+    assert "# USER.md" in md_doc["USER.md"] and "Alice" in md_doc["USER.md"]
     assert "# DAILY.md" in md_doc["DAILY.md"]
 
     resp = authed_client.get("/memory/export/markdown")
