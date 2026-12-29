@@ -66,6 +66,7 @@ class CyclePlanningMixin:
         )
         return has_build_verb and has_project_noun and component_hits >= 3
 
+    @staticmethod
     def _request_requires_tool_execution(user_request: str) -> bool:
         """Return True when the prompt clearly requests concrete workspace/system/browser/desktop execution."""
         raw = (user_request or "").strip()

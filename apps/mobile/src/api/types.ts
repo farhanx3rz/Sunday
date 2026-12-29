@@ -249,3 +249,82 @@ export interface PasswordLoginResponse {
   name: string
   scope: string
 }
+
+export interface PasswordLoginResponse {
+  valid: boolean
+  token: string
+  name: string
+  scope: string
+  auth_method: 'password' | 'quick_pin' | 'password_setup' | 'token'
+  password_configured: boolean
+  created_initial_password?: boolean
+  expires_at?: string | null
+}
+
+export interface QuickPinResponse {
+  pin: string
+  expires_in_seconds: number
+  lan_urls: string[]
+}
+
+export interface PasswordUpdateResponse {
+  updated: boolean
+  password_configured: boolean
+  message: string
+}
+
+export interface RotatedDeviceCredential {
+  device_id: string
+  credential: string
+  credential_epoch: number
+}
+
+export interface MemoryGraphNode {
+  id: string
+  memory_id?: string
+  label: string
+  kind: 'root' | 'hub' | 'memory' | 'profile'
+  hub_key: string
+  sub_cluster?: string
+  category: string
+  theme: string
+  icon?: string
+  content: string
+  memory_type: string
+  project_tag?: string | null
+  confidence: number
+  importance: number
+  version?: number
+}
+
+export interface MemoryGraphHub {
+  id: string
+  key: string
+  category: string
+  theme: string
+  icon: string
+  child_count: number
+}
+
+export interface MemoryGraphEdge {
+  id: string
+  source: string
+  target: string
+  relation_type: string
+  confidence: number
+  kind: string
+}
+
+export interface MemoryGraphResponse {
+  available?: boolean
+  user_name: string
+  nodes: MemoryGraphNode[]
+  edges: MemoryGraphEdge[]
+  hubs: MemoryGraphHub[]
+  core_memory_blocks: Record<string, string>
+  stats: {
+    total_memories: number
+    total_connections: number
+    last_sync?: string
+  }
+}

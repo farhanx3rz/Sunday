@@ -40,7 +40,8 @@ export function animateSpring({
 
   const step = (now: number) => {
     if (cancelled) return
-    const dt = Math.min((now - lastTime) / 1000, 0.032)
+    const cur = performance.now()
+    const dt = Math.max(0.001, Math.min((now - lastTime) / 1000, 0.032))
     lastTime = now
 
     const subSteps = 2
@@ -54,7 +55,8 @@ export function animateSpring({
 
     const settled =
       (Math.abs(to - x) <= precision && Math.abs(v) <= 24) ||
-      now - startTime >= 500
+      now - startTime >= 500 ||
+      cur - startTime >= 500
 
     if (settled) {
       onUpdate(to)

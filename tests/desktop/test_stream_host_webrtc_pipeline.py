@@ -35,6 +35,11 @@ from sunday_worker.main import WorkerRuntime
 from sunday_worker.stream_host import StreamHostSupervisor, find_stream_host_binary, stop_stream_host_supervisor
 from sunday_worker.transport import WorkerTransport
 
+_requires_stream_host = pytest.mark.skipif(
+    sys.platform != "win32" or find_stream_host_binary() is None,
+    reason="Requires Windows and built sunday_stream_host.exe",
+)
+
 
 def _sample_browser_sdp_offer() -> str:
     return (
@@ -77,6 +82,7 @@ def _sample_browser_sdp_offer() -> str:
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows-only SundayStreamHost")
+@_requires_stream_host
 def test_stream_host_direct_stdio_webrtc_offer_answer_and_eof_exit():
     exe = find_stream_host_binary()
     assert exe is not None and exe.is_file(), "sunday_stream_host.exe must be built first"
@@ -145,6 +151,7 @@ def test_stream_host_direct_stdio_webrtc_offer_answer_and_eof_exit():
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows-only end-to-end WebSocket stream test")
 @pytest.mark.asyncio
+@_requires_stream_host
 async def test_live_websocket_signaling_proxy_and_offline_lock_kill(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     from cryptography.fernet import Fernet
 
@@ -324,6 +331,7 @@ async def test_live_websocket_signaling_proxy_and_offline_lock_kill(tmp_path: Pa
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows-only live browser WebRTC test")
 @pytest.mark.asyncio
+@_requires_stream_host
 async def test_real_browser_webrtc_video_and_datachannel_e2e(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Full real-browser (MS Edge) -> FastAPI -> /devices/connect WS -> pc-worker -> sunday_stream_host.exe WebRTC video."""
     from cryptography.fernet import Fernet
@@ -592,6 +600,7 @@ async def test_real_browser_webrtc_video_and_datachannel_e2e(tmp_path: Path, mon
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows-only SundayStreamHost")
+@_requires_stream_host
 def test_stream_host_stun_srflx_candidate_discovery():
     """Verify sunday_stream_host.exe probes stunServer and emits a typ srflx candidate in the SDP answer."""
     import socket
@@ -656,6 +665,7 @@ def test_stream_host_stun_srflx_candidate_discovery():
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows-only TURN + AI tool test")
 @pytest.mark.asyncio
+@_requires_stream_host
 async def test_turn_credentials_and_ai_stream_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Verify ephemeral coturn HMAC-SHA1 credentials and AI ToolRegistry stream.{status,start,stop}."""
     import base64
