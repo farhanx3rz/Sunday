@@ -178,6 +178,7 @@ class LocalFilesystemWorkerAdapter:
         arguments: Dict[str, Any],
         *,
         approval_receipt: Optional[Any] = None,
+        protect_destructive: bool = True,
     ) -> Dict[str, Any]:
         handlers = {
             "files.search": self._search,
@@ -185,28 +186,60 @@ class LocalFilesystemWorkerAdapter:
             "files.read_text": self._read_text,
             "files.read_metadata": self._read_metadata,
             "files.create": self._create,
-            "files.edit": self._edit,
-            "files.copy": self._copy,
-            "files.move": self._move,
-            "files.rename": self._rename,
-            "files.delete": self._delete,
-            "files.trash": self._trash,
             "files.hash": self._hash,
             "files.compare": self._compare,
             "files.parse_document": self._parse_document,
-            "files.generate_document": self._generate_document,
             "files.mkdir": self._mkdir,
             "files.delete_directory": self._delete_directory,
             "files.apply_patch": self._apply_patch,
             "files.archive": self._archive,
             "files.watch_poll": self._watch_poll,
+            "files.delete": self._delete,
+            "files.trash": self._trash,
         }
-        if tool_id == "files.write":
-            return self._write(arguments, approval_receipt=approval_receipt)
+        guarded_replace_handlers = {
+            "files.write": self._write,
+            "files.edit": self._edit,
+            "files.copy": self._copy,
+            "files.move": self._move,
+            "files.rename": self._rename,
+            "files.generate_document": self._generate_document,
+        }
+        if tool_id in guarded_replace_handlers:
+            return guarded_replace_handlers[tool_id](
+                arguments,
+                approval_receipt=approval_receipt,
+                protect_destructive=protect_destructive,
+            )
         fn = handlers.get(tool_id)
         if fn is None:
             raise ValueError("unregistered tool")
         return fn(arguments)
+
+    def _require_overwrite_approval(
+        self,
+        tool_id: str,
+        target: Path,
+        raw_args: Dict[str, Any],
+        approval_receipt: Optional[Any],
+        *,
+        protect_destructive: bool = True,
+    ) -> None:
+        is_staging = (
+            self._guard.staging_dir in target.parents
+            or target == self._guard.staging_dir
+        )
+        if is_staging or not protect_destructive:
+            return
+        from sunday.security.receipt_binding import worker_receipt_guard
+
+        worker_receipt_guard.verify_and_consume(
+            approval_receipt,
+            tool_id=tool_id,
+            arguments={**dict(raw_args or {}), "_resolved_target": str(target)},
+            missing_code="overwrite_approval_required",
+            missing_message=f"Refused to replace existing file '{target}' without explicit user approval",
+        )
 
     def _entry_info(self, p: Path) -> FileEntryInfo:
         st = p.stat()
@@ -399,7 +432,13 @@ class LocalFilesystemWorkerAdapter:
             changed_resources=[str(target)],
         ).model_dump(mode="json")
 
-    def _write(self, raw_args: Dict[str, Any], *, approval_receipt: Optional[Any] = None) -> Dict[str, Any]:
+    def _write(
+        self,
+        raw_args: Dict[str, Any],
+        *,
+        approval_receipt: Optional[Any] = None,
+        protect_destructive: bool = True,
+    ) -> Dict[str, Any]:
         req = WriteFileInput.model_validate(raw_args)
         target = self._guard.revalidate_before_operation(
             req.path,
@@ -407,15 +446,9 @@ class LocalFilesystemWorkerAdapter:
             expected_sha256=req.expected_sha256,
         )
         existed = target.exists()
-        is_staging = (
-            self._guard.staging_dir in target.parents
-            or target == self._guard.staging_dir
-        )
-        if existed and not is_staging and not approval_receipt:
-            raise ToolError(
-                "overwrite_approval_required",
-                f"Refused to overwrite existing file '{target}' without explicit user approval",
-                retryable=False,
+        if existed:
+            self._require_overwrite_approval(
+                "files.write", target, raw_args, approval_receipt, protect_destructive=protect_destructive
             )
         data = req.content.encode(req.encoding)
         expected_sha = hashlib.sha256(data).hexdigest()
@@ -440,7 +473,13 @@ class LocalFilesystemWorkerAdapter:
             changed_resources=[str(target)],
         ).model_dump(mode="json")
 
-    def _edit(self, raw_args: Dict[str, Any]) -> Dict[str, Any]:
+    def _edit(
+        self,
+        raw_args: Dict[str, Any],
+        *,
+        approval_receipt: Optional[Any] = None,
+        protect_destructive: bool = True,
+    ) -> Dict[str, Any]:
         req = EditFileInput.model_validate(raw_args)
         target = self._guard.revalidate_before_operation(
             req.path,
@@ -449,6 +488,9 @@ class LocalFilesystemWorkerAdapter:
         )
         if not target.is_file():
             raise ToolError("validation_error", f"Edit target is not a file: {target}")
+        self._require_overwrite_approval(
+            "files.edit", target, raw_args, approval_receipt, protect_destructive=protect_destructive
+        )
 
         try:
             original = target.read_bytes().decode(req.encoding)
@@ -502,7 +544,13 @@ class LocalFilesystemWorkerAdapter:
             changed_resources=[str(target)],
         ).model_dump(mode="json")
 
-    def _copy(self, raw_args: Dict[str, Any]) -> Dict[str, Any]:
+    def _copy(
+        self,
+        raw_args: Dict[str, Any],
+        *,
+        approval_receipt: Optional[Any] = None,
+        protect_destructive: bool = True,
+    ) -> Dict[str, Any]:
         req = CopyFileInput.model_validate(raw_args)
         src = self._guard.revalidate_before_operation(
             req.source_path,
@@ -514,6 +562,10 @@ class LocalFilesystemWorkerAdapter:
         dst = self._guard.revalidate_before_operation(req.destination_path, must_exist=None)
         if src == dst:
             raise ToolError("validation_error", "Source and destination paths must differ")
+        if dst.exists():
+            self._require_overwrite_approval(
+                "files.copy", dst, raw_args, approval_receipt, protect_destructive=protect_destructive
+            )
         data = src.read_bytes()
         src_sha = hashlib.sha256(data).hexdigest()
         rollback = self._guard.stage_and_atomic_write(
@@ -537,7 +589,13 @@ class LocalFilesystemWorkerAdapter:
             changed_resources=[str(dst)],
         ).model_dump(mode="json")
 
-    def _move(self, raw_args: Dict[str, Any]) -> Dict[str, Any]:
+    def _move(
+        self,
+        raw_args: Dict[str, Any],
+        *,
+        approval_receipt: Optional[Any] = None,
+        protect_destructive: bool = True,
+    ) -> Dict[str, Any]:
         req = MoveFileInput.model_validate(raw_args)
         src = self._guard.revalidate_before_operation(
             req.source_path,
@@ -549,8 +607,12 @@ class LocalFilesystemWorkerAdapter:
         dst = self._guard.revalidate_before_operation(req.destination_path, must_exist=None)
         if src == dst:
             raise ToolError("validation_error", "Source and destination paths must differ")
-        if dst.exists() and not req.overwrite:
-            raise PathSafetyError(f"Refusing to overwrite destination without overwrite=True: {dst}", code="already_exists")
+        if dst.exists():
+            self._require_overwrite_approval(
+                "files.move", dst, raw_args, approval_receipt, protect_destructive=protect_destructive
+            )
+            if not req.overwrite:
+                raise PathSafetyError(f"Refusing to overwrite destination without overwrite=True: {dst}", code="already_exists")
 
         src_sha = compute_file_sha256(src)
         rollback = self._guard.create_rollback_backup(dst if dst.exists() else src, operation="move")
@@ -573,7 +635,13 @@ class LocalFilesystemWorkerAdapter:
             changed_resources=[str(src), str(dst)],
         ).model_dump(mode="json")
 
-    def _rename(self, raw_args: Dict[str, Any]) -> Dict[str, Any]:
+    def _rename(
+        self,
+        raw_args: Dict[str, Any],
+        *,
+        approval_receipt: Optional[Any] = None,
+        protect_destructive: bool = True,
+    ) -> Dict[str, Any]:
         req = RenameFileInput.model_validate(raw_args)
         if any(ch in req.new_name for ch in ("/", "\\", ":", "\x00")) or req.new_name in {".", ".."}:
             raise PathSafetyError("Invalid target filename for rename")
@@ -585,8 +653,12 @@ class LocalFilesystemWorkerAdapter:
         if not src.is_file():
             raise ToolError("validation_error", f"Rename target is not a file: {src}")
         dst = self._guard.revalidate_before_operation(src.parent / req.new_name, must_exist=None)
-        if dst.exists() and not req.overwrite:
-            raise PathSafetyError(f"Refusing to overwrite destination without overwrite=True: {dst}", code="already_exists")
+        if dst.exists():
+            self._require_overwrite_approval(
+                "files.rename", dst, raw_args, approval_receipt, protect_destructive=protect_destructive
+            )
+            if not req.overwrite:
+                raise PathSafetyError(f"Refusing to overwrite destination without overwrite=True: {dst}", code="already_exists")
         src_sha = compute_file_sha256(src)
         rollback = self._guard.create_rollback_backup(dst if dst.exists() else src, operation="rename")
         os.replace(src, dst)
@@ -776,14 +848,24 @@ class LocalFilesystemWorkerAdapter:
         )
         return parsed.model_dump(mode="json")
 
-    def _generate_document(self, raw_args: Dict[str, Any]) -> Dict[str, Any]:
+    def _generate_document(
+        self,
+        raw_args: Dict[str, Any],
+        *,
+        approval_receipt: Optional[Any] = None,
+        protect_destructive: bool = True,
+    ) -> Dict[str, Any]:
         req = GenerateDocumentInput.model_validate(raw_args)
         target = self._guard.revalidate_before_operation(req.output_path, must_exist=None)
-        if target.exists() and not req.overwrite:
-            raise PathSafetyError(
-                f"Refusing to overwrite existing document without overwrite=True: {target}",
-                code="already_exists",
+        if target.exists():
+            self._require_overwrite_approval(
+                "files.generate_document", target, raw_args, approval_receipt, protect_destructive=protect_destructive
             )
+            if not req.overwrite:
+                raise PathSafetyError(
+                    f"Refusing to overwrite existing document without overwrite=True: {target}",
+                    code="already_exists",
+                )
         ext_map = {
             "pdf": ".pdf",
             "docx": ".docx",

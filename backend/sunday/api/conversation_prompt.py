@@ -463,6 +463,9 @@ def _build_conversation_parts(
     learned_howtos_section: Optional[str] = None,
     conversation_id: Optional[str] = None,
     system_awareness_summary: Optional[str] = None,
+    context_window: Optional[int] = None,
+    is_local_model: bool = False,
+    older_history_summary: Optional[str] = None,
 ) -> tuple[str, List[Dict[str, str]], str]:
     """Build structured (system_prompt, history_messages, user_message) for Sunday Chat."""
     if autonomy_mode == "full_autonomy":
@@ -558,11 +561,19 @@ def _build_conversation_parts(
             )
 
         if profile_summary and (personal_or_project or memory_intent != "general"):
-            system_sections.append(f"[User Profile & Preferences]\n{profile_summary[:1200]}")
+            system_sections.append(f"[User Profile & Preferences]\n{profile_summary[:1800]}")
         elif profile_summary:
             uname = str(personal_context.get("user_name") or "").strip()
             if uname:
                 system_sections.append(f"[User Context]\nUser's name is {uname}.")
+
+        saved_prefs = personal_context.get("saved_preferences") or []
+        if saved_prefs:
+            pref_lines = "\n".join(f"- {str(p).strip()}" for p in saved_prefs[:12] if str(p).strip())
+            if pref_lines:
+                system_sections.append(
+                    "[Saved User Preferences & Corrections — Always Follow]\n" + pref_lines[:2400]
+                )
 
         core_blocks_text = str(personal_context.get("core_blocks_text") or "").strip()
         include_core_blocks = (
@@ -692,7 +703,7 @@ def _build_conversation_parts(
             )
         system_sections.append("\n".join(protocol_lines))
 
-    system_prompt = "\n\n".join(system_sections)
+    from sunday.api.conversation_history import compact_conversation_history, resolve_history_char_budget
 
     effective_history = history
     if not effective_history and personal_context and personal_context.get("persisted_history"):
@@ -700,13 +711,19 @@ def _build_conversation_parts(
             ConversationMessage(role=str(t["role"]), content=str(t["content"]))
             for t in personal_context["persisted_history"]
         ]
-    history_messages: List[Dict[str, str]] = []
-    for turn in effective_history[-20:]:
-        if turn.role not in {"user", "assistant"} or not turn.content.strip():
-            continue
-        if turn.role == "assistant" and _is_stale_vision_refusal(turn.content):
-            continue
-        history_messages.append({"role": turn.role, "content": turn.content.strip()[:2000]})
+    hist_budget = resolve_history_char_budget(
+        context_window=context_window,
+        is_local=is_local_model,
+        purpose="chat",
+    )
+    older_summary, history_messages, _older_turns = compact_conversation_history(
+        effective_history,
+        max_chars=hist_budget,
+        precomputed_summary=older_history_summary,
+    )
+    if older_summary:
+        system_sections.append(f"[Earlier Conversation Summary]\n{older_summary}")
+    system_prompt = "\n\n".join(system_sections)
 
     att_sections: list[str] = []
     has_images = False
@@ -768,6 +785,9 @@ def build_conversation_messages(
     learned_howtos_section: Optional[str] = None,
     conversation_id: Optional[str] = None,
     system_awareness_summary: Optional[str] = None,
+    context_window: Optional[int] = None,
+    is_local_model: bool = False,
+    older_history_summary: Optional[str] = None,
 ) -> List[Dict[str, str]]:
     """Build structured OpenAI/Ollama/Anthropic chat messages for Sunday Chat."""
     system_prompt, history_messages, combined_user = _build_conversation_parts(
@@ -790,6 +810,9 @@ def build_conversation_messages(
         learned_howtos_section=learned_howtos_section,
         conversation_id=conversation_id,
         system_awareness_summary=system_awareness_summary,
+        context_window=context_window,
+        is_local_model=is_local_model,
+        older_history_summary=older_history_summary,
     )
     return [
         {"role": "system", "content": system_prompt},
@@ -819,6 +842,9 @@ def _conversation_prompt(
     learned_howtos_section: Optional[str] = None,
     conversation_id: Optional[str] = None,
     system_awareness_summary: Optional[str] = None,
+    context_window: Optional[int] = None,
+    is_local_model: bool = False,
+    older_history_summary: Optional[str] = None,
 ) -> str:
     """Build bounded conversational prompt with Sunday's identity, memory, emotional adaptation, and self-model."""
     system_prompt, history_messages, combined_user = _build_conversation_parts(
@@ -841,6 +867,9 @@ def _conversation_prompt(
         learned_howtos_section=learned_howtos_section,
         conversation_id=conversation_id,
         system_awareness_summary=system_awareness_summary,
+        context_window=context_window,
+        is_local_model=is_local_model,
+        older_history_summary=older_history_summary,
     )
     turns: list[str] = [system_prompt]
     for turn in history_messages:

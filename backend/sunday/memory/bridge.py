@@ -294,6 +294,7 @@ class CognitiveMemoryBridge:
         self.consolidator = MemoryConsolidator(session_factory, self.repo)
         self.kg_engine = KnowledgeGraphEngine(session_factory, self.repo, self.profile_service)
         self.emotion_engine = EmotionalIntelligenceEngine()
+        self._pending_forget_confirmations: Dict[tuple[str, str], Dict[str, Any]] = {}
         self.metrics: Dict[str, Any] = {
             "last_retrieval_ms": 0.0,
             "last_extraction_ms": 0.0,
@@ -399,6 +400,7 @@ class CognitiveMemoryBridge:
             owner_id=own,
             message=message,
             history=history,
+            conversation_id=conversation_id,
         )
         raw_profile, prior_emotion = await self.profile_service.get_profile(acc, own)
         profile, _ = sanitize_profile(raw_profile)
@@ -643,7 +645,7 @@ class CognitiveMemoryBridge:
                         select(Message)
                         .where(Message.conversation_id == conv.id)
                         .order_by(Message.created_at.desc())
-                        .limit(10)
+                        .limit(200)
                     )
                     rows = list((await session.execute(msg_stmt)).scalars().all())
                     return [{"role": m.role, "content": m.content} for m in reversed(rows)]
@@ -651,10 +653,21 @@ class CognitiveMemoryBridge:
                 logger.warning("Persisted history lookup degraded: %s", exc)
                 return []
 
-        recalled, project_info, persisted_history = await asyncio.gather(
+        async def _load_saved_preferences() -> List[str]:
+            try:
+                pref_items = await self.repo.list_by_scope(
+                    acc, own, memory_type=MemoryType.PREFERENCE.value, limit=30
+                )
+                return [str(it.content or "").strip() for it in pref_items if str(it.content or "").strip()]
+            except Exception as exc:
+                logger.debug("Saved preferences lookup degraded: %s", exc)
+                return []
+
+        recalled, project_info, persisted_history, saved_preferences = await asyncio.gather(
             _load_recalled(),
             _load_project_info(),
             _load_persisted_history(),
+            _load_saved_preferences(),
         )
 
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
@@ -673,6 +686,7 @@ class CognitiveMemoryBridge:
             ),
             "core_memory_blocks": dict(profile.core_memory_blocks),
             "recalled_memories": recalled,
+            "saved_preferences": saved_preferences,
             "owner_daily_summary": build_owner_and_daily_context(profile, recalled),
             "project_summaries": project_info.get("project_summaries", {}),
             "unfinished_goals": project_info.get("unfinished_goals", []) if profile.settings.proactive_enabled else [],
@@ -718,7 +732,7 @@ class CognitiveMemoryBridge:
                         id=user_msg_id,
                         conversation_id=conv_id,
                         role="user",
-                        content=user_message.strip()[:8000],
+                        content=user_message.strip()[:16000],
                     )
                 )
             if assistant_message.strip():
@@ -727,7 +741,7 @@ class CognitiveMemoryBridge:
                         id=assistant_msg_id,
                         conversation_id=conv_id,
                         role="assistant",
-                        content=assistant_message.strip()[:8000],
+                        content=assistant_message.strip()[:16000],
                     )
                 )
             await session.commit()
@@ -995,6 +1009,7 @@ class CognitiveMemoryBridge:
         item = await self.repo.get_by_id(account_id=acc, owner_id=own, memory_id=memory_id)
         if item is None:
             raise KeyError("Memory not found")
+        old_content_txt = str(item.content or "")
         update_kwargs: Dict[str, Any] = {
             "expected_version": expected_version if expected_version is not None else item.version,
             "content": clean_content,
@@ -1007,6 +1022,12 @@ class CognitiveMemoryBridge:
             owner_id=own,
             memory_id=memory_id,
             **update_kwargs,
+        )
+        await self._sync_profile_list_item(
+            account_id=acc,
+            owner_id=own,
+            old_text=old_content_txt,
+            new_text=clean_content,
         )
         await self._best_effort_embed_memory(
             account_id=acc,
@@ -1027,8 +1048,122 @@ class CognitiveMemoryBridge:
         item = await self.repo.get_by_id(account_id=acc, owner_id=own, memory_id=memory_id)
         if item is None:
             return False
+        old_content_txt = str(item.content or "")
         await self.repo.delete(account_id=acc, owner_id=own, memory_id=memory_id)
+        await self._sync_profile_list_item(
+            account_id=acc,
+            owner_id=own,
+            old_text=old_content_txt,
+            new_text=None,
+        )
         return True
+
+    async def _sync_profile_list_item(
+        self,
+        *,
+        account_id: str,
+        owner_id: str,
+        old_text: str,
+        new_text: Optional[str],
+    ) -> None:
+        """Keep PersonalProfile lists/blocks in sync when a memory/preference item is edited or deleted."""
+        old_clean = (old_text or "").strip()
+        if not old_clean:
+            return
+        try:
+            profile, _ = await self.profile_service.get_profile(account_id, owner_id)
+            dirty = False
+            for attr in ("preferred_workflows", "communication_preferences", "explicit_facts", "active_projects"):
+                vals = getattr(profile, attr, None)
+                if not isinstance(vals, list) or not vals:
+                    continue
+                new_vals: List[str] = []
+                for v in vals:
+                    if str(v).strip() == old_clean:
+                        dirty = True
+                        if new_text:
+                            new_vals.append(new_text)
+                    else:
+                        new_vals.append(v)
+                if dirty:
+                    setattr(profile, attr, new_vals)
+            for bname, btext in list((getattr(profile, "core_memory_blocks", None) or {}).items()):
+                if not btext:
+                    continue
+                lines = btext.splitlines()
+                out_lines: List[str] = []
+                block_changed = False
+                for ln in lines:
+                    if ln.strip() == old_clean:
+                        block_changed = True
+                        if new_text:
+                            out_lines.append(new_text)
+                    else:
+                        out_lines.append(ln)
+                if block_changed:
+                    profile.core_memory_blocks[bname] = "\n".join(out_lines).strip()
+                    dirty = True
+            if dirty:
+                await self.profile_service.save_profile(account_id, owner_id, profile)
+        except Exception as exc:
+            logger.debug("Profile sync on memory edit/delete skipped: %s", exc)
+
+    async def list_preferences(
+        self,
+        *,
+        account_id: Union[UUID, str],
+        owner_id: Union[UUID, str],
+        query: Optional[str] = None,
+        limit: int = 50,
+    ) -> List[Dict[str, Any]]:
+        """List saved user preference memories (including corrections)."""
+        return await self.list_memories(
+            account_id=account_id,
+            owner_id=owner_id,
+            query=query,
+            memory_type=MemoryType.PREFERENCE.value,
+            limit=limit,
+        )
+
+    async def extract_and_save_correction_preference(
+        self,
+        *,
+        account_id: str,
+        owner_id: str,
+        message: str,
+        history: Optional[List[Dict[str, Any]]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Persist explicit behavioral corrections as visible, editable PREFERENCE memories."""
+        from sunday.memory.extraction import extract_behavioral_correction_text
+
+        pref_text = extract_behavioral_correction_text(message, history=history)
+        if not pref_text:
+            return None
+        acc, own = str(account_id), str(owner_id)
+        existing = await self.repo.list_by_scope(acc, own, memory_type=MemoryType.PREFERENCE.value, limit=100)
+        pref_low = pref_text.lower()
+        for it in existing:
+            if str(it.content or "").strip().lower() == pref_low:
+                return {"id": str(it.id), "content": it.content, "memory_type": it.memory_type, "version": it.version}
+        item = await self.repo.store(
+            account_id=acc,
+            owner_id=own,
+            memory_type=MemoryType.PREFERENCE,
+            content=pref_text,
+            confidence=0.92,
+            importance=0.88,
+            sensitivity="internal",
+            source_type="user_correction",
+        )
+        await self._best_effort_embed_memory(account_id=acc, owner_id=own, memory_id=str(item.id), content=pref_text)
+        try:
+            profile, _ = await self.profile_service.get_profile(acc, own)
+            if pref_text not in profile.preferred_workflows:
+                profile.preferred_workflows.append(pref_text)
+                await self.profile_service.save_profile(acc, own, profile)
+        except Exception as exc:
+            logger.debug("Profile preferred_workflows sync skipped: %s", exc)
+        return {"id": str(item.id), "content": item.content, "memory_type": item.memory_type, "version": item.version}
 
     async def record_task_outcome(
         self,
@@ -1424,6 +1559,101 @@ class CognitiveMemoryBridge:
         matched = sum(1 for tok in tokens if tok in low)
         return matched == len(tokens) or (len(tokens) >= 2 and matched >= max(2, len(tokens) - 1))
 
+    async def preview_forget_memories(
+        self,
+        *,
+        account_id: Union[UUID, str],
+        owner_id: Union[UUID, str],
+        query: str,
+    ) -> Dict[str, Any]:
+        """Return matching active MemoryItems and profile lines without deleting anything."""
+        acc, own = str(account_id), str(owner_id)
+        tokens = self._memory_subject_tokens(query)
+        matched_items: List[Dict[str, str]] = []
+        items = await self.repo.list_by_scope(acc, own, limit=200)
+        for item in items:
+            if self._text_matches_subject(item.content or "", query, tokens):
+                matched_items.append({"id": str(item.id), "content": str(item.content or "")})
+
+        matched_profile_lines: List[str] = []
+        profile, _ = await self.profile_service.get_profile(acc, own)
+        for _bname, btext in list((getattr(profile, "core_memory_blocks", None) or {}).items()):
+            if not btext:
+                continue
+            for ln in btext.splitlines():
+                if self._text_matches_subject(ln, query, tokens):
+                    matched_profile_lines.append(ln.strip())
+        for attr in ("explicit_facts", "active_projects", "explicit_interests", "preferred_workflows"):
+            vals = getattr(profile, attr, None)
+            if isinstance(vals, list) and vals:
+                for v in vals:
+                    if self._text_matches_subject(str(v), query, tokens):
+                        matched_profile_lines.append(str(v))
+
+        return {
+            "query": query,
+            "matched_items": matched_items,
+            "matched_profile_lines": matched_profile_lines,
+            "total_matches": len(matched_items) + len(matched_profile_lines),
+        }
+
+    def get_pending_forget(self, *, account_id: Union[UUID, str], conversation_id: str = "default") -> Optional[Dict[str, Any]]:
+        return self._pending_forget_confirmations.get((str(account_id), (conversation_id or "default").strip() or "default"))
+
+    def cancel_pending_forget(self, *, account_id: Union[UUID, str], conversation_id: str = "default") -> bool:
+        key = (str(account_id), (conversation_id or "default").strip() or "default")
+        return self._pending_forget_confirmations.pop(key, None) is not None
+
+    async def confirm_pending_forget(
+        self,
+        *,
+        account_id: Union[UUID, str],
+        owner_id: Union[UUID, str],
+        conversation_id: str = "default",
+    ) -> Dict[str, Any]:
+        """Execute a staged forget confirmation once, deleting only the previewed memories."""
+        acc, own = str(account_id), str(owner_id)
+        key = (acc, (conversation_id or "default").strip() or "default")
+        pending = self._pending_forget_confirmations.pop(key, None)
+        if not pending:
+            return {"deleted_ids": [], "deleted_count": 0, "profile_updated": False}
+
+        target_ids = {str(it["id"]) for it in (pending.get("matched_items") or []) if it.get("id")}
+        deleted_ids: List[str] = []
+        items = await self.repo.list_by_scope(acc, own, limit=200)
+        for item in items:
+            if str(item.id) in target_ids:
+                await self.repo.delete(account_id=acc, owner_id=own, memory_id=item.id)
+                deleted_ids.append(str(item.id))
+
+        target_lines = set(pending.get("matched_profile_lines") or [])
+        profile_updated = False
+        if target_lines:
+            profile, _ = await self.profile_service.get_profile(acc, own)
+            for bname, btext in list((getattr(profile, "core_memory_blocks", None) or {}).items()):
+                if not btext:
+                    continue
+                kept_lines = [ln for ln in btext.splitlines() if ln.strip() not in target_lines]
+                new_btext = "\n".join(kept_lines).strip()
+                if new_btext != btext.strip():
+                    profile.core_memory_blocks[bname] = new_btext
+                    profile_updated = True
+            for attr in ("explicit_facts", "active_projects", "explicit_interests", "preferred_workflows"):
+                vals = getattr(profile, attr, None)
+                if isinstance(vals, list) and vals:
+                    kept = [v for v in vals if str(v) not in target_lines]
+                    if len(kept) != len(vals):
+                        setattr(profile, attr, kept)
+                        profile_updated = True
+            if profile_updated:
+                await self.profile_service.save_profile(acc, own, profile)
+
+        return {
+            "deleted_ids": deleted_ids,
+            "deleted_count": len(deleted_ids),
+            "profile_updated": profile_updated,
+        }
+
     async def forget_memories_matching(
         self,
         *,
@@ -1522,17 +1752,37 @@ class CognitiveMemoryBridge:
         owner_id: str,
         message: str,
         history: Optional[List[Dict[str, Any]]] = None,
-    ) -> None:
-        """Synchronously apply explicit remember/move/forget user directives before recall."""
+        conversation_id: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Synchronously apply explicit remember/move directives, and stage ask-first confirmation for forget."""
         msg = (message or "").strip()
         if not msg:
-            return
+            return None
 
-        # 1. Explicit forget
-        m_forget = re.search(
-            r"\bforget\s+(?:where\s+|what\s+|that\s+|about\s+)?([^.?!\n]{2,120})",
-            msg,
-            re.IGNORECASE,
+        # 1. Explicit forget (strict imperative only — never match "don't forget to..." or "I forget how...")
+        has_negated_or_narrative_forget = bool(
+            re.search(r"\b(?:don'?t|do\s+not|never|try\s+not\s+to|not\s+to)\s+forget\b", msg, re.IGNORECASE)
+            or re.search(
+                r"\b(?:i|we|he|she|they|people)\s+(?:always|often|usually|sometimes|constantly|frequently|"
+                r"keep|tend\s+to|might|may|could|would|will|can'?t|did|didn'?t|almost|nearly|just)?\s*"
+                r"(?:forget|forgot|forgetting)\b",
+                msg,
+                re.IGNORECASE,
+            )
+            or re.search(r"\bforget\s+(?:to|how)\b", msg, re.IGNORECASE)
+        )
+        m_forget = (
+            None
+            if has_negated_or_narrative_forget
+            else re.match(
+                r"^\s*(?:(?:hey\s+sunday|sunday)[,:\s]+)?"
+                r"(?:(?:please|can\s+you|could\s+you|would\s+you|go\s+ahead\s+and)\s+)*"
+                r"(?:forget\s+(?:where\s+|what\s+|that\s+|about\s+|everything\s+about\s+|all\s+about\s+)?(?!to\s+|how\s+)"
+                r"|(?:erase|delete|remove|clear|wipe|drop)\s+(?:your\s+|my\s+|the\s+)?memor(?:y|ies)\s+(?:of|about|for|that|where)\s+)"
+                r"([^.?!\n]{2,120})(?:[.!?]|$)",
+                msg,
+                re.IGNORECASE,
+            )
         )
         if m_forget:
             subj = m_forget.group(1).strip()
@@ -1542,8 +1792,28 @@ class CognitiveMemoryBridge:
                     if turn.get("role") == "user" and "forget" not in str(turn.get("content", "")).lower():
                         subj = str(turn.get("content", ""))[:120]
                         break
-            await self.forget_memories_matching(account_id=account_id, owner_id=owner_id, query=subj)
-            return
+            preview = await self.preview_forget_memories(account_id=account_id, owner_id=owner_id, query=subj)
+            if preview["total_matches"] == 0:
+                return {"action": "no_matching_memories", "query": subj, "prompt": f"I don't have any stored memories matching '{subj}'."}
+            conv_key = (conversation_id or "default").strip() or "default"
+            self._pending_forget_confirmations[(str(account_id), conv_key)] = preview
+            lines = [f"- {it['content']}" for it in preview["matched_items"][:10]]
+            for pl in preview["matched_profile_lines"][:5]:
+                line_s = f"- {pl}"
+                if line_s not in lines:
+                    lines.append(line_s)
+            prompt_txt = (
+                "The following saved memory item(s) will be permanently removed:\n"
+                + "\n".join(lines)
+                + "\n\nReply **yes** to permanently remove these memories, or **no** to keep them."
+            )
+            return {
+                "action": "confirm_forget",
+                "query": subj,
+                "matched_items": preview["matched_items"],
+                "matched_profile_lines": preview["matched_profile_lines"],
+                "prompt": prompt_txt,
+            }
 
         # 2. Explicit move/update ("I moved it to X" or "I moved my demo project to X")
         m_move = re.search(
@@ -1591,3 +1861,15 @@ class CognitiveMemoryBridge:
                 subject_query=subj,
                 new_content=fact,
             )
+            return None
+
+        # 4. Explicit behavioral correction ("Don't open VS Code for that", "Never use X", etc.)
+        saved_pref = await self.extract_and_save_correction_preference(
+            account_id=account_id,
+            owner_id=owner_id,
+            message=msg,
+            history=history,
+        )
+        if saved_pref is not None:
+            return {"action": "preference_saved", "preference": saved_pref}
+        return None

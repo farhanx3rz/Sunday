@@ -625,7 +625,7 @@ class TestAdaptiveCycle:
         res = await brain.process_task(
             uuid4(),
             f"Review {src_path} and save a summary report to {report_path} and comparison tracker to {tracker_path}.",
-            context={"operating_mode": "auto", "autonomy_mode": "full_autonomy"},
+            context={"operating_mode": "auto", "autonomy_mode": "full_autonomy", "protect_destructive": False},
         )
         assert res.final_status_recommendation == "completed"
         assert written_files["report.md"] == "# Audit Summary\n\n- Cloud: $20\n- Gym: $49"
@@ -757,7 +757,7 @@ class TestAdaptiveCycle:
         res = await brain.process_task(
             uuid4(),
             f"Inspect {pricing_path}, run pytest, implement the smallest safe fix, and re-run pytest to report changes.",
-            context={"operating_mode": "auto", "autonomy_mode": "full_autonomy"},
+            context={"operating_mode": "auto", "autonomy_mode": "full_autonomy", "protect_destructive": False},
         )
         assert res.final_status_recommendation == "completed"
         assert res.replan_attempts == 1

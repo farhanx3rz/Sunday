@@ -62,6 +62,7 @@ async def create_task(payload: Dict[str, Any], auth: Any = Depends(require_auth)
         "approved_roots": approved_roots,
         "allowed_roots": approved_roots,
         "autonomy_mode": autonomy_mode,
+        "protect_destructive": True,
         "operating_mode": str(getattr(runtime.settings, "operating_mode", "local") or "local").lower(),
     }
 

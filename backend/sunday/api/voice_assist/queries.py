@@ -34,6 +34,7 @@ _SCREEN_QUERY_RE = re.compile(
 _DRAW_QUERY_RE = re.compile(
     r"\b(?:"
     r"draw|sketch|illustrate|diagram|flowchart|wireframe|annotate|visualize|visualise|visually|"
+    r"explain\s+how|"
     r"show\s+(?:me|how)|circle\s+(?:it|this|that|the)|underline|point\s+(?:to|at)|put\s+a\s+sticky|sticky\s+note|"
     r"3d\s+(?:model|diagram|shape|view|object|scene)|"
     r"walk\s+me\s+through|"

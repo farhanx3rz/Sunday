@@ -220,7 +220,7 @@ def _execute_run_command(
     approved_roots: Sequence[str | Path] | None = None,
     autonomy_mode: str = "restricted",
     *,
-    protect_destructive: bool = False,
+    protect_destructive: bool = True,
     approval_receipt: Any = None,
 ) -> dict[str, Any]:
     command = str(arguments.get("command") or "").strip()
@@ -251,19 +251,19 @@ def _execute_run_command(
         resolved_cwd = roots[0] if roots else os.getcwd()
 
     _guard_recursive_shell_delete_reparse(command, resolved_cwd)
-    if protect_destructive and not approval_receipt:
-        from sunday.security.command_safety import detect_shell_or_script_deletion
+    if protect_destructive:
+        from sunday.security.command_safety import is_strict_readonly_command
+        from sunday.security.receipt_binding import worker_receipt_guard
 
-        del_reason = detect_shell_or_script_deletion(
-            command,
-            cwd=resolved_cwd,
-            argv=arguments.get("argv") if isinstance(arguments.get("argv"), (list, tuple)) else None,
-        )
-        if del_reason:
-            raise ToolError(
-                "delete_approval_required",
-                f"Refused terminal/script deletion without explicit user approval: {del_reason}",
-                retryable=False,
+        argv_list = arguments.get("argv") if isinstance(arguments.get("argv"), (list, tuple)) else None
+        is_ro, ro_reason = is_strict_readonly_command(command, argv=argv_list)
+        if not is_ro:
+            worker_receipt_guard.verify_and_consume(
+                approval_receipt,
+                tool_id=RUN_COMMAND_TOOL,
+                arguments={"command": command, "cwd": resolved_cwd},
+                missing_code="delete_approval_required",
+                missing_message=f"Refused non-read-only command without explicit user approval: {ro_reason}",
             )
 
     raw_timeout = arguments.get("timeout")
@@ -672,6 +672,8 @@ def _execute_batch(
     approved_roots: Sequence[str | Path] | None,
     staging_dir: str | Path | None,
     autonomy_mode: str,
+    approval_receipt: Any = None,
+    protect_destructive: bool = True,
 ) -> dict[str, Any]:
     req = BatchExecuteInput.model_validate(arguments)
     results: list[BatchStepResult] = []
@@ -689,6 +691,7 @@ def _execute_batch(
             ensure_user_session_for_interactive_tool(step.tool_id)
             if step.tool_id in FULL_AUTONOMY_ONLY_TOOLS and eff_autonomy != "full_autonomy":
                 raise ToolError("permission_denied", f"Tool '{step.tool_id}' requires Full Autonomy mode")
+            step_receipt = approval_receipt if len(req.steps) == 1 else None
             out = execute(
                 step.tool_id,
                 worker_id,
@@ -697,6 +700,8 @@ def _execute_batch(
                 approved_roots=approved_roots,
                 staging_dir=staging_dir,
                 autonomy_mode=autonomy_mode,
+                approval_receipt=step_receipt,
+                protect_destructive=True,
             )
             dur = round((time.perf_counter() - t0) * 1000.0, 2)
             outputs[step.step_id] = out
@@ -759,7 +764,7 @@ def execute(
     staging_dir: str | Path | None = None,
     autonomy_mode: str = "restricted",
     approval_receipt: Any = None,
-    protect_destructive: bool = False,
+    protect_destructive: bool = True,
 ) -> dict[str, Any]:
     if tool_id == FIXTURE_TOOL:
         return {
@@ -777,6 +782,8 @@ def execute(
             approved_roots=approved_roots,
             staging_dir=staging_dir,
             autonomy_mode=autonomy_mode,
+            approval_receipt=approval_receipt,
+            protect_destructive=protect_destructive,
         )
     if tool_id == RUN_COMMAND_TOOL:
         return _execute_run_command(
@@ -789,7 +796,12 @@ def execute(
     if tool_id in LocalFilesystemWorkerAdapter.SUPPORTED_TOOLS:
         return _get_adapter_singleton(
             "_FILES_ADAPTER", LocalFilesystemWorkerAdapter, approved_roots, staging_dir, autonomy_mode
-        ).execute(tool_id, dict(arguments or {}), approval_receipt=approval_receipt)
+        ).execute(
+            tool_id,
+            dict(arguments or {}),
+            approval_receipt=approval_receipt,
+            protect_destructive=protect_destructive,
+        )
     if tool_id in _CHECKPOINT_TOOL_SET:
         from sunday_worker.autonomy.checkpoints import WorkerCheckpointManager
 
@@ -798,6 +810,23 @@ def execute(
         ).execute(tool_id, dict(arguments or {}))
     if tool_id in _TERMINAL_TOOL_SET:
         from sunday_worker.autonomy.terminal import PersistentTerminalManager
+
+        if protect_destructive and tool_id in {"terminal.write", "terminal.run"}:
+            from sunday.security.command_safety import is_strict_readonly_command
+            from sunday.security.receipt_binding import worker_receipt_guard
+
+            term_args = dict(arguments or {})
+            term_cmd = str(term_args.get("data") or term_args.get("command") or "")
+            term_cwd = str(term_args.get("cwd") or "").strip() or None
+            is_ro, ro_reason = is_strict_readonly_command(term_cmd)
+            if not is_ro:
+                worker_receipt_guard.verify_and_consume(
+                    approval_receipt,
+                    tool_id=tool_id,
+                    arguments={"command": term_cmd, "cwd": term_cwd},
+                    missing_code="delete_approval_required",
+                    missing_message=f"Refused non-read-only terminal command without explicit user approval: {ro_reason}",
+                )
 
         return _get_adapter_singleton(
             "_TERMINAL_MANAGER", PersistentTerminalManager, approved_roots, staging_dir, autonomy_mode

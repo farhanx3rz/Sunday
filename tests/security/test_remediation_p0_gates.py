@@ -89,12 +89,12 @@ def test_paired_restricted_vs_full_autonomy_on_identical_target(tmp_path: Path):
     approval_id = uuid.UUID(dec_restricted.metadata["approval_id"])
     approved_rec = broker.approval_store.approve(approval_id)
 
-    # 2. FULL_AUTONOMY: same permitted workspace mutation proceeds without manual pause
+    # 2. FULL_AUTONOMY: overwriting an existing file also requires bound explicit approval (Phase 1)
     dec_full: ApprovalDecision = broker.check_tool(
         proposal,
         context={"operating_mode": "local", "autonomy_mode": "full_autonomy", "device_id": "local-pc"},
     )
-    assert dec_full.decision == PolicyDecision.ALLOW
+    assert dec_full.decision == PolicyDecision.REQUIRE_APPROVAL
 
     # 3. Tamper test: using the approved receipt after mutating arguments must be DENIED by PermissionBroker
     mutated = proposal.model_copy(update={"arguments": {"path": str(target_file), "content": "TAMPERED_PAYLOAD", "overwrite": True}})

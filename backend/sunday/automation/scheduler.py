@@ -626,6 +626,7 @@ class CloudSchedulerService:
             "device_id": sched.target_device_id,
             "require_device_connected": bool(sched.target_device_id),
             "autonomy_mode": eff_autonomy,
+            "protect_destructive": True,
             "operating_mode": eff_operating,
             "offline_lock": durable_lock,
             "permission_policy_ref": sched.permission_policy_ref,

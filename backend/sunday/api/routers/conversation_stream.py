@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from sunday.api import conversation_intent, runtime
+from sunday.api.conversation_history import prepare_history_for_stream
 from sunday.api.conversation_prompt import (
     ConversationRequest,
     _conversation_prompt,
@@ -159,6 +160,10 @@ async def stream_conversation(
         highlighted_text=screen_ctx.highlighted_text,
         canvas_state=payload.canvas_state,
     )
+    model_cw, older_summary = await prepare_history_for_stream(
+        history=payload.history, personal_context=personal_context, target_model=target_model,
+        gateway=gateway, is_local=is_local_model, conversation_id=conversation_id,
+    )
     prompt_kwargs = dict(
         personal_context=personal_context,
         introspection_answer=introspection_answer,
@@ -175,6 +180,9 @@ async def stream_conversation(
         learned_howtos_section=learned_howtos_section,
         conversation_id=conversation_id,
         system_awareness_summary=system_awareness_summary,
+        context_window=model_cw,
+        is_local_model=is_local_model,
+        older_history_summary=older_summary,
     )
     prompt = _conversation_prompt(
         payload.history,

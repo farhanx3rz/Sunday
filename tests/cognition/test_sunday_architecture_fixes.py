@@ -695,18 +695,19 @@ def test_files_edit_surgical_replace_and_ambiguity_guard(tmp_path: Path):
 
     adapter = LocalFilesystemWorkerAdapter(approved_roots=[tmp_path])
 
-    # Ambiguous multi-match must fail unless replace_all=True
+    # Ambiguous multi-match must fail unless replace_all=True (bypass overwrite gate to test edit guard)
     with pytest.raises(ToolError, match="matched 2 locations"):
-        adapter.execute("files.edit", {"path": str(target), "old_text": "= 1", "new_text": "= 2"})
+        adapter.execute("files.edit", {"path": str(target), "old_text": "= 1", "new_text": "= 2"}, protect_destructive=False)
 
     # Missing snippet must fail cleanly
     with pytest.raises(ToolError, match="not found"):
-        adapter.execute("files.edit", {"path": str(target), "old_text": "NONEXISTENT", "new_text": "X"})
+        adapter.execute("files.edit", {"path": str(target), "old_text": "NONEXISTENT", "new_text": "X"}, protect_destructive=False)
 
     # Unique surgical edit succeeds and writes backup
     res = adapter.execute(
         "files.edit",
         {"path": str(target), "old_text": "val = 1\n", "new_text": "val = 42\n"},
+        protect_destructive=False,
     )
     assert res["verified"] is True
     assert res["replacements"] == 1
@@ -717,6 +718,7 @@ def test_files_edit_surgical_replace_and_ambiguity_guard(tmp_path: Path):
     res_all = adapter.execute(
         "files.edit",
         {"path": str(target), "old_text": "1", "new_text": "9", "replace_all": True},
+        protect_destructive=False,
     )
     assert res_all["replacements"] >= 1
     assert "other = 9" in target.read_text(encoding="utf-8")

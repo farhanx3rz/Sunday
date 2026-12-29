@@ -640,4 +640,7 @@ def test_permission_broker_gates_full_autonomy_tools(tmp_path: Path) -> None:
         assert dec_restricted.decision == PolicyDecision.DENY, f"{tid} must be denied in restricted mode"
 
         dec_full = broker.check_tool(tid, {**base_ctx, "autonomy_mode": "full_autonomy", "arguments": t_args})
-        assert dec_full.decision == PolicyDecision.ALLOW, f"{tid} must be allowed in full_autonomy mode"
+        if tid == "files.delete_directory":
+            assert dec_full.decision == PolicyDecision.REQUIRE_APPROVAL, f"{tid} must require approval in full_autonomy mode"
+        else:
+            assert dec_full.decision == PolicyDecision.ALLOW, f"{tid} must be allowed in full_autonomy mode"

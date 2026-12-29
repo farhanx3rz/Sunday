@@ -161,6 +161,14 @@ def _is_overwrite_approval_error(observation: StepObservation) -> bool:
     return "overwrite_approval_required" in err_text or "refused to overwrite existing file" in err_text
 
 
+def _is_delete_approval_error(observation: StepObservation) -> bool:
+    """Return True when the PC worker refused terminal/script deletion without explicit approval."""
+    if getattr(observation, "success", True):
+        return False
+    err_text = f"{getattr(observation, 'error', '') or ''} {getattr(observation, 'output', '') or ''}".lower()
+    return "delete_approval_required" in err_text or "refused terminal/script deletion" in err_text
+
+
 def _extract_interactive_input_prompt(observation: StepObservation) -> Optional[str]:
     """Return the interactive stdin prompt if a command paused waiting for user input."""
     if getattr(observation, "success", True):
@@ -728,20 +736,6 @@ class AdaptiveCycleController(
                                         content=f"Workspace root: {ws_root}\nVisible files:\n{ws_manifest}",
                                     )
                                 )
-                        conv_hist = context.get("conversation_history")
-                        if isinstance(conv_hist, list) and conv_hist:
-                            hist_lines = [
-                                f"{str(t.get('role', 'user')).title()}: {str(t.get('content', '')).strip()[:500]}"
-                                for t in conv_hist[-6:]
-                                if isinstance(t, dict) and str(t.get("content", "")).strip()
-                            ]
-                            if hist_lines:
-                                context_mgr.add_block(
-                                    TaskWorkingMemoryBlock(
-                                        title="Recent Conversation Context",
-                                        content="\n".join(hist_lines)[:2500],
-                                    )
-                                )
                         if "paired_device_online" in context:
                             paired_st = "online" if context.get("paired_device_online") else "offline"
                             email_cfg = bool(
@@ -764,6 +758,49 @@ class AdaptiveCycleController(
                                         f"email_configured={'true' if email_cfg else 'false'} | "
                                         f"calendar_available=true{extra_env}"
                                     ),
+                                )
+                            )
+                    from sunday.api.conversation_history import compact_conversation_history, resolve_history_char_budget
+
+                    conv_hist = context.get("conversation_history")
+                    hist_sum = context.get("conversation_history_summary")
+                    if (isinstance(conv_hist, list) and conv_hist) or hist_sum:
+                        p_budget = resolve_history_char_budget(
+                            model_name=str(context.get("model") or ""),
+                            gateway=self.model_gateway,
+                            is_local=(str(context.get("operating_mode") or "").lower() == "local"),
+                            purpose="planner",
+                        )
+                        comp_sum, comp_turns, _ = compact_conversation_history(
+                            conv_hist or [],
+                            max_chars=p_budget,
+                            precomputed_summary=str(hist_sum or "") or None,
+                        )
+                        ctx_parts: List[str] = []
+                        if comp_sum:
+                            ctx_parts.append(f"[Earlier Conversation Summary]\n{comp_sum}")
+                        if comp_turns:
+                            ctx_parts.append(
+                                "\n".join(
+                                    f"{t['role'].title()}: {t['content']}"
+                                    for t in comp_turns
+                                )
+                            )
+                        if ctx_parts:
+                            context_mgr.add_block(
+                                TaskWorkingMemoryBlock(
+                                    title="Recent Conversation Context",
+                                    content="\n\n".join(ctx_parts),
+                                )
+                            )
+                    saved_prefs = context.get("saved_preferences")
+                    if isinstance(saved_prefs, list) and saved_prefs:
+                        pref_txt = "\n".join(f"- {str(p).strip()}" for p in saved_prefs[:15] if str(p).strip())
+                        if pref_txt:
+                            context_mgr.add_block(
+                                TaskWorkingMemoryBlock(
+                                    title="Saved User Preferences",
+                                    content="Follow these saved user preferences and corrections:\n" + pref_txt[:3000],
                                 )
                             )
 
@@ -1181,8 +1218,19 @@ class AdaptiveCycleController(
                                 and observation.output.get("dispatch_state") == "waiting_approval"
                             )
                             or (
-                                observation.action == "files.write"
+                                observation.action in {
+                                    "files.write",
+                                    "files.edit",
+                                    "files.move",
+                                    "files.copy",
+                                    "files.rename",
+                                    "files.generate_document",
+                                }
                                 and _is_overwrite_approval_error(observation)
+                            )
+                            or (
+                                observation.action in {"system.run_command", "terminal.run", "terminal.write"}
+                                and _is_delete_approval_error(observation)
                             )
                             or interactive_prompt is not None
                         ):
@@ -1743,8 +1791,19 @@ class AdaptiveCycleController(
                             and observation.output.get("dispatch_state") == "waiting_approval"
                         )
                         or (
-                            step_tool_id == "files.write"
+                            step_tool_id in {
+                                "files.write",
+                                "files.edit",
+                                "files.move",
+                                "files.copy",
+                                "files.rename",
+                                "files.generate_document",
+                            }
                             and _is_overwrite_approval_error(observation)
+                        )
+                        or (
+                            step_tool_id in {"system.run_command", "terminal.run", "terminal.write"}
+                            and _is_delete_approval_error(observation)
                         )
                         or interactive_prompt is not None
                     ):

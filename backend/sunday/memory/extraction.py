@@ -326,15 +326,66 @@ _TEMPORARY_PATTERNS = [
     re.compile(r"\b(right now|at the moment|today i'm|currently feeling|in \d+ minutes|having a headache|tired today|busy right now|stepping away)\b", re.I),
 ]
 _PROCEDURAL_PREF_PATTERNS = [
-    re.compile(r"\b(?:i prefer|always|make sure you|please always|from now on)\s+(?:that\s+you\s+)?(.{8,180})", re.I),
+    re.compile(r"\b(?:i prefer|always|make sure you|please always|from now on|next time|going forward|in the future)\s+(?:that\s+you\s+)?(.{6,180})", re.I),
     re.compile(r"\b(test everything before|run tests before|verify before|step by step|show me the diff)\b", re.I),
+    re.compile(r"\binstead\s+of\s+[^,.\n]{2,80},?\s+(?:use|do|run|show|give|keep|open|reply|answer|format)\s+[^.\n]{2,120}", re.I),
 ]
 _STYLE_PREF_PATTERNS = [
     re.compile(r"\b(?:i\s+(?:usually\s+)?prefer|i\s+like|i\s+don't\s+like|i\s+dislike|please\s+be|keep\s+answers?)\s+(.{4,180})", re.I),
 ]
 _CORRECTION_PATTERNS = [
     re.compile(r"\b(that's not how i wanted|no,?\s+i\s+meant|actually,?\s+i\s+prefer|don't do it like that|stop repeating|wrong approach)\b", re.I),
+    re.compile(r"^\s*(?:please\s+)?(?:don'?t|do\s+not|never|stop|avoid)\s+(?!forget\b)(?!delete\s+anything\b)(?!do\s+it\b)([a-z][^.?!\n]{4,180})", re.I),
+    re.compile(r"\b(?:no\s+need\s+to|you\s+don'?t\s+need\s+to|i\s+don'?t\s+want\s+you\s+to|please\s+don'?t\s+ever)\s+([a-z][^.?!\n]{4,180})", re.I),
 ]
+
+_DEICTIC_CORRECTION_REF_RE = re.compile(r"\b(?:for\s+that|like\s+that|for\s+this|doing\s+that|for\s+those|instead\s+of\s+that)\b", re.I)
+_BARE_REJECTION_RE = re.compile(r"^\s*(?:no|nope|nah|stop|don'?t|cancel|never\s*mind|wait|hold\s+on)[.!?\s]*$", re.I)
+
+
+def extract_behavioral_correction_text(
+    message: str,
+    history: Optional[List[Dict[str, Any]]] = None,
+) -> Optional[str]:
+    """Extract a general behavioral correction/preference (zero app-specific rules) with optional deictic context."""
+    from sunday.memory.privacy import detect_sensitive_content, sanitize_memory_text
+
+    raw = (message or "").strip()
+    if not raw or len(raw) < 8 or len(raw) > 360 or raw.endswith("?"):
+        return None
+    if _BARE_REJECTION_RE.match(raw):
+        return None
+    if re.search(r"\b(?:don'?t|do\s+not|never)\s+forget\b", raw, re.I):
+        return None
+    if detect_sensitive_content(raw):
+        return None
+
+    matched = any(p.search(raw) for p in _CORRECTION_PATTERNS) or bool(
+        re.search(
+            r"\b(?:instead\s+of\s+[^,.\n]{2,80},?\s+(?:use|do|run|show|give|keep|open|reply|answer|format)\b|"
+            r"(?:next\s+time|from\s+now\s+on|going\s+forward|in\s+the\s+future)\b)",
+            raw,
+            re.I,
+        )
+    )
+    if not matched:
+        return None
+
+    clean = sanitize_memory_text(raw).strip().rstrip(".")
+    if not clean:
+        return None
+
+    if _DEICTIC_CORRECTION_REF_RE.search(clean) and history:
+        for turn in reversed(list(history)[-6:]):
+            role = str((turn.get("role") if isinstance(turn, dict) else getattr(turn, "role", "")) or "").lower()
+            content = str((turn.get("content") if isinstance(turn, dict) else getattr(turn, "content", "")) or "").strip()
+            if role == "user" and content and content.strip() != raw:
+                ctx_snip = re.sub(r"\s+", " ", sanitize_memory_text(content))[:140]
+                if ctx_snip:
+                    clean = f"{clean} (context: {ctx_snip})"
+                break
+
+    return clean[:320]
 _PROJECT_PATTERNS = [
     re.compile(r"\b(?:building|working on|developing|creating)\s+([A-Z][A-Za-z0-9_-]{1,40})\s+(?:using|with)\s+(.{3,160})", re.I),
     re.compile(r"\b(?:building|working on|developing)\s+(.{4,160})", re.I),
@@ -662,14 +713,14 @@ def extract_conversational_memories_rules(
     if is_correction:
         clean = sanitize_memory_text(text[:260])
         is_style_pref = any(p.search(text) for p in _STYLE_PREF_PATTERNS) and not re.search(
-            r"\b(test|verify|diff|command|check|run)\b", text, re.I
+            r"\b(test|verify|diff|command|check|run|open|use)\b", text, re.I
         )
         candidates.append(
             ConversationalMemoryCandidate(
-                memory_type="preference" if is_style_pref else "procedural",
-                content=f"{'User communication preference' if is_style_pref else 'User correction/feedback'}: {clean}",
-                confidence=0.90,
-                importance=0.85,
+                memory_type="preference",
+                content=f"{'User communication preference' if is_style_pref else 'User preference (correction)'}: {clean}",
+                confidence=0.92,
+                importance=0.88,
                 project_tag=project_tag,
                 is_temporary=False,
                 is_explicit=True,
@@ -684,22 +735,20 @@ def extract_conversational_memories_rules(
         m = pat.search(text)
         if m:
             snippet = sanitize_memory_text(m.group(0).strip()[:240])
-            if re.search(r"\b(test|verify|step|diff|command|check|explain|repeat|direct|concise|brief)\b", snippet, re.I):
-                is_proc = bool(re.search(r"\b(test|verify|step|diff|command|check|run)\b", snippet, re.I))
-                candidates.append(
-                    ConversationalMemoryCandidate(
-                        memory_type="procedural" if is_proc else "preference",
-                        content=f"User preference: {snippet}",
-                        confidence=0.90,
-                        importance=0.85,
-                        project_tag=project_tag,
-                        is_explicit=True,
-                        is_correction=is_correction,
-                        profile_bucket="preferred_workflows" if is_proc else "communication_preferences",
-                        evidence="Explicit procedural/workflow statement",
-                    )
+            candidates.append(
+                ConversationalMemoryCandidate(
+                    memory_type="preference",
+                    content=f"User preference: {snippet}",
+                    confidence=0.90,
+                    importance=0.85,
+                    project_tag=project_tag,
+                    is_explicit=True,
+                    is_correction=is_correction,
+                    profile_bucket="preferred_workflows",
+                    evidence="Explicit procedural/workflow statement",
                 )
-                break
+            )
+            break
 
     # 4. Communication style preferences
     if not any(c.memory_type in {"preference", "procedural"} for c in candidates):

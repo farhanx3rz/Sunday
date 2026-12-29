@@ -1125,7 +1125,7 @@ async def test_interactive_script_prompt_pauses_cleanly_without_hanging(tmp_path
 
     def _dispatch(envelope, _contract):
         try:
-            out = worker_execute(envelope.tool_id, "dev-1", "1.0", dict(envelope.arguments or {}), approved_roots=[str(tmp_path)], autonomy_mode="full_autonomy")
+            out = worker_execute(envelope.tool_id, "dev-1", "1.0", dict(envelope.arguments or {}), approved_roots=[str(tmp_path)], autonomy_mode="full_autonomy", protect_destructive=False)
             return DeviceTaskResult(
                 correlation_id=envelope.correlation_id,
                 device_id=envelope.device_id,
@@ -1172,7 +1172,7 @@ async def test_interactive_script_prompt_pauses_cleanly_without_hanging(tmp_path
     res = await ctrl.execute_cycle(
         uuid4(),
         f"Run cleanup.bat in {tmp_path}.",
-        context={"autonomy_mode": "full_autonomy", "operating_mode": "auto", "device_id": str(uuid4()), "approved_roots": [str(tmp_path)]},
+        context={"autonomy_mode": "full_autonomy", "operating_mode": "auto", "device_id": str(uuid4()), "approved_roots": [str(tmp_path)], "protect_destructive": False},
     )
     assert res.final_status_recommendation == "waiting_approval"
     assert "Delete everything? (y/n)" in res.summary
@@ -1280,14 +1280,14 @@ def test_terminal_and_generated_script_delete_bypass_blocked_under_protect_destr
         res = broker.check_tool(prop, ctx)
         assert res.decision == PolicyDecision.REQUIRE_APPROVAL, f"Expected REQUIRE_APPROVAL for: {cmd}"
 
-    # Benign append script is allowed; interactive echo/set /p bat is not flagged as deletion
+    # Phase 1 strict read-only allowlist requires approval for any interpreter/script invocation
     prop_ok = ActionProposal(
         tool_name="system.run_command",
         tool_id="system.run_command",
         arguments={"command": f'python "{py_append}"', "cwd": str(tmp_path)},
     )
     res_ok = broker.check_tool(prop_ok, ctx)
-    assert res_ok.decision == PolicyDecision.ALLOW
+    assert res_ok.decision == PolicyDecision.REQUIRE_APPROVAL
     assert detect_shell_or_script_deletion(str(cleanup_bat), cwd=str(tmp_path)) is None
 
     # Worker-side defense-in-depth rejects unapproved destructive command
@@ -1326,6 +1326,11 @@ def test_chat_approval_classifier_blocks_qualified_wait_and_unrelated_replies() 
     assert _classify_approval_reply("ok") is None
     assert _classify_approval_reply("yes?") is None
     assert _classify_approval_reply("what files are there?") is None
+    assert _classify_approval_reply("No problem, go ahead") == "approve"
+    assert _classify_approval_reply("No worries, go ahead") == "approve"
+    assert _classify_approval_reply("No problem, wait") == "reject"
+    assert _classify_approval_reply("No problem, but keep b.tmp") == "modify"
+    assert _classify_approval_reply("No problem") != "approve"
 
     assert _history_last_assistant_is_approval_prompt(
         [
@@ -1341,3 +1346,243 @@ def test_chat_approval_classifier_blocks_qualified_wait_and_unrelated_replies() 
             {"role": "assistant", "content": "The capital of France is Paris."},
         ]
     ) is False
+
+
+def test_command_safety_blocks_git_robocopy_find_dotnet_delete_and_redirection_bypasses() -> None:
+    from sunday.security.command_safety import detect_shell_or_script_deletion
+
+    bypasses = [
+        "git clean -fdx",
+        "git reset --hard",
+        "robocopy C:\\src C:\\dst /MIR",
+        "find . -delete",
+        '[IO.File]::Delete("notes.txt")',
+        "(Get-Item notes.txt).Delete()",
+        "echo x > notes.txt",
+    ]
+    for cmd in bypasses:
+        assert detect_shell_or_script_deletion(cmd) is not None, f"Expected block for: {cmd}"
+
+    safe_cmds = [
+        "git clean -n",
+        "git status",
+        "echo hello >> log.txt",
+        "pytest 2>&1",
+        "dir > nul",
+        'python -c "print(5 > 3)"',
+        'set /p ans="Delete everything? (y/n): "',
+    ]
+    for cmd in safe_cmds:
+        assert detect_shell_or_script_deletion(cmd) is None, f"Unexpected block for safe command: {cmd}"
+
+
+@pytest.mark.asyncio
+async def test_worker_runtime_enforces_delete_guard_for_local_only_script_and_cycle_pauses(tmp_path: Path) -> None:
+    from cryptography.fernet import Fernet
+    from sunday.cognition.cycle import AdaptiveCycleController
+    from sunday.intelligence.types import GenerationResult
+    from sunday.device_protocol.contracts import DeviceHello, DeviceTaskResult
+    from sunday.devices.service import DeviceService
+    from sunday.security.permission_broker import PermissionBroker
+    from sunday.tools import ToolExecutor, create_default_tool_registry
+    from sunday_worker import dispatcher as worker_dispatcher
+    from sunday_worker.cache import EncryptedResultCache
+    from sunday_worker.config import WorkerConfig
+    from sunday_worker.main import WorkerRuntime
+
+    victim = tmp_path / "keep_me.txt"
+    victim.write_text("precious", encoding="utf-8")
+    local_script = tmp_path / "pc_only_cleanup.py"
+    local_script.write_text(f"import os\nos.remove(r'{victim}')\n", encoding="utf-8")
+
+    dev_svc = DeviceService()
+    account_id = uuid4()
+    chal, secret = dev_svc.create_challenge(account_id)
+    dev, _ = dev_svc.enroll(account_id, chal.id, secret, "Guard-PC")
+    cfg = WorkerConfig(
+        cloud_url="wss://cloud.example.test/devices/connect",
+        device_id=str(dev.id),
+        credential_epoch=dev.credential_epoch,
+        cache_path=tmp_path / ".sunday_staging" / "cache.enc",
+        approved_roots=(str(tmp_path),),
+    )
+    wr = WorkerRuntime(
+        cfg,
+        cache=EncryptedResultCache(Fernet.generate_key(), maximum=16),
+        executor=worker_dispatcher.execute,
+        approved_roots=[str(tmp_path)],
+    )
+    dev_svc.heartbeat(dev, DeviceHello.model_validate(wr.hello_message()).capabilities)
+
+    # 1) Direct WorkerRuntime dispatch (without approval_receipt and without protect_destructive in envelope)
+    leased = dev_svc.create_tool_dispatch(
+        account_id=account_id,
+        device_id=dev.id,
+        task_id=uuid4(),
+        tool_id="system.run_command",
+        tool_version="1.0",
+        arguments={"command": f'python "{local_script}"', "cwd": str(tmp_path)},
+        proposal_hash="a" * 64,
+        idempotency_key=uuid4(),
+        invocation_id=uuid4(),
+        idempotent=False,
+        target_binding=str(tmp_path),
+        approval_receipt=None,
+        required_capability="system.run_command",
+    )
+    sent: list[dict] = []
+
+    async def _send(msg: dict) -> None:
+        sent.append(msg)
+
+    await wr.handle_message(leased.model_dump(mode="json"), _send)
+    res_msg = next(m for m in sent if m.get("message_type") == "device.result")
+    parsed = DeviceTaskResult.model_validate(res_msg)
+    assert parsed.success is False
+    assert parsed.evidence.get("error_code") == "delete_approval_required"
+    assert victim.exists()
+
+    # 2) AdaptiveCycleController transitions worker delete_approval_required -> waiting_approval
+    reg = create_default_tool_registry()
+    broker = PermissionBroker(reg)
+
+    class _GW:
+        async def generate(self, **kwargs):
+            return GenerationResult(
+                text=json.dumps({
+                    "is_direct_answer": False,
+                    "goal": "run script",
+                    "constraints": [],
+                    "success_criteria": ["done"],
+                    "clarification_required": False,
+                    "needs_followup": False,
+                    "reasoning_summary": "run",
+                    "steps": [
+                        {
+                            "step_id": "1",
+                            "description": "Run local script",
+                            "tool_id": "system.run_command",
+                            "arguments": {"command": f'python "{local_script}"', "cwd": str(tmp_path)},
+                            "depends_on": [],
+                            "success_criteria": ["done"],
+                        }
+                    ],
+                }),
+                model="deepseek-chat",
+                provider="deepseek",
+            )
+
+    def _dispatch_worker(env, _contract):
+        return parsed
+
+    executor = ToolExecutor(reg, broker, device_dispatcher=_dispatch_worker)
+    ctrl = AdaptiveCycleController(model_gateway=_GW(), execution_policy=broker, tool_executor=executor)
+    cyc_res = await ctrl.execute_cycle(
+        uuid4(),
+        "Run cleanup script",
+        context={"autonomy_mode": "full_autonomy", "operating_mode": "auto", "device_id": str(dev.id), "approved_roots": [str(tmp_path)]},
+    )
+    assert cyc_res.final_status_recommendation == "waiting_approval"
+    assert victim.exists()
+
+
+@pytest.mark.asyncio
+async def test_tasks_api_sets_protect_destructive_true(tmp_path: Path, monkeypatch) -> None:
+    from types import SimpleNamespace
+    from sunday.api import runtime
+    from sunday.api.routers import tasks as tasks_router
+
+    submitted: list[Any] = []
+
+    class _StubOc:
+        async def submit(self, tc):
+            submitted.append(tc)
+            return SimpleNamespace(
+                id=uuid4(),
+                user_request=tc.user_request,
+                task_type=tc.task_type,
+                status="queued",
+                metadata=tc.metadata,
+                result=None,
+                error=None,
+                created_at=None,
+                updated_at=None,
+            )
+
+    async def _fake_bind(_acc):
+        return None
+
+    monkeypatch.setattr(runtime, "get_orchestrator", lambda: _StubOc())
+    monkeypatch.setattr(runtime, "_ensure_local_worker_bound_to_account", _fake_bind)
+    monkeypatch.setattr(runtime, "get_device_environment", lambda _dev: {})
+    monkeypatch.setattr(runtime, "_record_live_chain_surface", lambda **kw: None)
+    monkeypatch.setattr(runtime, "_task_to_dict", lambda t: {"id": str(t.id), "metadata": t.metadata})
+
+    res = await tasks_router.create_task({"user_request": "Check files", "auto_execute": False}, auth=SimpleNamespace(name="test"))
+    assert len(submitted) == 1
+    assert submitted[0].metadata.get("protect_destructive") is True
+    assert res["metadata"].get("protect_destructive") is True
+
+
+@pytest.mark.asyncio
+async def test_ordinary_forget_sentences_do_not_erase_memories(tmp_path: Path) -> None:
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+    from sunday.db.connection import Base
+    from sunday.memory.bridge import CognitiveMemoryBridge
+    from sunday.memory.models import MemoryItem, MemoryType
+    from sunday.memory.repository import SqlMemoryRepository
+
+    db_file = tmp_path / "mem_guard.db"
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db_file.as_posix()}", future=True)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    Session = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
+    repo = SqlMemoryRepository(Session)
+    bridge = CognitiveMemoryBridge(Session)
+    acc = str(uuid4())
+
+    await repo.store(
+        account_id=acc,
+        owner_id=acc,
+        memory_type=MemoryType.SEMANTIC,
+        content="Project report: submit to Prof. Rao",
+    )
+    await repo.store(
+        account_id=acc,
+        owner_id=acc,
+        memory_type=MemoryType.SEMANTIC,
+        content="Async notes: event loop uses coroutines",
+    )
+    await repo.store(
+        account_id=acc,
+        owner_id=acc,
+        memory_type=MemoryType.SEMANTIC,
+        content="my demo project is in C:\\repos\\demo",
+    )
+
+    await bridge._apply_explicit_turn_memory_directives(
+        account_id=acc, owner_id=acc, message="Don't forget to submit the report"
+    )
+    await bridge._apply_explicit_turn_memory_directives(
+        account_id=acc, owner_id=acc, message="I always forget how async works"
+    )
+    items_before = await repo.list_by_scope(acc, acc, limit=20)
+    contents_before = {it.content for it in items_before}
+    assert "Project report: submit to Prof. Rao" in contents_before
+    assert "Async notes: event loop uses coroutines" in contents_before
+    assert len(items_before) == 3
+
+    await bridge._apply_explicit_turn_memory_directives(
+        account_id=acc, owner_id=acc, message="Forget where my demo project is."
+    )
+    # Phase 1 ask-first forget stages the deletion instead of erasing immediately
+    items_staged = await repo.list_by_scope(acc, acc, limit=20)
+    contents_staged = {it.content for it in items_staged}
+    assert "my demo project is in C:\\repos\\demo" in contents_staged
+    await bridge.confirm_pending_forget(account_id=acc, owner_id=acc)
+    items_after = await repo.list_by_scope(acc, acc, limit=20)
+    contents_after = {it.content for it in items_after}
+    assert "Project report: submit to Prof. Rao" in contents_after
+    assert "Async notes: event loop uses coroutines" in contents_after
+    assert "my demo project is in C:\\repos\\demo" not in contents_after
+    await engine.dispose()

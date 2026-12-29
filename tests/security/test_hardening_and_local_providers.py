@@ -383,6 +383,7 @@ def test_device_environment_path_resolution_and_worker_run_command(tmp_path: Pat
             "cwd": str(tmp_path),
         },
         approved_roots=[str(tmp_path)],
+        protect_destructive=False,
     )
     assert out["return_code"] == 0
     assert "CLEAN CLEAN" in out["stdout"]

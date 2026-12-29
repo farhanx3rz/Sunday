@@ -546,7 +546,8 @@ class PermissionBroker(ExecutionPolicy):
 
         # 5 & 8. Side-effect category & exact hash-bound approval requirement
         target_exists_on_disk = False
-        if tid in {"files.write", "files.copy", "files.move", "files.rename", "files.generate_document"}:
+        is_staging_target = False
+        if tid in {"files.write", "files.edit", "files.copy", "files.move", "files.rename", "files.generate_document"}:
             dest_candidate = args.get("destination_path") or args.get("output_path") or args.get("path")
             if tid == "files.rename" and args.get("path") and args.get("new_name"):
                 try:
@@ -556,15 +557,19 @@ class PermissionBroker(ExecutionPolicy):
                     dest_candidate = None
             if dest_candidate:
                 try:
-                    target_exists_on_disk = Path(str(dest_candidate)).resolve(strict=False).exists()
+                    resolved_dest = Path(str(dest_candidate)).resolve(strict=False)
+                    target_exists_on_disk = resolved_dest.exists()
+                    is_staging_target = ".sunday_staging" in resolved_dest.parts
                 except (OSError, ValueError, TypeError) as exc:
                     logger.warning("Destination existence probe failed for %r: %s", dest_candidate, exc)
                     target_exists_on_disk = False
 
         file_mutation_needs_approval = (
-            tid in {"files.write", "files.copy", "files.move", "files.rename", "files.generate_document"}
+            tid in {"files.write", "files.edit", "files.copy", "files.move", "files.rename", "files.generate_document"}
+            and not is_staging_target
             and (
-                bool(args.get("overwrite"))
+                tid == "files.edit"
+                or bool(args.get("overwrite"))
                 or bool(ctx.get("target_exists"))
                 or (target_exists_on_disk and args.get("overwrite") is not False)
                 or out_of_root_requires_approval
@@ -627,25 +632,35 @@ class PermissionBroker(ExecutionPolicy):
             if not norm_target_del or norm_target_del not in norm_approved:
                 unapproved_delete_target = True
 
-        destructive_protected = bool(ctx.get("protect_destructive")) and tid in {
-            "files.delete",
-            "files.trash",
-            "files.delete_directory",
-        }
+        protect_destructive = bool(ctx.get("protect_destructive", True))
+        file_replace_protected = (
+            tid in {"files.write", "files.edit", "files.copy", "files.move", "files.rename", "files.generate_document"}
+            and not is_staging_target
+            and (
+                tid == "files.edit"
+                or target_exists_on_disk
+                or bool(args.get("overwrite"))
+                or bool(ctx.get("target_exists"))
+            )
+        )
+        destructive_protected = protect_destructive and (
+            tid in {"files.delete", "files.trash", "files.delete_directory"}
+            or file_replace_protected
+        )
         shell_delete_reason: Optional[str] = None
         if (
-            bool(ctx.get("protect_destructive"))
+            protect_destructive
             and not destructive_protected
             and tid in {"system.run_command", "terminal.run", "terminal.write"}
         ):
-            from sunday.security.command_safety import detect_shell_or_script_deletion
+            from sunday.security.command_safety import is_strict_readonly_command
 
-            shell_delete_reason = detect_shell_or_script_deletion(
-                str(args.get("command") or args.get("text") or ""),
-                cwd=args.get("cwd") or ctx.get("cwd"),
+            is_ro, ro_reason = is_strict_readonly_command(
+                str(args.get("command") or args.get("data") or args.get("text") or ""),
                 argv=args.get("argv") if isinstance(args.get("argv"), (list, tuple)) else None,
             )
-            if shell_delete_reason:
+            if not is_ro:
+                shell_delete_reason = ro_reason
                 destructive_protected = True
 
         if (

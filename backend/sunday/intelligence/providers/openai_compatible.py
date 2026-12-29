@@ -67,7 +67,7 @@ def _build_user_content(prompt: str, images: Any) -> Any:
 
 
 def _build_chat_messages(prompt: str, messages: Any, images: Any) -> list[dict[str, Any]]:
-    """Build OpenAI-compatible chat messages, preserving structured system/user/assistant turns."""
+    """Build OpenAI-compatible chat messages, preserving tool_calls, reasoning_content, and tool messages."""
     if isinstance(messages, list) and messages:
         structured: list[dict[str, Any]] = []
         for m in messages:
@@ -75,7 +75,28 @@ def _build_chat_messages(prompt: str, messages: Any, images: Any) -> list[dict[s
                 continue
             role = str(m.get("role") or "").strip().lower()
             content = m.get("content")
-            if role in {"system", "user", "assistant"} and isinstance(content, str):
+            if role == "tool":
+                tool_msg: dict[str, Any] = {
+                    "role": "tool",
+                    "tool_call_id": str(m.get("tool_call_id") or ""),
+                    "content": content if isinstance(content, str) else json.dumps(content, default=str),
+                }
+                if m.get("name"):
+                    tool_msg["name"] = str(m["name"])
+                structured.append(tool_msg)
+            elif role == "assistant":
+                has_tc = isinstance(m.get("tool_calls"), list) and len(m["tool_calls"]) > 0
+                if isinstance(content, str) or has_tc:
+                    asst_msg: dict[str, Any] = {
+                        "role": "assistant",
+                        "content": content if isinstance(content, str) else "",
+                    }
+                    if "reasoning_content" in m and m.get("reasoning_content") is not None:
+                        asst_msg["reasoning_content"] = m["reasoning_content"]
+                    if has_tc:
+                        asst_msg["tool_calls"] = m["tool_calls"]
+                    structured.append(asst_msg)
+            elif role in {"system", "user"} and isinstance(content, str):
                 structured.append({"role": role, "content": content})
         if structured:
             if images:
@@ -238,23 +259,34 @@ class OpenAICompatibleProvider(ProviderAdapter):
                         if not isinstance(first_choice, dict) or not isinstance(first_choice.get("message"), dict):
                             raise MalformedResponseError("Provider response missing message object", self.name)
                         message_obj = first_choice["message"]
+                        tool_calls = message_obj.get("tool_calls")
+                        has_tool_calls = isinstance(tool_calls, list) and len(tool_calls) > 0
                         text = message_obj.get("content")
                         reasoning_text = message_obj.get("reasoning_content") or message_obj.get("reasoning")
-                        if (
-                            (text is None or (isinstance(text, str) and not text.strip()))
-                            and isinstance(reasoning_text, str)
-                            and reasoning_text.strip()
-                        ):
-                            text = reasoning_text.strip()
-                        if text is None or not isinstance(text, str):
-                            raise MalformedResponseError("Provider response missing string message content", self.name)
+                        if has_tool_calls:
+                            text = text if isinstance(text, str) else ""
+                        else:
+                            if (
+                                (text is None or (isinstance(text, str) and not text.strip()))
+                                and isinstance(reasoning_text, str)
+                                and reasoning_text.strip()
+                            ):
+                                text = reasoning_text.strip()
+                            if text is None or not isinstance(text, str):
+                                raise MalformedResponseError("Provider response missing string message content", self.name)
+
+                        meta: dict[str, Any] = {"finish_reason": first_choice.get("finish_reason")}
+                        if has_tool_calls:
+                            meta["tool_calls"] = tool_calls
+                        if "reasoning_content" in message_obj:
+                            meta["reasoning_content"] = message_obj.get("reasoning_content")
 
                         return GenerationResult(
                             text=text,
                             model=model,
                             provider=self.name,
                             usage=data.get("usage", {}),
-                            metadata={"finish_reason": first_choice.get("finish_reason")},
+                            metadata=meta,
                         )
                 except asyncio.CancelledError:
                     raise
@@ -692,10 +724,10 @@ class NvidiaProvider(OpenAICompatibleProvider):
 class DeepSeekProvider(OpenAICompatibleProvider):
     """DeepSeek cloud inference provider (OpenAI-compatible REST API)."""
 
-    DEFAULT_MODELS = ("deepseek-chat", "deepseek-reasoner")
+    DEFAULT_MODELS = ("deepseek-flash", "deepseek-v4-pro", "deepseek-chat", "deepseek-reasoner")
     TIER_MODEL_MAP = {
-        "flash": "deepseek-chat",
-        "pro": "deepseek-reasoner",
+        "flash": "deepseek-flash",
+        "pro": "deepseek-v4-pro",
     }
 
     def __init__(

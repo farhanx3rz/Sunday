@@ -262,6 +262,37 @@ async def delete_memory(
     return {"deleted": True, "id": memory_id}
 
 
+@router.get("/memory/preferences")
+async def list_preferences(
+    q: Optional[str] = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    auth: Any = Depends(require_auth),
+) -> Dict[str, Any]:
+    bridge = runtime.get_memory_bridge()
+    if bridge is None:
+        return {"available": False, "preferences": []}
+    acc = runtime._account_id(auth)
+    prefs = await bridge.list_preferences(account_id=acc, owner_id=acc, query=q, limit=limit)
+    return {"available": True, "preferences": prefs}
+
+
+@router.patch("/memory/preferences/{memory_id}")
+async def update_preference(
+    memory_id: str,
+    payload: MemoryUpdateRequest,
+    auth: Any = Depends(require_auth),
+) -> Dict[str, Any]:
+    return await update_memory(memory_id, payload, auth)
+
+
+@router.delete("/memory/preferences/{memory_id}")
+async def delete_preference(
+    memory_id: str,
+    auth: Any = Depends(require_auth),
+) -> Dict[str, Any]:
+    return await delete_memory(memory_id, auth)
+
+
 @router.get("/memory/profile")
 async def get_personal_profile(auth: Any = Depends(require_auth)) -> Dict[str, Any]:
     bridge = runtime.get_memory_bridge()

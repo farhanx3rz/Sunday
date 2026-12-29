@@ -467,6 +467,7 @@ class SkillService:
             )
             extra_ctx: Dict[str, Any] = {
                 "autonomy_mode": "full_autonomy" if str(autonomy_mode).lower() == "full_autonomy" else "restricted",
+                "protect_destructive": True,
                 "skill_id": rec.skill_id,
                 "skill_version": rec.version,
             }

@@ -533,7 +533,7 @@ async def route_full_assistant_voice_command(
                 TaskCreate(
                     user_request=task_req,
                     task_type=TaskType.AUTOMATION,
-                    metadata={"account_id": ctx["account_id"], "owner_id": ctx["owner_id"], "source": "voice_wake"},
+                    metadata={"account_id": ctx["account_id"], "owner_id": ctx["owner_id"], "source": "voice_wake", "protect_destructive": True},
                 )
             )
             tid_str = str(task.id)

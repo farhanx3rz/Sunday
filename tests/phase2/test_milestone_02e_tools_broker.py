@@ -503,7 +503,7 @@ async def test_restricted_vs_full_autonomy_permission_broker_and_run_command():
         task_id=task_id,
         step_id="s_cmd_no_dev",
         idempotency_key=uuid4(),
-        extra_context={"autonomy_mode": "full_autonomy"},
+        extra_context={"autonomy_mode": "full_autonomy", "protect_destructive": False},
     )
     assert res_no_dev.success is False
     assert res_no_dev.error is not None and res_no_dev.error.code == "device_unavailable"
@@ -516,6 +516,7 @@ async def test_restricted_vs_full_autonomy_permission_broker_and_run_command():
             envelope.protocol_version,
             envelope.arguments,
             approved_roots=[os.getcwd()],
+            protect_destructive=False,
         )
         return DeviceTaskResult(
             correlation_id=envelope.correlation_id,
@@ -540,7 +541,7 @@ async def test_restricted_vs_full_autonomy_permission_broker_and_run_command():
         step_id="s_cmd_full",
         device_id=dev_id,
         idempotency_key=uuid4(),
-        extra_context={"autonomy_mode": "full_autonomy"},
+        extra_context={"autonomy_mode": "full_autonomy", "protect_destructive": False},
     )
     assert res_full_cmd.success is True
     assert res_full_cmd.execution_location == ExecutionLocation.PAIRED_DEVICE

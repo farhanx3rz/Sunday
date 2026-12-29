@@ -204,6 +204,7 @@ class WorkerRuntime:
         self._exec_has_approved_roots = "approved_roots" in params
         self._exec_has_autonomy_mode = "autonomy_mode" in params
         self._exec_has_approval_receipt = "approval_receipt" in params
+        self._exec_has_protect_destructive = "protect_destructive" in params
         self._cancelled_invocations: set[str] = set()
         self._active_tasks: dict[str, asyncio.Task[dict]] = {}
 
@@ -522,6 +523,8 @@ class WorkerRuntime:
                     kwargs["autonomy_mode"] = getattr(envelope, "autonomy_mode", "restricted")
                 if self._exec_has_approval_receipt:
                     kwargs["approval_receipt"] = getattr(envelope, "approval_receipt", None)
+                if self._exec_has_protect_destructive:
+                    kwargs["protect_destructive"] = True
                 return await asyncio.to_thread(
                     self.executor,
                     envelope.tool_id,

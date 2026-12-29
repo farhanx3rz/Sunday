@@ -51,6 +51,30 @@ class Settings(BaseSettings):
         default="unlocked",
         validation_alias=AliasChoices("SUNDAY_OFFLINE_LOCK", "OFFLINE_LOCK", "offline_lock"),
     )
+    tool_calling_loop_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices(
+            "SUNDAY_TOOL_CALLING_LOOP_ENABLED",
+            "TOOL_CALLING_LOOP_ENABLED",
+            "tool_calling_loop_enabled",
+        ),
+    )
+    tool_calling_loop_model: str = Field(
+        default="deepseek-flash",
+        validation_alias=AliasChoices(
+            "SUNDAY_TOOL_CALLING_LOOP_MODEL",
+            "TOOL_CALLING_LOOP_MODEL",
+            "tool_calling_loop_model",
+        ),
+    )
+    tool_calling_loop_max_steps: int = Field(
+        default=12,
+        validation_alias=AliasChoices(
+            "SUNDAY_TOOL_CALLING_LOOP_MAX_STEPS",
+            "TOOL_CALLING_LOOP_MAX_STEPS",
+            "tool_calling_loop_max_steps",
+        ),
+    )
     allow_local_browser_egress: bool = Field(
         default=True,
         validation_alias=AliasChoices(

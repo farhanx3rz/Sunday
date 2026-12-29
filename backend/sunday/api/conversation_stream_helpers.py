@@ -218,6 +218,36 @@ def _stream_autonomous_task(
         approved_roots = get_all_system_roots(os.getcwd(), device_environment=device_env)
         async with runtime._device_connections_lock:
             paired_online = bool(dev_uuid and dev_uuid in runtime._device_connections)
+        from sunday.api.conversation_history import compact_conversation_history, resolve_history_char_budget
+
+        op_mode = str(getattr(runtime.settings, "operating_mode", "local") or "local").lower()
+        gw = runtime.get_model_gateway()
+        planner_budget = resolve_history_char_budget(gateway=gw, is_local=(op_mode == "local"), purpose="planner")
+        raw_history = list(payload.history or [])
+        mem_bridge_pre = runtime.get_memory_bridge()
+        if not raw_history and mem_bridge_pre is not None and conversation_id:
+            try:
+                p_ctx = await mem_bridge_pre.prepare_conversation_context(
+                    account_id=str(acc_uuid),
+                    owner_id=str(acc_uuid),
+                    message=payload.message,
+                    history=None,
+                    is_online_model=(op_mode != "local"),
+                    conversation_id=conversation_id,
+                )
+                raw_history = p_ctx.get("persisted_history") or []
+            except Exception as exc:
+                logger.debug("Persisted history preload skipped: %s", exc)
+        hist_summary, kept_history, _ = compact_conversation_history(raw_history, max_chars=planner_budget)
+        saved_prefs: List[str] = []
+        if mem_bridge_pre is not None and hasattr(mem_bridge_pre, "list_preferences"):
+            try:
+                pref_rows = await mem_bridge_pre.list_preferences(
+                    account_id=str(acc_uuid), owner_id=str(acc_uuid), limit=20
+                )
+                saved_prefs = [str(r.get("content") or "").strip() for r in pref_rows if str(r.get("content") or "").strip()]
+            except Exception as exc:
+                logger.debug("Saved preference preload skipped: %s", exc)
         meta = {
             "account_id": str(acc_uuid),
             "owner_id": str(acc_uuid),
@@ -229,16 +259,13 @@ def _stream_autonomous_task(
             "autonomy_mode": "full_autonomy",
             "protect_destructive": True,
             "conversation_id": conversation_id,
-            "operating_mode": str(getattr(runtime.settings, "operating_mode", "local") or "local").lower(),
+            "operating_mode": op_mode,
             "offline_lock": system_modes._get_effective_offline_lock(),
-            "conversation_history": [
-                {"role": h.role, "content": h.content[:1200]}
-                for h in (payload.history or [])[-6:]
-                if h.content and h.content.strip()
-            ],
+            "conversation_history": kept_history,
+            "conversation_history_summary": hist_summary,
+            "saved_preferences": saved_prefs,
         }
         oc = runtime.get_orchestrator()
-        mem_bridge_pre = runtime.get_memory_bridge()
         if mem_bridge_pre is not None and payload.message.strip():
             try:
                 await mem_bridge_pre._apply_explicit_turn_memory_directives(
@@ -246,6 +273,7 @@ def _stream_autonomous_task(
                     owner_id=str(acc_uuid),
                     message=payload.message,
                     history=meta["conversation_history"],
+                    conversation_id=conversation_id,
                 )
             except Exception as exc:
                 logger.debug("Pre-task explicit memory directive skipped: %s", exc)
@@ -546,6 +574,12 @@ def _classify_approval_reply(message: str) -> Optional[str]:
     txt = re.sub(r"\s+", " ", raw.lower()).rstrip(".! ")
     if not txt:
         return None
+    txt = re.sub(
+        r"^(?:no\s+(?:problem|worries|issue|issues|trouble|sweat|doubt))(?:\s*,\s*|\s+)(?=\S)",
+        "",
+        txt,
+        flags=re.IGNORECASE,
+    ).strip()
     if _APPROVAL_PAUSE_OR_REJECT_RE.search(txt):
         return "reject"
     if _APPROVAL_MODIFY_RE.search(txt):
@@ -854,6 +888,87 @@ async def _maybe_handle_pending_chat_approval(
     return None
 
 
+async def _maybe_handle_pending_forget_confirmation(
+    payload: ConversationRequest,
+    auth: Any,
+    conversation_id: str,
+) -> Optional[StreamingResponse]:
+    """Handle ask-first confirmation or preview for explicit memory forget requests."""
+    mem_bridge = runtime.get_memory_bridge() if hasattr(runtime, "get_memory_bridge") else None
+    if mem_bridge is None or not payload.message.strip():
+        return None
+    acc_str = str(runtime._account_id(auth))
+
+    def _sse_text_response(model_tag: str, reason: str, text: str) -> StreamingResponse:
+        async def _events() -> AsyncIterator[bytes]:
+            yield _sse({
+                "type": "route",
+                "provider": "sunday-memory",
+                "model": model_tag,
+                "is_local": True,
+                "autonomy_mode": str(getattr(runtime.settings, "autonomy_mode", "restricted") or "restricted").lower(),
+                "reason": reason,
+                "conversation_id": conversation_id,
+                "has_images": False,
+            })
+            yield _sse({"type": "delta", "text": text})
+            yield _sse({"type": "done"})
+
+        return StreamingResponse(
+            _events(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    pending = mem_bridge.get_pending_forget(account_id=acc_str, conversation_id=conversation_id)
+    if pending is not None:
+        if payload.history and not _history_last_assistant_is_approval_prompt(payload.history):
+            mem_bridge.cancel_pending_forget(account_id=acc_str, conversation_id=conversation_id)
+        else:
+            decision = _classify_approval_reply(payload.message)
+            if decision == "approve":
+                res = await mem_bridge.confirm_pending_forget(
+                    account_id=acc_str,
+                    owner_id=acc_str,
+                    conversation_id=conversation_id,
+                )
+                cnt = int(res.get("deleted_count", 0))
+                return _sse_text_response(
+                    "memory-forget-confirmed",
+                    "User confirmed permanent memory deletion",
+                    f"Done — permanently removed {cnt} saved memory item(s)." if cnt else "No matching memory items remained to remove.",
+                )
+            if decision in {"reject", "modify"}:
+                mem_bridge.cancel_pending_forget(account_id=acc_str, conversation_id=conversation_id)
+                return _sse_text_response(
+                    "memory-forget-cancelled",
+                    "User cancelled memory deletion",
+                    "Understood — kept all of your saved memories unchanged.",
+                )
+            mem_bridge.cancel_pending_forget(account_id=acc_str, conversation_id=conversation_id)
+
+    from sunday.api.conversation_history import compact_conversation_history, resolve_history_char_budget
+
+    _, hist_dicts, _ = compact_conversation_history(
+        payload.history or [],
+        max_chars=resolve_history_char_budget(purpose="planner"),
+    )
+    directive = await mem_bridge._apply_explicit_turn_memory_directives(
+        account_id=acc_str,
+        owner_id=acc_str,
+        message=payload.message,
+        history=hist_dicts,
+        conversation_id=conversation_id,
+    )
+    if isinstance(directive, dict) and directive.get("action") in {"confirm_forget", "no_matching_memories"}:
+        return _sse_text_response(
+            "memory-forget-preview",
+            "Previewing memories before deletion and asking user confirmation",
+            str(directive.get("prompt") or "Please confirm before removing saved memories."),
+        )
+    return None
+
+
 async def _maybe_dispatch_chat_autonomy(
     request: Request,
     payload: ConversationRequest,
@@ -861,8 +976,23 @@ async def _maybe_dispatch_chat_autonomy(
     conversation_id: str,
     autonomy_mode: str,
 ) -> Optional[StreamingResponse]:
-    """Handle pending approvals or actionable Full Autonomy tasks in Sunday Chat."""
+    """Handle pending approvals, memory forget confirmations, or actionable Full Autonomy tasks in Sunday Chat."""
     from sunday.api import conversation_intent
+
+    if bool(getattr(runtime.settings, "tool_calling_loop_enabled", False)) and not payload.attachments:
+        from sunday.cognition.tool_calling_loop import stream_tool_calling_loop_response
+
+        return stream_tool_calling_loop_response(
+            payload=payload,
+            auth=auth,
+            conversation_id=conversation_id,
+            autonomy_mode=autonomy_mode,
+        )
+
+    if not payload.attachments:
+        forget_resp = await _maybe_handle_pending_forget_confirmation(payload, auth, conversation_id)
+        if forget_resp is not None:
+            return forget_resp
 
     if autonomy_mode == "full_autonomy" and not payload.attachments:
         approval_resp = await _maybe_handle_pending_chat_approval(request, payload, auth, conversation_id)
@@ -871,11 +1001,17 @@ async def _maybe_dispatch_chat_autonomy(
 
     if _should_bypass_chat_action_classifier(payload):
         is_actionable = False
+    elif not payload.attachments:
+        import inspect
+
+        _clf = conversation_intent._classify_actionable_task_request_in_chat
+        _params = inspect.signature(_clf).parameters
+        if "history" in _params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in _params.values()):
+            is_actionable = await _clf(payload.message, history=payload.history)
+        else:
+            is_actionable = await _clf(payload.message)
     else:
-        is_actionable = not payload.attachments and await conversation_intent._classify_actionable_task_request_in_chat(
-            payload.message,
-            history=payload.history,
-        )
+        is_actionable = False
     if not is_actionable:
         return None
 

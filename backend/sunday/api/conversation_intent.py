@@ -111,7 +111,7 @@ _EXPLICIT_COMMAND_TOKENS = (
     "take a screenshot", "take screenshot", "capture screen",
     "capture screenshot", "capture the screen", "inspect my screen",
     "read text from screen", "read text on screen", "ocr screen", "ocr my screen",
-    "connected devices", "remote device", "remote pc",
+    "srat", "connected devices", "remote device", "remote pc",
     "powershell silently", "in powershell", "uninstall app", "delete app", "remove app",
     "pc worker", "pc-worker", "paired device", "paired pc", "pairing code",
     "switch to local mode", "switch to online mode", "switch to auto mode",
@@ -262,7 +262,7 @@ _COMPUTER_ACTION_CUE_RE = re.compile(
     r"process(?:es)?|cpu|ram|battery|disk|wifi|wi-fi|uptime|shut\s*down|shutdown|restart|reboot|hibernate|sleep|lock|"
     r"terminal|powershell|cmd|pytest|command|scripts?|run|execute|open|launch|close|kill|delete|remove|move|rename|"
     r"empty|clear|clean|backup|count|biggest|largest|smallest|junction|symlink|"
-    r"uninstall|schedules?|telegram|discord|slack|whatsapp|devices?|worker|pairing|"
+    r"uninstall|schedules?|telegram|discord|slack|whatsapp|srat|devices?|worker|pairing|"
     r"emails?|inbox|gmail|outlook|newsletters?|unsubscribe|calendars?|reminders?|cart|vs\s*code|vscode|git\s+pull|recycle\s+bin|"
     r"port\s+\d+|localhost|repo(?:sitory)?|commits?|\bgit\b|github|readme|notepad|\bcsv\b|pdfs?|project|server|backend|daemon|"
     r"local\s+mode|online\s+mode|auto\s+mode|offline\s+lock|autonomy|restricted|approvals?|workspace)\b"
@@ -358,6 +358,7 @@ def classify_chat_intent_deterministic(message: str) -> Optional[bool]:
     _has_control_bypass = any(
         tok in lower
         for tok in (
+            "srat",
             "pc worker",
             "pc-worker",
             "paired device",

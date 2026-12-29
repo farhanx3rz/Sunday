@@ -419,7 +419,10 @@ class ApprovalStore:
             if rec.status != ApprovalStatus.PENDING:
                 raise ToolError("permission_denied", f"Approval {approval_id} is '{rec.status.value}', cannot approve")
 
-            receipt = self._make_receipt(rec.approval_id, rec.bound_hash, actor)
+            from .receipt_binding import build_bound_receipt
+
+            base_receipt = self._make_receipt(rec.approval_id, rec.bound_hash, actor)
+            receipt = build_bound_receipt(base_receipt, tool_id=rec.tool_id, arguments=rec.arguments)
             rec.status = ApprovalStatus.APPROVED
             rec.approved_by = actor
             rec.approved_from_client = client_id
