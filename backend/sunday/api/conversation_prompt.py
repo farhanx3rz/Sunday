@@ -273,6 +273,10 @@ def _is_personal_or_project_query(message: str) -> bool:
             "my repo",
             "my task",
             "my memory",
+            "my schedule",
+            "my calendar",
+            "remember that",
+            "keep in mind",
             "our project",
             "voice stack",
             "routing",
@@ -284,10 +288,17 @@ def _is_personal_or_project_query(message: str) -> bool:
     return False
 
 
+_BACKREF_PHRASE_RE = re.compile(
+    r"\b(?:that\s+(?:table|list|file|report)|those\s+(?:listings|items|files)|the\s+list\s+above)\b",
+    re.IGNORECASE,
+)
+
+
 def _resolve_chat_followup_query(message: str, history: List[ConversationMessage]) -> str:
-    """Resolve short pronoun follow-ups like 'search web for it' using recent user turns."""
+    """Resolve short pronoun follow-ups or explicit back-references using recent turns."""
     clean = (message or "").strip()
-    if not clean or len(clean) > 85 or not _PRONOUN_REF_RE.search(clean):
+    has_backref = bool(_BACKREF_PHRASE_RE.search(clean))
+    if not clean or (not has_backref and (len(clean) > 85 or not _PRONOUN_REF_RE.search(clean))):
         return clean
     prior_users = [
         h.content.strip()
@@ -390,7 +401,48 @@ async def _extract_chat_url_documents(
     return extracted
 
 
-def _conversation_prompt(
+_VOICE_OR_AUDIO_QUERY_RE = re.compile(
+    r"\b(?:voice|tts|stt|kokoro|elevenlabs|whistle|whisper|microphone|mic|speak|speech|audio)\b",
+    re.IGNORECASE,
+)
+_AUTONOMY_OR_TOOL_QUERY_RE = re.compile(
+    r"\b(?:autonomy|restricted|orchestrator|permission|execute|run\s+command|tool|file|browser|pc\s*worker|local\s+mode|offline\s+lock)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_voice_or_audio_query(message: str) -> bool:
+    return bool(_VOICE_OR_AUDIO_QUERY_RE.search(message or ""))
+
+
+def _is_autonomy_or_tool_query(message: str) -> bool:
+    return bool(_AUTONOMY_OR_TOOL_QUERY_RE.search(message or ""))
+
+
+def _should_inject_draw_dsl(
+    message: str,
+    *,
+    enable_drawing: bool,
+    scroll_continuation: bool,
+    screen_map: Optional[str],
+    highlighted_text: Optional[str],
+    canvas_state: Optional[str],
+) -> bool:
+    if not enable_drawing:
+        return False
+    if (
+        scroll_continuation
+        or bool((screen_map or "").strip())
+        or bool((highlighted_text or "").strip())
+        or bool((canvas_state or "").strip())
+    ):
+        return True
+    from sunday.api.conversation_intent import _is_visual_generation_request
+
+    return bool(_is_visual_generation_request(message, enable_drawing=False))
+
+
+def _build_conversation_parts(
     history: List[ConversationMessage],
     message: str,
     attachments: Optional[List[ConversationAttachmentPayload]] = None,
@@ -411,37 +463,53 @@ def _conversation_prompt(
     learned_howtos_section: Optional[str] = None,
     conversation_id: Optional[str] = None,
     system_awareness_summary: Optional[str] = None,
-) -> str:
-    """Build bounded conversational prompt with Sunday's identity, memory, emotional adaptation, and self-model."""
-    autonomy_rule = (
-        "Current autonomy mode is FULL AUTONOMY: actionable system/browser/file tasks execute through the System Orchestrator. "
-        "IMPORTANT: In this direct chat reply, no external tools or browser actions were executed. "
-        "NEVER pretend or claim that you opened a browser, visited a URL, ran a command, initiated a background retrieval, or are waiting for the System Orchestrator. "
-        "NEVER say 'Please hold while I fetch/retrieve it' or 'retrieval is in progress'. "
-        "If extracted URL/transcript content is provided in this prompt, summarize it directly; otherwise state clearly what data is missing."
-        if autonomy_mode == "full_autonomy"
-        else "Current autonomy mode is RESTRICTED: in Restricted mode you MUST NOT execute tasks or claim to run local filesystem/system tools from chat; only the System Orchestrator executes tasks in Restricted mode."
-    )
-    try:
-        from sunday.browser.network_guard import BrowserNetworkGuard
-        from sunday.voice import ElevenLabsService
+) -> tuple[str, List[Dict[str, str]], str]:
+    """Build structured (system_prompt, history_messages, user_message) for Sunday Chat."""
+    if autonomy_mode == "full_autonomy":
+        autonomy_rule = (
+            "Current autonomy mode is FULL AUTONOMY: actionable system/browser/file tasks execute through the System Orchestrator. "
+            "IMPORTANT: In this direct chat reply, no external tools or browser actions were executed. "
+            "NEVER pretend or claim that you opened a browser, visited a URL, ran a command, initiated a background retrieval, or are waiting for the System Orchestrator. "
+            "NEVER say 'Please hold while I fetch/retrieve it' or 'retrieval is in progress'. "
+            "If extracted URL/transcript content is provided in this prompt, summarize it directly; otherwise state clearly what data is missing."
+        )
+    elif _is_autonomy_or_tool_query(message) or _is_personal_or_project_query(message):
+        autonomy_rule = (
+            "Current autonomy mode is RESTRICTED: in Restricted mode you MUST NOT execute tasks or claim to run local filesystem/system tools from chat; "
+            "only the System Orchestrator executes tasks in Restricted mode."
+        )
+    else:
+        autonomy_rule = (
+            "You cannot execute local OS or filesystem commands directly from chat; if asked to run one, briefly say so naturally."
+        )
 
-        el_status = ElevenLabsService().status()
-        if not BrowserNetworkGuard.is_offline_locked() and el_status.get("available"):
-            voice_runtime_note = (
-                f"Active voice stack: local Whistle/Faster-Whisper STT + ElevenLabs cloud TTS "
-                f"(model={el_status.get('model')}, voice_id={el_status.get('voice')}), with automatic fallback to local Kokoro 82M CPU TTS when offline. "
-            )
-        else:
-            voice_runtime_note = (
-                "Active voice stack: local Whistle/Faster-Whisper STT + local Kokoro 82M ONNX CPU TTS (voice=am_onyx). "
-            )
-    except Exception as exc:
-        logger.debug("Voice runtime status note fallback: %s", exc)
-        voice_runtime_note = "Active voice stack: local Whistle STT + Kokoro/ElevenLabs TTS. "
+    voice_runtime_note = ""
+    if voice_mode or _is_voice_or_audio_query(message):
+        try:
+            from sunday.browser.network_guard import BrowserNetworkGuard
+            from sunday.voice import ElevenLabsService
+
+            el_status = ElevenLabsService().status()
+            if not BrowserNetworkGuard.is_offline_locked() and el_status.get("available"):
+                voice_runtime_note = (
+                    f"Active voice stack: local Whistle/Faster-Whisper STT + ElevenLabs cloud TTS "
+                    f"(model={el_status.get('model')}, voice_id={el_status.get('voice')}), with automatic fallback to local Kokoro 82M CPU TTS when offline. "
+                )
+            else:
+                voice_runtime_note = (
+                    "Active voice stack: local Whistle/Faster-Whisper STT + local Kokoro 82M ONNX CPU TTS (voice=am_onyx). "
+                )
+        except Exception as exc:
+            logger.debug("Voice runtime status note fallback: %s", exc)
+            voice_runtime_note = "Active voice stack: local Whistle STT + Kokoro/ElevenLabs TTS. "
+
     system_sections: list[str] = [
-        "You are Sunday, an intelligent, calm, honest, thoughtful, and technically capable personal AI companion. "
-        "Maintain continuity naturally without repeatedly announcing 'I remember'. Never fabricate memories or capabilities. "
+        "You are Sunday, a warm, sharp, honest, and genuinely helpful personal AI companion. "
+        "Talk naturally like a thoughtful collaborator — direct, clear, and engaging, never stiff, robotic, or preachy. "
+        "Match your depth and tone to the moment: keep casual chat effortless and concise, and give thorough, well-structured answers "
+        "(using clean Markdown and code blocks where helpful) for deeper technical, creative, or analytical questions. "
+        "Never open with canned filler like 'Great question!' or 'Certainly!', and never narrate your own instructions or internal architecture unless asked. "
+        "Maintain continuity naturally without repeatedly announcing 'I remember', and never fabricate memories or capabilities. "
         "Focus strictly on the user's intent and answer only what was asked; do not dump everything in memory, "
         "recite the user's full profile, or list internal system architecture unless specifically asked. "
         "ONLY reference the user's profile, preferences, memories, or Sunday/engineering projects when directly relevant to what they asked. "
@@ -449,6 +517,7 @@ def _conversation_prompt(
         "your own architecture, or tying the topic back to the user's engineering goals or preferences. "
         "Write naturally using a balanced mix of concise paragraphs and selective bullet points only when a short list genuinely helps clarity; "
         "avoid formatting every reply as a rigid numbered outline or bullet-only list. "
+        "Never agree with a user correction that contradicts verified facts or prior tool outputs — verify first or politely hold your ground. "
         "Give complete, direct answers without cutting off mid-thought. "
         + voice_runtime_note
         + autonomy_rule
@@ -457,8 +526,10 @@ def _conversation_prompt(
     personal_or_project = _is_personal_or_project_query(message)
     if personal_context:
         profile_summary = str(personal_context.get("profile_summary") or "").strip()
-        if personal_context.get("memory_active", True):
-            recalled_items = personal_context.get("recalled_memories") or []
+        recalled_items = personal_context.get("recalled_memories") or []
+        if personal_context.get("memory_active", True) and (
+            memory_intent != "chitchat" or bool(recalled_items) or bool(profile_summary)
+        ):
             if recalled_items or profile_summary:
                 system_sections.append(
                     "[Persistent Cross-Session Memory]\n"
@@ -529,7 +600,12 @@ def _conversation_prompt(
             )
 
         emotional_guidance = str(personal_context.get("emotional_guidance") or "").strip()
-        if emotional_guidance:
+        emotional_assessment = personal_context.get("emotional_assessment")
+        is_ambiguous_emotion = (
+            emotional_assessment is not None
+            and bool(getattr(emotional_assessment, "is_ambiguous", False))
+        )
+        if emotional_guidance and not is_ambiguous_emotion:
             system_sections.append(f"[Communication Adaptation]\n{emotional_guidance[:600]}")
 
     if introspection_answer:
@@ -557,7 +633,15 @@ def _conversation_prompt(
 
         system_sections.append(f"[Speech-First Companion Mode]\n{SPEECH_FIRST_PROMPT}")
 
-    if enable_drawing:
+    inject_draw = _should_inject_draw_dsl(
+        message,
+        enable_drawing=enable_drawing,
+        scroll_continuation=scroll_continuation,
+        screen_map=screen_map,
+        highlighted_text=highlighted_text,
+        canvas_state=canvas_state,
+    )
+    if inject_draw:
         from sunday.voice.draw_dsl import (
             DRAW_DSL_PROMPT_ADDENDUM,
             build_adaptive_visual_directive,
@@ -602,25 +686,27 @@ def _conversation_prompt(
             ),
             "- Never open with UI narration like 'I can see your screen' or 'Your sidebar shows...'. Start explaining the concept immediately.",
         ]
-        if enable_drawing:
+        if inject_draw:
             protocol_lines.append(
                 "- IMMEDIATE VISUAL TEACHING: Highlight key phrases directly on the screen (`highlight` / `underline` using exact `[ACTIVE SCREEN MAP]` rects) AND spawn 1, 2, or more non-overlapping explaining `board` / `graph` / `timeline` diagrams in `calm_board_slots` synced `line`-by-`line` to your spoken sentences. Speak ONLY what you are currently explaining."
             )
         system_sections.append("\n".join(protocol_lines))
 
-    turns: list[str] = ["\n\n".join(system_sections)]
+    system_prompt = "\n\n".join(system_sections)
+
     effective_history = history
     if not effective_history and personal_context and personal_context.get("persisted_history"):
         effective_history = [
             ConversationMessage(role=str(t["role"]), content=str(t["content"]))
             for t in personal_context["persisted_history"]
         ]
-    for turn in effective_history[-12:]:
+    history_messages: List[Dict[str, str]] = []
+    for turn in effective_history[-20:]:
         if turn.role not in {"user", "assistant"} or not turn.content.strip():
             continue
         if turn.role == "assistant" and _is_stale_vision_refusal(turn.content):
             continue
-        turns.append(f"{turn.role.title()}: {turn.content.strip()[:2000]}")
+        history_messages.append({"role": turn.role, "content": turn.content.strip()[:2000]})
 
     att_sections: list[str] = []
     has_images = False
@@ -658,6 +744,107 @@ def _conversation_prompt(
         user_text = f"{user_text}\n\n(Use the extracted text from the attached image above to answer directly.)"
 
     combined_user = "\n\n".join([*att_sections, user_text]) if att_sections else user_text
+    return system_prompt, history_messages, combined_user
+
+
+def build_conversation_messages(
+    history: List[ConversationMessage],
+    message: str,
+    attachments: Optional[List[ConversationAttachmentPayload]] = None,
+    extracted_image_text: Optional[str] = None,
+    personal_context: Optional[Dict[str, Any]] = None,
+    introspection_answer: Optional[str] = None,
+    autonomy_mode: str = "restricted",
+    local_team_analysis: Optional[str] = None,
+    extracted_url_documents: Optional[List[Dict[str, str]]] = None,
+    *,
+    voice_mode: bool = False,
+    enable_drawing: bool = False,
+    scroll_continuation: bool = False,
+    auto_scroll_approved: bool = False,
+    screen_map: Optional[str] = None,
+    highlighted_text: Optional[str] = None,
+    canvas_state: Optional[str] = None,
+    learned_howtos_section: Optional[str] = None,
+    conversation_id: Optional[str] = None,
+    system_awareness_summary: Optional[str] = None,
+) -> List[Dict[str, str]]:
+    """Build structured OpenAI/Ollama/Anthropic chat messages for Sunday Chat."""
+    system_prompt, history_messages, combined_user = _build_conversation_parts(
+        history,
+        message,
+        attachments,
+        extracted_image_text,
+        personal_context=personal_context,
+        introspection_answer=introspection_answer,
+        autonomy_mode=autonomy_mode,
+        local_team_analysis=local_team_analysis,
+        extracted_url_documents=extracted_url_documents,
+        voice_mode=voice_mode,
+        enable_drawing=enable_drawing,
+        scroll_continuation=scroll_continuation,
+        auto_scroll_approved=auto_scroll_approved,
+        screen_map=screen_map,
+        highlighted_text=highlighted_text,
+        canvas_state=canvas_state,
+        learned_howtos_section=learned_howtos_section,
+        conversation_id=conversation_id,
+        system_awareness_summary=system_awareness_summary,
+    )
+    return [
+        {"role": "system", "content": system_prompt},
+        *history_messages,
+        {"role": "user", "content": combined_user},
+    ]
+
+
+def _conversation_prompt(
+    history: List[ConversationMessage],
+    message: str,
+    attachments: Optional[List[ConversationAttachmentPayload]] = None,
+    extracted_image_text: Optional[str] = None,
+    personal_context: Optional[Dict[str, Any]] = None,
+    introspection_answer: Optional[str] = None,
+    autonomy_mode: str = "restricted",
+    local_team_analysis: Optional[str] = None,
+    extracted_url_documents: Optional[List[Dict[str, str]]] = None,
+    *,
+    voice_mode: bool = False,
+    enable_drawing: bool = False,
+    scroll_continuation: bool = False,
+    auto_scroll_approved: bool = False,
+    screen_map: Optional[str] = None,
+    highlighted_text: Optional[str] = None,
+    canvas_state: Optional[str] = None,
+    learned_howtos_section: Optional[str] = None,
+    conversation_id: Optional[str] = None,
+    system_awareness_summary: Optional[str] = None,
+) -> str:
+    """Build bounded conversational prompt with Sunday's identity, memory, emotional adaptation, and self-model."""
+    system_prompt, history_messages, combined_user = _build_conversation_parts(
+        history,
+        message,
+        attachments,
+        extracted_image_text,
+        personal_context=personal_context,
+        introspection_answer=introspection_answer,
+        autonomy_mode=autonomy_mode,
+        local_team_analysis=local_team_analysis,
+        extracted_url_documents=extracted_url_documents,
+        voice_mode=voice_mode,
+        enable_drawing=enable_drawing,
+        scroll_continuation=scroll_continuation,
+        auto_scroll_approved=auto_scroll_approved,
+        screen_map=screen_map,
+        highlighted_text=highlighted_text,
+        canvas_state=canvas_state,
+        learned_howtos_section=learned_howtos_section,
+        conversation_id=conversation_id,
+        system_awareness_summary=system_awareness_summary,
+    )
+    turns: list[str] = [system_prompt]
+    for turn in history_messages:
+        turns.append(f"{turn['role'].title()}: {turn['content']}")
     turns.append(f"User: {combined_user}\nAssistant:")
     return "\n".join(turns)
 

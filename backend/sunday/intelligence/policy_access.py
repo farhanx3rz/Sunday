@@ -230,7 +230,7 @@ class ModelGatewayPolicyMixin:
         if p_low != "ollama":
             for ollama_key in ("keep_alive", "think", "num_ctx", "num_predict", "repeat_penalty", "format"):
                 sanitized.pop(ollama_key, None)
-            if fmt == "json" and p_low in {"deepseek", "grok", "openai", "openai_compatible", "bonsai_local"}:
+            if fmt == "json" and p_low in {"deepseek", "grok", "openai", "openai_compatible", "bonsai_local", "my_gpu"}:
                 sanitized.setdefault("response_format", {"type": "json_object"})
         if p_low not in {"sensenova", "bonsai_local"}:
             sanitized.pop("enable_thinking", None)

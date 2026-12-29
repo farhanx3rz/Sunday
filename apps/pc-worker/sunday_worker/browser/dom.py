@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import re
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Sequence, Tuple
 
 from sunday.browser.contracts import BrowserElementMatch, ObservedPageState
 from sunday.files.untrusted import scan_untrusted_document_text
@@ -85,12 +85,29 @@ _DOM_INSPECT_SNIPPET = """
   });
 
   const interactiveSelector = 'a[href], button, input, select, textarea, [role="button"], [role="link"], [role="textbox"], [role="combobox"], [role="checkbox"], [role="radio"], [role="menuitem"], [role="tab"], [tabindex]:not([tabindex="-1"])';
+  const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
+  const vh = window.innerHeight || document.documentElement.clientHeight || 800;
+  const maxCandidates = Math.max(maxElements * 3, 240);
   const nodes = document.querySelectorAll(interactiveSelector);
-  const elements = [];
-  for (let i = 0; i < nodes.length && elements.length < maxElements; i++) {
+  const candidates = [];
+  for (let i = 0; i < nodes.length && candidates.length < maxCandidates; i++) {
     const el = nodes[i];
     if (!isElementVisible(el) || hasHiddenAncestor(el)) continue;
     const rect = el.getBoundingClientRect();
+    const inViewport = rect.bottom > 0 && rect.right > 0 && rect.top < vh && rect.left < vw;
+    candidates.push({ el: el, rect: rect, inViewport: inViewport, domOrder: candidates.length });
+  }
+  candidates.sort((a, b) => {
+    if (a.inViewport !== b.inViewport) return a.inViewport ? -1 : 1;
+    return a.domOrder - b.domOrder;
+  });
+
+  const elements = [];
+  const limit = Math.min(candidates.length, maxElements);
+  for (let idx = 0; idx < limit; idx++) {
+    const c = candidates[idx];
+    const el = c.el;
+    const rect = c.rect;
     const tag = (el.tagName || '').toLowerCase();
     const inputType = (el.getAttribute('type') || '').toLowerCase();
     const role = (el.getAttribute('role') || (tag === 'a' ? 'link' : tag === 'button' ? 'button' : tag === 'select' ? 'combobox' : tag === 'textarea' ? 'textbox' : tag === 'input' ? (inputType === 'checkbox' ? 'checkbox' : inputType === 'radio' ? 'radio' : inputType === 'submit' || inputType === 'button' ? 'button' : 'textbox') : '')).toLowerCase();
@@ -124,6 +141,7 @@ _DOM_INSPECT_SNIPPET = """
       is_visible: true,
       is_enabled: !el.disabled && (el.getAttribute('aria-disabled') || '').toLowerCase() !== 'true',
       is_sensitive_input: isSensitive,
+      in_viewport: c.inViewport,
       value_len: typeof el.value === 'string' ? el.value.length : 0
     });
   }
@@ -192,6 +210,7 @@ def inspect_dom_snapshot(
                 is_visible=bool(item.get("is_visible", True)),
                 is_enabled=bool(item.get("is_enabled", True)),
                 is_sensitive_input=bool(item.get("is_sensitive_input", False)),
+                in_viewport=bool(item.get("in_viewport", True)),
             )
         )
         sig_items.append(
@@ -230,3 +249,79 @@ def inspect_dom_snapshot(
         untrusted_warnings=all_warnings,
     )
     return state, visible_text, headings, elements, hidden_warnings
+
+
+def format_compact_elements(
+    elements: Sequence[BrowserElementMatch],
+    *,
+    max_items: int = 80,
+) -> List[str]:
+    """Render concise, flash-model-friendly element lines like '[el_0] button \"Sign in\"'."""
+    lines: List[str] = []
+    for el in list(elements)[:max_items]:
+        role = (el.role or el.tag or "element").strip()
+        clean_name = re.sub(r"\s+", " ", (el.name or "").strip())[:80]
+        flags: List[str] = []
+        if not el.is_enabled:
+            flags.append("[disabled]")
+        if el.is_sensitive_input:
+            flags.append("[sensitive]")
+        if not el.in_viewport:
+            flags.append("[offscreen]")
+        flag_str = (" " + " ".join(flags)) if flags else ""
+        label_part = f' "{clean_name}"' if clean_name else ""
+        lines.append(f"[{el.aria_ref}] {role}{label_part}{flag_str}")
+    return lines
+
+
+def wait_for_page_settle(
+    page: Any,
+    *,
+    timeout_ms: int = 1200,
+    quiet_ms: int = 180,
+) -> None:
+    """Bounded SPA settle wait across domcontentloaded, short networkidle, and DOM mutation quiet."""
+    cap_ms = max(200, int(timeout_ms))
+    try:
+        page.wait_for_load_state("domcontentloaded", timeout=min(cap_ms, 1500))
+    except Exception:
+        pass
+    try:
+        page.wait_for_load_state("networkidle", timeout=min(cap_ms, 700))
+    except Exception:
+        pass
+    try:
+        page.evaluate(
+            """(args) => new Promise((resolve) => {
+                const maxWaitMs = Math.max(100, (args && args.maxWaitMs) || 900);
+                const quietMs = Math.max(50, (args && args.quietMs) || 180);
+                const target = document.body || document.documentElement;
+                if (!target || typeof MutationObserver === 'undefined') {
+                    setTimeout(resolve, Math.min(quietMs, maxWaitMs));
+                    return;
+                }
+                let settled = false;
+                let quietTimer = null;
+                let maxTimer = null;
+                let observer = null;
+                const done = () => {
+                    if (settled) return;
+                    settled = true;
+                    if (quietTimer) clearTimeout(quietTimer);
+                    if (maxTimer) clearTimeout(maxTimer);
+                    if (observer) observer.disconnect();
+                    resolve();
+                };
+                const resetQuiet = () => {
+                    if (quietTimer) clearTimeout(quietTimer);
+                    quietTimer = setTimeout(done, quietMs);
+                };
+                observer = new MutationObserver(() => resetQuiet());
+                observer.observe(target, { childList: true, subtree: true, attributes: true, characterData: true });
+                maxTimer = setTimeout(done, maxWaitMs);
+                resetQuiet();
+            })""",
+            {"maxWaitMs": min(cap_ms, 900), "quietMs": int(quiet_ms)},
+        )
+    except Exception:
+        pass

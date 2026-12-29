@@ -8,6 +8,7 @@ import hashlib
 import os
 from pathlib import Path
 import shutil
+import sys
 import tarfile
 import threading
 from typing import Any, Dict, Iterable, List, Optional
@@ -57,6 +58,8 @@ from sunday.files.contracts import (
     ReadTextOutput,
     RenameFileInput,
     RenameFileOutput,
+    TrashFileInput,
+    TrashFileOutput,
     TrustLevel,
     WriteFileInput,
     WriteFileOutput,
@@ -68,7 +71,12 @@ from sunday.files.parsers import (
     parse_document_file,
     parse_document_url,
 )
-from sunday.files.path_safety import PathSafetyError, PathSafetyGuard, compute_file_sha256
+from sunday.files.path_safety import (
+    PathSafetyError,
+    PathSafetyGuard,
+    _is_reparse_point,
+    compute_file_sha256,
+)
 from sunday.files.registry import PHASE3_FILESYSTEM_TOOL_IDS
 from sunday.files.untrusted import scan_untrusted_document_text
 from sunday.tools.contracts import ToolError
@@ -164,19 +172,25 @@ class LocalFilesystemWorkerAdapter:
             staging_dir=file_staging_dir,
         )
 
-    def execute(self, tool_id: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
+    def execute(
+        self,
+        tool_id: str,
+        arguments: Dict[str, Any],
+        *,
+        approval_receipt: Optional[Any] = None,
+    ) -> Dict[str, Any]:
         handlers = {
             "files.search": self._search,
             "files.list_directory": self._list_directory,
             "files.read_text": self._read_text,
             "files.read_metadata": self._read_metadata,
             "files.create": self._create,
-            "files.write": self._write,
             "files.edit": self._edit,
             "files.copy": self._copy,
             "files.move": self._move,
             "files.rename": self._rename,
             "files.delete": self._delete,
+            "files.trash": self._trash,
             "files.hash": self._hash,
             "files.compare": self._compare,
             "files.parse_document": self._parse_document,
@@ -187,6 +201,8 @@ class LocalFilesystemWorkerAdapter:
             "files.archive": self._archive,
             "files.watch_poll": self._watch_poll,
         }
+        if tool_id == "files.write":
+            return self._write(arguments, approval_receipt=approval_receipt)
         fn = handlers.get(tool_id)
         if fn is None:
             raise ValueError("unregistered tool")
@@ -263,6 +279,28 @@ class LocalFilesystemWorkerAdapter:
             if item.name == ".sunday_staging":
                 continue
             if not req.include_hidden and item.name.startswith("."):
+                continue
+            if _is_reparse_point(item):
+                try:
+                    lst = os.lstat(item)
+                    is_sym = item.is_symlink()
+                    entries.append(
+                        FileEntryInfo(
+                            path=str(item),
+                            name=item.name,
+                            is_dir=item.is_dir(),
+                            size_bytes=0,
+                            extension="",
+                            modified_at=_iso_ts(lst.st_mtime),
+                            is_symlink=is_sym,
+                            is_junction=(not is_sym),
+                        )
+                    )
+                except OSError:
+                    pass
+                if len(entries) >= req.max_entries:
+                    truncated = True
+                    break
                 continue
             try:
                 validated = self._guard.resolve_and_validate(item, must_exist=True)
@@ -361,7 +399,7 @@ class LocalFilesystemWorkerAdapter:
             changed_resources=[str(target)],
         ).model_dump(mode="json")
 
-    def _write(self, raw_args: Dict[str, Any]) -> Dict[str, Any]:
+    def _write(self, raw_args: Dict[str, Any], *, approval_receipt: Optional[Any] = None) -> Dict[str, Any]:
         req = WriteFileInput.model_validate(raw_args)
         target = self._guard.revalidate_before_operation(
             req.path,
@@ -369,6 +407,16 @@ class LocalFilesystemWorkerAdapter:
             expected_sha256=req.expected_sha256,
         )
         existed = target.exists()
+        is_staging = (
+            self._guard.staging_dir in target.parents
+            or target == self._guard.staging_dir
+        )
+        if existed and not is_staging and not approval_receipt:
+            raise ToolError(
+                "overwrite_approval_required",
+                f"Refused to overwrite existing file '{target}' without explicit user approval",
+                retryable=False,
+            )
         data = req.content.encode(req.encoding)
         expected_sha = hashlib.sha256(data).hexdigest()
         rollback = self._guard.stage_and_atomic_write(
@@ -554,8 +602,55 @@ class LocalFilesystemWorkerAdapter:
             changed_resources=[str(src), str(dst)],
         ).model_dump(mode="json")
 
+    def _move_to_recycle_bin(self, target: Path) -> bool:
+        """Move file or directory to Windows Recycle Bin via SHFileOperationW (or reversible staging trash)."""
+        if sys.platform == "win32":
+            import ctypes
+            from ctypes import wintypes
+
+            class SHFILEOPSTRUCTW(ctypes.Structure):
+                _fields_ = [
+                    ("hwnd", wintypes.HWND),
+                    ("wFunc", wintypes.UINT),
+                    ("pFrom", wintypes.LPCWSTR),
+                    ("pTo", wintypes.LPCWSTR),
+                    ("fFlags", ctypes.c_uint16),
+                    ("fAnyOperationsAborted", wintypes.BOOL),
+                    ("hNameMappings", ctypes.c_void_p),
+                    ("lpszProgressTitle", wintypes.LPCWSTR),
+                ]
+
+            FO_DELETE = 0x0003
+            FOF_SILENT = 0x0004
+            FOF_NOCONFIRMATION = 0x0010
+            FOF_ALLOWUNDO = 0x0040
+            FOF_NOERRORUI = 0x0400
+
+            op = SHFILEOPSTRUCTW()
+            op.hwnd = None
+            op.wFunc = FO_DELETE
+            op.pFrom = str(target) + "\0\0"
+            op.pTo = None
+            op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT
+            rc = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
+            if rc != 0 or op.fAnyOperationsAborted:
+                raise ToolError("execution_failed", f"Recycle Bin operation failed (code={rc}) for {target}")
+            return True
+
+        trash_dir = self._guard.staging_dir / "trash"
+        trash_dir.mkdir(parents=True, exist_ok=True)
+        dest = trash_dir / f"{uuid4().hex[:8]}_{target.name}"
+        shutil.move(str(target), str(dest))
+        return True
+
     def _delete(self, raw_args: Dict[str, Any]) -> Dict[str, Any]:
         req = DeleteFileInput.model_validate(raw_args)
+        if _is_reparse_point(Path(req.path)):
+            raise ToolError(
+                "permission_denied",
+                f"Refusing to delete symlink or junction via files.delete: {req.path}",
+                retryable=False,
+            )
         target = self._guard.revalidate_before_operation(
             req.path,
             must_exist=True,
@@ -563,6 +658,19 @@ class LocalFilesystemWorkerAdapter:
         )
         if not target.is_file():
             raise ToolError("validation_error", f"Delete currently supports regular files only: {target}")
+        if req.use_recycle_bin:
+            self._move_to_recycle_bin(target)
+            if target.exists():
+                raise ToolError("verification_failed", f"Recycle Bin delete verification failed; path still exists: {target}")
+            return DeleteFileOutput(
+                path=str(target),
+                deleted=True,
+                verified=True,
+                moved_to_recycle_bin=True,
+                rollback=None,
+                changed_resources=[str(target)],
+            ).model_dump(mode="json")
+
         rollback = self._guard.create_rollback_backup(target, operation="delete") if req.preserve_backup else None
         target.unlink()
         if target.exists():
@@ -571,7 +679,26 @@ class LocalFilesystemWorkerAdapter:
             path=str(target),
             deleted=True,
             verified=True,
+            moved_to_recycle_bin=False,
             rollback=rollback,
+            changed_resources=[str(target)],
+        ).model_dump(mode="json")
+
+    def _trash(self, raw_args: Dict[str, Any]) -> Dict[str, Any]:
+        req = TrashFileInput.model_validate(raw_args)
+        target = self._guard.revalidate_before_operation(
+            req.path,
+            must_exist=True,
+            expected_sha256=req.expected_sha256 if Path(req.path).is_file() else None,
+        )
+        self._move_to_recycle_bin(target)
+        if target.exists():
+            raise ToolError("verification_failed", f"Recycle Bin verification failed; path still exists: {target}")
+        return TrashFileOutput(
+            path=str(target),
+            trashed=True,
+            moved_to_recycle_bin=True,
+            verified=True,
             changed_resources=[str(target)],
         ).model_dump(mode="json")
 
@@ -717,6 +844,27 @@ class LocalFilesystemWorkerAdapter:
             raise ToolError("verification_failed", f"Directory creation verification failed: {target}")
         return MkdirOutput(path=str(target), created=True, verified=True).model_dump(mode="json")
 
+    def _safe_rmtree(self, target: Path) -> int:
+        """Recursively delete directory contents without following symlinks or Windows junctions."""
+        removed = 0
+        with os.scandir(target) as it:
+            for entry in it:
+                ep = Path(entry.path)
+                if entry.is_symlink() or _is_reparse_point(ep):
+                    # Remove ONLY the link/junction pointer itself, never recurse into its target.
+                    if entry.is_dir(follow_symlinks=False):
+                        os.rmdir(ep)
+                    else:
+                        os.unlink(ep)
+                    removed += 1
+                elif entry.is_dir(follow_symlinks=False):
+                    removed += self._safe_rmtree(ep)
+                else:
+                    os.unlink(ep)
+                    removed += 1
+        os.rmdir(target)
+        return removed + 1
+
     def _delete_directory(self, raw_args: Dict[str, Any]) -> Dict[str, Any]:
         req = DeleteDirectoryInput.model_validate(raw_args)
         target = self._guard.revalidate_before_operation(req.path, must_exist=True)
@@ -731,8 +879,7 @@ class LocalFilesystemWorkerAdapter:
             target.rmdir()
             removed_count = 1
         else:
-            removed_count = sum(1 for _ in target.rglob("*")) + 1
-            shutil.rmtree(target)
+            removed_count = self._safe_rmtree(target)
         if target.exists():
             raise ToolError("verification_failed", f"Directory deletion failed: {target}")
         return DeleteDirectoryOutput(

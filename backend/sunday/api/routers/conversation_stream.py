@@ -15,17 +15,17 @@ from sunday.api.conversation_prompt import (
     _conversation_prompt,
     _normalize_conversation_attachments_sync,
     _routing_classification_text,
+    _should_inject_draw_dsl,
+    build_conversation_messages,
 )
 from sunday.api.conversation_routing import (
     _resolve_conversation_route,
     _run_collaborative_team_scout,
 )
 from sunday.api.conversation_stream_helpers import (
+    _maybe_dispatch_chat_autonomy,
     _prepare_conversation_context,
-    _should_bypass_chat_action_classifier,
-    _stream_autonomous_task,
     _stream_gateway_with_fallback,
-    _stream_restricted_refusal,
 )
 from sunday.api.routers import system_modes
 from sunday.core.security import require_auth
@@ -74,15 +74,8 @@ async def stream_conversation(
     autonomy_mode = str(getattr(runtime.settings, "autonomy_mode", "restricted") or "restricted").lower()
     conversation_id = payload.conversation_id or str(uuid.uuid4())
 
-    if _should_bypass_chat_action_classifier(payload):
-        is_actionable = False
-    else:
-        is_actionable = not payload.attachments and await conversation_intent._classify_actionable_task_request_in_chat(payload.message)
-
-    if is_actionable:
-        if autonomy_mode != "full_autonomy":
-            return _stream_restricted_refusal(conversation_id)
-        return _stream_autonomous_task(request, payload, auth, conversation_id)
+    if (autonomy_resp := await _maybe_dispatch_chat_autonomy(request, payload, auth, conversation_id, autonomy_mode)) is not None:
+        return autonomy_resp
 
     images_b64 = [
         att.data_base64
@@ -158,11 +151,15 @@ async def stream_conversation(
         eff_lock=eff_lock,
     )
 
-    prompt = _conversation_prompt(
-        payload.history,
+    drawing_active = _should_inject_draw_dsl(
         payload.message,
-        payload.attachments,
-        extracted_image_text,
+        enable_drawing=payload.enable_drawing,
+        scroll_continuation=payload.scroll_continuation,
+        screen_map=screen_ctx.screen_map,
+        highlighted_text=screen_ctx.highlighted_text,
+        canvas_state=payload.canvas_state,
+    )
+    prompt_kwargs = dict(
         personal_context=personal_context,
         introspection_answer=introspection_answer,
         autonomy_mode=autonomy_mode,
@@ -179,12 +176,28 @@ async def stream_conversation(
         conversation_id=conversation_id,
         system_awareness_summary=system_awareness_summary,
     )
+    prompt = _conversation_prompt(
+        payload.history,
+        payload.message,
+        payload.attachments,
+        extracted_image_text,
+        **prompt_kwargs,
+    )
+    chat_messages = build_conversation_messages(
+        payload.history,
+        payload.message,
+        payload.attachments,
+        extracted_image_text,
+        **prompt_kwargs,
+    )
 
     return StreamingResponse(
         _stream_gateway_with_fallback(
             request=request,
             payload=payload,
             prompt=prompt,
+            messages=chat_messages,
+            drawing_active=drawing_active,
             gateway=gateway,
             account_uuid=account_uuid,
             conversation_id=conversation_id,

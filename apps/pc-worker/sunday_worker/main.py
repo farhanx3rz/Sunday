@@ -19,6 +19,8 @@ from sunday.device_protocol.contracts import (
     DeviceHeartbeat,
     DeviceHello,
     DeviceResultAck,
+    DeviceStreamSignal,
+    DeviceStreamSignalReply,
     DeviceTaskAck,
     DeviceTaskEnvelope,
     DeviceTaskReject,
@@ -201,6 +203,7 @@ class WorkerRuntime:
         )
         self._exec_has_approved_roots = "approved_roots" in params
         self._exec_has_autonomy_mode = "autonomy_mode" in params
+        self._exec_has_approval_receipt = "approval_receipt" in params
         self._cancelled_invocations: set[str] = set()
         self._active_tasks: dict[str, asyncio.Task[dict]] = {}
 
@@ -231,6 +234,11 @@ class WorkerRuntime:
                 *PHASE6_VISION_WORKER_TOOL_IDS,
                 "system.notify",
             ])
+            if sys.platform == "win32":
+                from .stream_host import find_stream_host_binary
+
+                if find_stream_host_binary() is not None:
+                    caps.append("stream.webrtc_120fps")
         return caps
 
     def hello_message(self) -> dict:
@@ -337,6 +345,19 @@ class WorkerRuntime:
                     details={"interactive_session": interactive},
                 )
             )
+        if sys.platform == "win32":
+            from .stream_host import find_stream_host_binary
+
+            has_stream_bin = find_stream_host_binary() is not None
+            if has_stream_bin:
+                caps.append(
+                    CapabilityStatus(
+                        capability="stream.webrtc_120fps",
+                        healthy=interactive and not _offline_locked(),
+                        version="1",
+                        details={"interactive_session": interactive, "offline_locked": _offline_locked()},
+                    )
+                )
         return DeviceCapabilityReport(
             correlation_id=self.config.device_id,
             device_id=self.config.device_id,
@@ -384,6 +405,51 @@ class WorkerRuntime:
             running = self._active_tasks.get(inv_key)
             if running and not running.done():
                 running.cancel()
+            return
+
+        if kind == "device.stream_signal":
+            from .stream_host import get_stream_host_supervisor, stop_stream_host_supervisor
+
+            sig = DeviceStreamSignal.model_validate(data)
+            if str(sig.device_id) != str(self.config.device_id):
+                return
+            if _offline_locked():
+                stop_stream_host_supervisor()
+                reply = DeviceStreamSignalReply(
+                    request_id=sig.request_id,
+                    device_id=sig.device_id,
+                    ok=False,
+                    status_code=403,
+                    error="OFFLINE LOCK active",
+                )
+                await send(reply.model_dump(mode="json"))
+                return
+            try:
+                ensure_user_session_for_interactive_tool("desktop.capture_screenshot")
+            except PermissionError as exc:
+                reply = DeviceStreamSignalReply(
+                    request_id=sig.request_id,
+                    device_id=sig.device_id,
+                    ok=False,
+                    status_code=403,
+                    error=str(exc),
+                )
+                await send(reply.model_dump(mode="json"))
+                return
+            ok, status_code, res_data, err_msg = await asyncio.to_thread(
+                get_stream_host_supervisor().request,
+                sig.action,
+                sig.payload,
+            )
+            reply = DeviceStreamSignalReply(
+                request_id=sig.request_id,
+                device_id=sig.device_id,
+                ok=ok,
+                status_code=status_code,
+                data=res_data,
+                error=err_msg,
+            )
+            await send(reply.model_dump(mode="json"))
             return
 
         if kind != "device.task":
@@ -454,6 +520,8 @@ class WorkerRuntime:
                     kwargs["approved_roots"] = self.approved_roots
                 if self._exec_has_autonomy_mode:
                     kwargs["autonomy_mode"] = getattr(envelope, "autonomy_mode", "restricted")
+                if self._exec_has_approval_receipt:
+                    kwargs["approval_receipt"] = getattr(envelope, "approval_receipt", None)
                 return await asyncio.to_thread(
                     self.executor,
                     envelope.tool_id,

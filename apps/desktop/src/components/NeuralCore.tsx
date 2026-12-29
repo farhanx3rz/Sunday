@@ -24,6 +24,7 @@ export interface NeuralCoreHandle {
 export interface NeuralCoreProps {
   state: CoreState
   intelligenceMode?: IntelligenceMode
+  abliterated?: boolean
   eventSignal?: HoloActivityEvent | null
   variant?: 'hero' | 'ambient' | 'compact'
   anchors?: CoreAnchor[]
@@ -54,6 +55,7 @@ export function NeuralCore(props: NeuralCoreProps) {
   const {
     state,
     intelligenceMode = 'local',
+    abliterated = false,
     eventSignal = null,
     variant = 'hero',
     anchors,
@@ -115,6 +117,7 @@ export function NeuralCore(props: NeuralCoreProps) {
     sceneRef.current = scene
     scene.setState(state)
     scene.setIntelligenceMode(intelligenceMode)
+    scene.setAbliterated(abliterated)
     scene.setPaused(paused)
     scene.setZoom(zoom)
     const initialHi = highlight && anchors ? anchors.findIndex((a) => a.key === highlight) : -1
@@ -186,6 +189,10 @@ export function NeuralCore(props: NeuralCoreProps) {
   useEffect(() => {
     sceneRef.current?.setIntelligenceMode(intelligenceMode)
   }, [intelligenceMode])
+
+  useEffect(() => {
+    sceneRef.current?.setAbliterated(abliterated)
+  }, [abliterated])
 
   useEffect(() => {
     if (eventSignal) sceneRef.current?.dispatchEvent(eventSignal)
@@ -319,7 +326,13 @@ export function NeuralCore(props: NeuralCoreProps) {
           className="sunday-glass pointer-events-none absolute z-10 flex -translate-x-1/2 -translate-y-[calc(100%+14px)] items-center gap-2 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-[12px] font-medium text-white/90 animate-fade-in"
           style={{ left: hoverPos.x, top: hoverPos.y }}
         >
-          <span className="h-1.5 w-1.5 rounded-full bg-gold-300 shadow-[0_0_8px_rgba(255,200,90,0.9)]" />
+          <span
+            className={`h-1.5 w-1.5 rounded-full ${
+              abliterated
+                ? 'bg-red-400 shadow-[0_0_8px_rgba(248,113,113,0.9)]'
+                : 'bg-gold-300 shadow-[0_0_8px_rgba(255,200,90,0.9)]'
+            }`}
+          />
           {hoveredLabel}
           <span className="text-[10.5px] font-normal text-white/40">Click to open</span>
         </div>

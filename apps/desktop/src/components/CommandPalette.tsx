@@ -7,6 +7,7 @@ import {
   ListChecks,
   Lock,
   LockOpen,
+  Radar,
   Radio,
   RefreshCw,
   Search,
@@ -132,7 +133,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       {
         id: 'act-online',
         label: 'Configure Online Providers',
-        hint: 'Manage Grok, Gemini, DeepSeek, or NVIDIA keys',
+        hint: 'Manage Grok, Gemini, DeepSeek, NVIDIA, or My GPU keys',
         group: 'Actions',
         icon: <Cloud size={16} strokeWidth={1.5} />,
         onRun: onOpenOnlineModal,

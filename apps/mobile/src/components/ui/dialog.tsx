@@ -12,8 +12,8 @@ export const DialogContent = React.forwardRef<
   React.ComponentPropsWithoutRef<typeof BaseDialog.Popup> & { showClose?: boolean }
 >(({ className, children, showClose = true, ...props }, ref) => (
   <BaseDialog.Portal>
-    <BaseDialog.Backdrop className="fixed inset-0 z-50 bg-black/75 transition-opacity duration-150 ease-sunday data-[starting-style]:opacity-0 data-[ending-style]:opacity-0" />
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4">
+    <BaseDialog.Backdrop className="fixed inset-0 z-[70] bg-black/75 transition-opacity duration-150 ease-sunday data-[starting-style]:opacity-0 data-[ending-style]:opacity-0" />
+    <div className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center sm:p-4">
       <BaseDialog.Popup
         ref={ref}
         className={cn(

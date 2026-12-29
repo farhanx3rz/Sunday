@@ -11,6 +11,7 @@ from sunday.desktop.contracts import WindowIdentity
 from sunday.tools.contracts import ToolError
 from sunday_worker.security import ensure_user_session_for_interactive_tool
 
+from .probes import is_secure_desktop_active
 from .windows import Win32WindowDriver, verify_window_binding
 
 
@@ -52,6 +53,15 @@ class FocusGuard:
             ensure_user_session_for_interactive_tool(tool_id, session_id=session_id)
         except PermissionError as exc:
             raise ToolError("session_0_blocked", str(exc)) from exc
+        if session_id is None and sys.platform == "win32":
+            secure_active, desk_name = is_secure_desktop_active()
+            if secure_active:
+                raise ToolError(
+                    "secure_desktop_active",
+                    f"Windows secure desktop ('{desk_name}') is active (UAC prompt or Lock Screen); user interaction required",
+                    retryable=True,
+                    details={"desktop_name": desk_name, "secure_desktop": True},
+                )
 
     def focus_window(
         self,

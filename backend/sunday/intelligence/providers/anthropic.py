@@ -21,6 +21,39 @@ from .base import (
 )
 
 
+def _prepare_anthropic_messages(
+    prompt: str,
+    messages: Any,
+) -> tuple[Optional[str], list[dict[str, Any]]]:
+    """Extract system prompt and alternating user/assistant turns for Anthropic Messages API."""
+    if not isinstance(messages, list) or not messages:
+        return None, [{"role": "user", "content": prompt}]
+
+    system_parts: list[str] = []
+    chat_msgs: list[dict[str, Any]] = []
+    for m in messages:
+        if not isinstance(m, dict):
+            continue
+        role = str(m.get("role") or "").strip().lower()
+        content = m.get("content")
+        if not isinstance(content, str) or not content.strip():
+            continue
+        if role == "system":
+            system_parts.append(content.strip())
+        elif role in {"user", "assistant"}:
+            if not chat_msgs and role == "assistant":
+                continue
+            if chat_msgs and chat_msgs[-1]["role"] == role:
+                chat_msgs[-1]["content"] = f"{chat_msgs[-1]['content']}\n\n{content}"
+            else:
+                chat_msgs.append({"role": role, "content": content})
+
+    if not chat_msgs:
+        chat_msgs = [{"role": "user", "content": prompt}]
+    system_text = "\n\n".join(system_parts).strip() or None
+    return system_text, chat_msgs
+
+
 class AnthropicProvider(ProviderAdapter):
     """Anthropic Claude API provider adapter."""
 
@@ -84,18 +117,19 @@ class AnthropicProvider(ProviderAdapter):
             raise AuthenticationError("API key not configured for Anthropic", "anthropic")
 
         kwargs.pop("images", None)
+        messages = kwargs.pop("messages", None)
         kwargs.pop("hints", None)
         kwargs.pop("task_id", None)
-        kwargs.pop("images", None)
-        kwargs.pop("hints", None)
-        kwargs.pop("task_id", None)
+        system_text, chat_messages = _prepare_anthropic_messages(prompt, messages)
         headers = self._get_headers()
         payload: dict[str, Any] = {
             "model": model,
-            "messages": [{"role": "user", "content": prompt}],
+            "messages": chat_messages,
             "max_tokens": max_tokens or 1024,
             "temperature": temperature,
         }
+        if system_text and "system" not in kwargs:
+            payload["system"] = system_text
         payload.update(kwargs)
 
         try:
@@ -150,16 +184,20 @@ class AnthropicProvider(ProviderAdapter):
             raise AuthenticationError("API key not configured for Anthropic", "anthropic")
 
         kwargs.pop("images", None)
+        messages = kwargs.pop("messages", None)
         kwargs.pop("hints", None)
         kwargs.pop("task_id", None)
+        system_text, chat_messages = _prepare_anthropic_messages(prompt, messages)
         headers = self._get_headers()
         payload: dict[str, Any] = {
             "model": model,
-            "messages": [{"role": "user", "content": prompt}],
+            "messages": chat_messages,
             "max_tokens": max_tokens or 1024,
             "temperature": temperature,
             "stream": True,
         }
+        if system_text and "system" not in kwargs:
+            payload["system"] = system_text
         payload.update(kwargs)
 
         try:

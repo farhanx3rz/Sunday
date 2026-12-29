@@ -143,6 +143,61 @@ pub extern "C" fn sunday_capture_delta_json(
 }
 
 #[no_mangle]
+pub extern "C" fn sunday_capture_dxgi_raw(
+    left: i32,
+    top: i32,
+    width: i32,
+    height: i32,
+    timeout_ms: u32,
+    out_buf: *mut u8,
+    out_cap: usize,
+    out_backend: *mut u8,
+    out_backend_cap: usize,
+) -> i32 {
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        if out_buf.is_null() || width <= 0 || height <= 0 {
+            return -1;
+        }
+        let needed = (width as usize).saturating_mul(height as usize).saturating_mul(4);
+        if out_cap < needed {
+            return -2;
+        }
+        let (bgra, backend) = match dxgi::capture_raw_bgra_impl(left, top, width, height, timeout_ms)
+        {
+            Ok(pair) => pair,
+            Err(_) => return -3,
+        };
+        if bgra.len() > out_cap || bgra.len() > i32::MAX as usize {
+            return -4;
+        }
+        unsafe {
+            std::ptr::copy_nonoverlapping(bgra.as_ptr(), out_buf, bgra.len());
+            if !out_backend.is_null() && out_backend_cap > 0 {
+                let b = backend.as_bytes();
+                let copy_len = b.len().min(out_backend_cap);
+                std::ptr::copy_nonoverlapping(b.as_ptr(), out_backend, copy_len);
+            }
+        }
+        bgra.len() as i32
+    }));
+    match res {
+        Ok(code) => code,
+        Err(_) => -99,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn sunday_probe_text_focus_json(timeout_ms: u32) -> *mut c_char {
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        uia::probe_text_focus_json_impl(timeout_ms)
+    }));
+    match res {
+        Ok(json_str) => to_c_string(json_str),
+        Err(_) => to_c_string(err_json("panic_in_text_focus_probe")),
+    }
+}
+
+#[no_mangle]
 pub extern "C" fn sunday_winrt_ocr_json(data_ptr: *const u8, data_len: usize) -> *mut c_char {
     let res = catch_unwind(AssertUnwindSafe(|| {
         if data_ptr.is_null() || data_len == 0 {

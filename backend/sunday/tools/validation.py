@@ -21,9 +21,16 @@ def validate_tool_input(contract: ToolContract, raw_args: Optional[Dict[str, Any
     try:
         return contract.input_model.model_validate(payload)
     except ValidationError as exc:
+        err_items = []
+        for e in exc.errors()[:3]:
+            loc = ".".join(str(p) for p in (e.get("loc") or ())) or "input"
+            msg = str(e.get("msg") or "invalid")
+            err_items.append(f"{loc}: {msg}")
+        detail_str = "; ".join(err_items)
+        suffix = f" ({detail_str})" if detail_str else ""
         raise ToolError(
             "validation_error",
-            f"Input validation failed for '{contract.tool_id}': {exc.error_count()} error(s)",
+            f"Input validation failed for '{contract.tool_id}': {exc.error_count()} error(s){suffix}",
             retryable=False,
             details={"errors": exc.errors()},
         ) from exc

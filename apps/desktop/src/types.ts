@@ -13,7 +13,7 @@ export type VisualizerState =
   | 'COMPLETED'
   | 'ERROR'
 export type TaskType = 'query' | 'research' | 'automation' | 'document' | 'system' | 'unknown'
-export type NavSection = 'dashboard' | 'tasks' | 'memory' | 'models' | 'orb' | 'security'
+export type NavSection = 'dashboard' | 'tasks' | 'live' | 'memory' | 'models' | 'orb' | 'security'
 
 export interface MemoryTriple {
   subject: string
@@ -118,6 +118,23 @@ export function parseUtcDate(iso: string | null | undefined): Date {
   return new Date(trimmed)
 }
 
+export interface ModeRoutingTarget {
+  provider: string | null
+  model: string | null
+}
+
+export interface AutoModeRoutingTarget extends ModeRoutingTarget {
+  prefer_local?: boolean
+  allow_cloud_fallback?: boolean
+  enable_collaborative_stacking?: boolean
+}
+
+export interface ModeRoutingMap {
+  local: ModeRoutingTarget
+  online: ModeRoutingTarget
+  auto: AutoModeRoutingTarget
+}
+
 export interface SystemStatus {
   mode: Mode
   autonomy_mode?: AutonomyMode
@@ -125,6 +142,7 @@ export interface SystemStatus {
   online_ready?: boolean
   active_provider?: string | null
   active_model?: string | null
+  mode_routing?: ModeRoutingMap
   tasks: {
     total: number
     running: number
@@ -145,6 +163,8 @@ export interface OnlineProviderInfo {
   label?: string
   description: string
   implemented: boolean
+  requires_base_url?: boolean
+  base_url?: string | null
   configured: boolean
   masked_key: string | null
   stacked_keys?: StackedProviderKey[]

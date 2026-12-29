@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hmac
 import logging
+import os
 from pathlib import Path, PurePath
 import sqlite3
 from typing import Any, Dict, Iterable, Optional, Set, Union
@@ -600,14 +601,59 @@ class PermissionBroker(ExecutionPolicy):
                 "vision.click_grounded",
                 "code.execute",
                 "system.restricted_action",
+                "email.send",
+                "email.unsubscribe",
+                "channels.send_message",
+                "files.delete",
+                "files.delete_directory",
+                "browser.upload",
             }
+            or (tid == "browser.click" and bool(args.get("is_submit_or_external")))
         )
+
+        approved_delete_paths = ctx.get("approved_delete_paths")
+        unapproved_delete_target = False
+        if (
+            tid in {"files.delete", "files.trash", "files.delete_directory"}
+            and approved_delete_paths is not None
+        ):
+            norm_approved = {
+                os.path.normcase(os.path.abspath(str(p)))
+                for p in approved_delete_paths
+                if str(p).strip()
+            }
+            target_del_raw = str(args.get("path") or target_binding or "").strip()
+            norm_target_del = os.path.normcase(os.path.abspath(target_del_raw)) if target_del_raw else ""
+            if not norm_target_del or norm_target_del not in norm_approved:
+                unapproved_delete_target = True
+
+        destructive_protected = bool(ctx.get("protect_destructive")) and tid in {
+            "files.delete",
+            "files.trash",
+            "files.delete_directory",
+        }
+        shell_delete_reason: Optional[str] = None
+        if (
+            bool(ctx.get("protect_destructive"))
+            and not destructive_protected
+            and tid in {"system.run_command", "terminal.run", "terminal.write"}
+        ):
+            from sunday.security.command_safety import detect_shell_or_script_deletion
+
+            shell_delete_reason = detect_shell_or_script_deletion(
+                str(args.get("command") or args.get("text") or ""),
+                cwd=args.get("cwd") or ctx.get("cwd"),
+                argv=args.get("argv") if isinstance(args.get("argv"), (list, tuple)) else None,
+            )
+            if shell_delete_reason:
+                destructive_protected = True
 
         if (
             autonomy_mode == "full_autonomy"
             and not a1_policy["kill_switch"]
             and not untrusted_taint_requires_approval
-            and not (ctx.get("protect_destructive") and contract.side_effect_class == SideEffectClass.DESTRUCTIVE)
+            and not destructive_protected
+            and not unapproved_delete_target
         ):
             needs_approval = False
         else:
@@ -693,6 +739,11 @@ class PermissionBroker(ExecutionPolicy):
             step_id_raw = str(ctx.get("step_id") or "step_1")
             if task_id_raw:
                 task_uuid = task_id_raw if isinstance(task_id_raw, UUID) else UUID(str(task_id_raw))
+                appr_reason_str = (
+                    f"Tool '{tid}' requires human approval: {shell_delete_reason}"
+                    if shell_delete_reason
+                    else f"Tool '{tid}' ({contract.side_effect_class.value}) requires human approval"
+                )
                 pending = self.approval_store.create_pending(
                     task_id=task_uuid,
                     step_id=step_id_raw,
@@ -703,7 +754,7 @@ class PermissionBroker(ExecutionPolicy):
                     arguments=args,
                     target_binding=target_binding,
                     execution_location=contract.execution_location.value,
-                    reason=f"Tool '{tid}' ({contract.side_effect_class.value}) requires human approval",
+                    reason=appr_reason_str,
                 )
                 return ApprovalDecision(
                     decision=PolicyDecision.REQUIRE_APPROVAL,
@@ -715,6 +766,7 @@ class PermissionBroker(ExecutionPolicy):
                         "bound_hash": pending.bound_hash,
                         "risk_category": contract.side_effect_class.value,
                         "execution_location": contract.execution_location.value,
+                        **({"taint_enforced": True} if untrusted_taint_requires_approval else {}),
                     },
                 )
 
@@ -726,6 +778,7 @@ class PermissionBroker(ExecutionPolicy):
                     "proposal_hash": proposal_hash,
                     "risk_category": contract.side_effect_class.value,
                     "execution_location": contract.execution_location.value,
+                    **({"taint_enforced": True} if untrusted_taint_requires_approval else {}),
                 },
             )
 

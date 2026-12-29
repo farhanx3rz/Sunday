@@ -17,6 +17,7 @@ import { ApiError, apiClient } from '../api/apiClient'
 import { useSession } from '../api/session'
 import { isPastLogTask, parseUtcDate, type MobileSubView, type MobileTab, type Mode } from '../api/types'
 import { CoreSphere, type CoreAvailability, type CoreVisualState } from '../components/CoreSphere'
+import { isAbliteratedModel } from '../components/holocore/HoloCoreController'
 import { triggerHaptic } from '../lib/nativeBridge'
 import { useSundayStore } from '../state/store'
 
@@ -180,6 +181,13 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     currentStage,
   )
 
+  const activeModel = systemStatus?.active_model ?? systemStatus?.mode_routing?.[mode]?.model ?? null
+  const isAbliterated =
+    coreState !== 'offline' &&
+    coreAvailability !== 'dead' &&
+    !(offlineLock === 'locked' && mode === 'online') &&
+    isAbliteratedModel(activeModel)
+
   const handleModeChange = async (nextMode: Mode) => {
     if (nextMode === mode) return
     const previousMode = systemStatus?.mode ?? 'local'
@@ -276,9 +284,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         <div
           role="group"
           aria-label="Operating mode"
-          className="rounded-2xl border border-border bg-card flex items-center justify-between gap-2 p-1.5"
+          className="rounded-2xl border border-border bg-card flex items-center justify-between gap-1.5 p-1.5"
         >
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1 min-w-0">
             {(
               [
                 { id: 'local', label: 'Local' },
@@ -295,23 +303,23 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   type="button"
                   onClick={() => void handleModeChange(item.id)}
                   aria-pressed={active}
-                  className={`px-3 min-h-[44px] py-2 rounded-lg border font-mono text-[11.5px] font-medium sunday-press flex items-center gap-1.5 ${
+                  className={`px-2.5 min-h-[44px] py-2 rounded-lg border font-mono text-[11.5px] font-medium whitespace-nowrap sunday-press flex items-center gap-1.5 ${
                     active
                       ? activeCls
                       : 'bg-transparent text-muted-foreground border-transparent hover:text-foreground'
                   }`}
                 >
-                  {active && <span className={`size-1.5 rounded-full ${dotCls}`} />}
+                  {active && <span className={`size-1.5 rounded-full shrink-0 ${dotCls}`} />}
                   <span>{item.label}</span>
                 </button>
               )
             })}
           </div>
 
-          <div className="flex items-center gap-2 pr-2 shrink-0">
-            <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 pr-1.5 shrink-0">
+            <div className="flex items-center gap-1">
               <span
-                className={`size-1.5 rounded-full ${coreState === 'offline'
+                className={`size-1.5 rounded-full shrink-0 ${coreState === 'offline'
                   ? 'bg-muted-foreground'
                   : coreState === 'error'
                     ? 'bg-[#e5484d]'
@@ -319,37 +327,33 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   }`}
               />
               <span
-                className={`font-mono text-[11px] font-medium ${coreState === 'offline' ? 'text-muted-foreground' : 'text-[#4cc38a]'
+                className={`font-mono text-[10.5px] font-medium whitespace-nowrap ${coreState === 'offline' ? 'text-muted-foreground' : 'text-[#4cc38a]'
                   }`}
               >
                 {stateBadgeLabel(coreState)}
               </span>
             </div>
-            <span className="font-mono text-[11px] text-muted-foreground capitalize">
-              {offlineLock === 'locked' ? (
-                <span className="inline-flex items-center gap-1 text-[#f5a623]">
-                  <Lock size={11} strokeWidth={1.5} /> Lock
-                </span>
-              ) : (
-                mode
-              )}
-            </span>
+            {offlineLock === 'locked' && (
+              <span className="inline-flex items-center gap-0.5 font-mono text-[10.5px] text-[#f5a623] whitespace-nowrap">
+                <Lock size={11} strokeWidth={1.5} /> Lock
+              </span>
+            )}
           </div>
         </div>
 
         {/* Telemetry Capsule */}
-        <div className="rounded-2xl border border-border bg-card flex items-center justify-between px-3.5 py-2.5 font-mono text-[11px] text-muted-foreground">
-          <div className="flex items-center gap-1.5 truncate min-w-0">
+        <div className="rounded-2xl border border-border bg-card flex items-center justify-between gap-2 px-3.5 py-2.5 font-mono text-[11px] text-muted-foreground">
+          <div className="flex items-center gap-1.5 truncate min-w-0 flex-1">
             <Cpu size={14} strokeWidth={1.5} className="text-[#f5a623] shrink-0" />
             <span className="truncate text-foreground">
               {activeProviderDisplay}
               {systemStatus?.active_model ? ` (${systemStatus.active_model})` : ''}
             </span>
           </div>
-          <div className="flex items-center gap-2 shrink-0 ml-2">
-            <span>{pcOnline ? `${onlineDevices[0]?.name || 'PC'} Online` : pcStatusLabel}</span>
-            <span className="size-1 rounded-full bg-border" />
-            <span className="text-[#4cc38a] font-medium">{autonomyLabel}</span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span className="truncate max-w-[96px]">{pcOnline ? `${onlineDevices[0]?.name || 'PC'} Online` : pcStatusLabel}</span>
+            <span className="size-1 rounded-full bg-border shrink-0" />
+            <span className="text-[#4cc38a] font-medium whitespace-nowrap">{autonomyLabel}</span>
           </div>
         </div>
       </section>
@@ -364,8 +368,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <span
-                className={`size-2 rounded-full shrink-0 ${coreState === 'offline' ? 'bg-muted-foreground' : 'bg-[#f5a623]'
-                  }`}
+                className={`size-2 rounded-full shrink-0 ${
+                  coreState === 'offline' ? 'bg-muted-foreground' : isAbliterated ? 'bg-red-500' : 'bg-[#f5a623]'
+                }`}
               />
               <span
                 key={modeHeadline}
@@ -374,14 +379,20 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 {currentOperation || modeHeadline}
               </span>
             </div>
-            <span className="font-mono text-[11px] text-[#f5a623] font-medium shrink-0">
+            <span
+              className={`font-mono text-[11px] font-medium shrink-0 ${
+                isAbliterated ? 'text-red-400' : 'text-[#f5a623]'
+              }`}
+            >
               {currentStage || stateBadgeLabel(coreState)}
             </span>
           </div>
 
           <div className="w-full h-1 bg-secondary rounded-full overflow-hidden">
             <div
-              className="h-full bg-[#f5a623] rounded-full transition-[width] duration-300 ease-sunday"
+              className={`h-full rounded-full transition-[width] duration-300 ease-sunday ${
+                isAbliterated ? 'bg-red-500' : 'bg-[#f5a623]'
+              }`}
               style={{ width: `${hudProgress}%` }}
             />
           </div>
@@ -390,7 +401,13 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             {breadcrumbs.map((crumb, idx) => (
               <React.Fragment key={`${crumb}-${idx}`}>
                 {idx > 0 && <ChevronRight size={11} strokeWidth={1.5} className="shrink-0 text-muted-foreground" />}
-                <span className={idx === breadcrumbs.length - 1 ? 'text-[#f5a623] truncate' : 'truncate'}>
+                <span
+                  className={
+                    idx === breadcrumbs.length - 1
+                      ? `${isAbliterated ? 'text-red-400' : 'text-[#f5a623]'} truncate`
+                      : 'truncate'
+                  }
+                >
                   {crumb}
                 </span>
               </React.Fragment>
@@ -405,6 +422,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             state={coreState}
             offlineLock={offlineLock}
             availability={coreAvailability}
+            abliterated={isAbliterated}
             visible={visible}
             eventSignal={coreEvent}
           />
@@ -413,8 +431,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         {/* Bottom State Pill */}
         <div className="relative z-10 flex items-center gap-2 px-3 py-1 rounded-lg bg-card border border-border max-w-full">
           <span
-            className={`size-2 rounded-full shrink-0 ${coreState === 'offline' ? 'bg-muted-foreground' : 'bg-[#f5a623]'
-              }`}
+            className={`size-2 rounded-full shrink-0 ${
+              coreState === 'offline' ? 'bg-muted-foreground' : isAbliterated ? 'bg-red-500' : 'bg-[#f5a623]'
+            }`}
           />
           <span className="font-mono text-[11px] text-foreground truncate">
             {stateBadgeLabel(coreState)} — {modeHeadline}
@@ -517,7 +536,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             <div className="size-8 rounded-xl bg-online/12 border border-online/25 flex items-center justify-center text-online">
               <Monitor size={16} strokeWidth={1.5} />
             </div>
-            <div className="flex items-center gap-1 bg-background px-2 py-0.5 rounded-full border border-border">
+            <div className="flex items-center gap-1 bg-background px-2 py-0.5 rounded-full border border-border shrink-0 whitespace-nowrap">
               <span
                 className={`size-1.5 rounded-full ${pcOnline ? 'bg-positive' : 'bg-accent'
                   }`}
@@ -543,9 +562,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
       {/* Synthesized Runtime Context Card */}
       <section className="rounded-2xl border border-border bg-card p-3.5 flex flex-col gap-1.5">
-        <div className="flex items-center justify-between text-muted-foreground font-mono text-[11px]">
-          <span>Synthesized runtime context</span>
-          <span className="text-accent">Mode: {mode}</span>
+        <div className="flex items-center justify-between gap-2 text-muted-foreground font-mono text-[11px]">
+          <span className="truncate min-w-0">Synthesized runtime context</span>
+          <span className="text-accent shrink-0 whitespace-nowrap">Mode: {mode}</span>
         </div>
         <p className="text-[13px] text-secondary-foreground leading-snug line-clamp-2">
           {latestTask?.result
@@ -569,7 +588,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           <button
             type="button"
             onClick={() => onNavigateTab('tasks')}
-            className="flex items-center gap-0.5 text-accent hover:text-foreground transition-colors font-mono text-[11px] font-medium min-h-[36px] px-1"
+            className="flex items-center gap-0.5 text-accent hover:text-foreground transition-colors font-mono text-[11px] font-medium min-h-[44px] px-2.5 rounded-xl sunday-press"
           >
             <span>View all</span>
             <ArrowRight size={13} />
@@ -625,12 +644,12 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                         {timeStr} · {t.task_type}
                       </span>
                       <span
-                        className={`font-mono text-[10px] px-1.5 py-0.5 rounded bg-[#151921] shrink-0 uppercase ${badgeTextClass}`}
+                        className={`font-mono text-[10px] px-1.5 py-0.5 rounded bg-secondary shrink-0 uppercase ${badgeTextClass}`}
                       >
                         {t.status}
                       </span>
                     </div>
-                    <p className="text-[12.5px] text-[#e3e2e5] font-medium truncate">
+                    <p className="text-[12.5px] text-foreground font-medium truncate">
                       {t.user_request}
                     </p>
                   </div>

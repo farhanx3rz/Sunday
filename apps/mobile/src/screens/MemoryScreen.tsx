@@ -4,6 +4,7 @@ import { apiClient } from '../api/apiClient'
 import { useSession } from '../api/session'
 import type { MemoryGraphNode, MemoryGraphResponse, MemoryItem } from '../api/types'
 import { MemoryBklitAtlas } from '../components/MemoryBklitAtlas'
+import { Skeleton } from '../components/ui/skeleton'
 
 interface MemoryScreenProps {
   onClose: () => void
@@ -328,46 +329,49 @@ export const MemoryScreen: React.FC<MemoryScreenProps> = ({ onClose }) => {
   return (
     <div className="space-y-4 pb-6" data-testid="mobile-memory-view">
       {/* Header */}
-      <div className="flex items-center justify-between pt-1 gap-2">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="size-10 rounded-xl border border-border bg-card text-accent flex items-center justify-center shrink-0">
-            <Database size={17} strokeWidth={1.5} />
+      <div className="space-y-2.5 pt-1">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="size-10 rounded-xl border border-border bg-card text-accent flex items-center justify-center shrink-0">
+              <Database size={17} strokeWidth={1.5} />
+            </div>
+            <div className="min-w-0">
+              <h1 className="text-[18px] font-medium text-foreground leading-tight truncate">
+                Memory Atlas
+              </h1>
+              <span className="font-mono text-[10.5px] text-muted-foreground block truncate">
+                Visual store · canonical sync
+              </span>
+            </div>
           </div>
-          <div className="min-w-0">
-            <h1 className="text-[18px] font-medium text-foreground leading-tight truncate">
-              Memory Atlas
-            </h1>
-            <span className="font-mono text-[10.5px] text-muted-foreground block truncate">
-              Visual store · canonical sync
-            </span>
-          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="sunday-btn-secondary min-h-[44px] px-3.5 rounded-xl font-mono text-[11px] shrink-0"
+          >
+            Back
+          </button>
         </div>
-        <div className="flex items-center gap-1.5 shrink-0">
+
+        <div className="grid grid-cols-2 gap-2">
           <button
             type="button"
             onClick={() => void handleExportMarkdown()}
             disabled={exportingMd}
             aria-label="Export memory markdown"
-            className="sunday-btn-secondary min-h-[44px] px-2.5 rounded-xl font-mono text-[11px] inline-flex items-center gap-1 disabled:opacity-50"
+            className="sunday-btn-secondary min-h-[44px] px-3 rounded-xl font-mono text-[11px] inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
           >
-            <Download size={12} className="text-online" />
+            <Download size={13} className="text-online" />
             <span>Export</span>
           </button>
           <button
             type="button"
             onClick={() => void handleCognify()}
             disabled={cognifying}
-            className="sunday-btn-secondary min-h-[44px] px-3 rounded-xl font-mono text-[11px] inline-flex items-center gap-1.5 disabled:opacity-50"
+            className="sunday-btn-secondary min-h-[44px] px-3 rounded-xl font-mono text-[11px] inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
           >
-            <RefreshCw size={12} className={cognifying ? 'animate-spin text-accent' : 'text-accent'} />
+            <RefreshCw size={13} className={cognifying ? 'animate-spin motion-reduce:animate-none text-accent' : 'text-accent'} />
             <span>{cognifying ? 'Syncing' : 'Cognify'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={onClose}
-            className="sunday-btn-secondary min-h-[44px] px-3.5 rounded-xl font-mono text-[11px]"
-          >
-            Back
           </button>
         </div>
       </div>
@@ -432,19 +436,19 @@ export const MemoryScreen: React.FC<MemoryScreenProps> = ({ onClose }) => {
 
       {viewMode === 'sessions' ? (
         <div className="space-y-3" data-testid="mobile-session-recall">
-          <form onSubmit={(e) => void handleSearchSessions(e)} className="flex gap-2">
+          <form onSubmit={(e) => void handleSearchSessions(e)} className="flex items-center gap-2 min-w-0">
             <input
               type="text"
               value={sessionQuery}
               onChange={(e) => setSessionQuery(e.target.value)}
               placeholder="Search past conversations..."
               aria-label="Search past conversations"
-              className="flex-1 min-h-[42px] rounded-xl border border-white/[0.1] bg-black/45 px-3 text-sm text-foreground placeholder:text-muted-foreground focus:border-white/[0.25] focus:outline-none"
+              className="flex-1 min-w-0 w-full min-h-[42px] rounded-xl border border-white/[0.1] bg-black/45 px-3 text-sm text-foreground placeholder:text-muted-foreground focus:border-white/[0.25] focus:outline-none"
             />
             <button
               type="submit"
               disabled={sessionSearching || !sessionQuery.trim()}
-              className="sunday-btn-secondary min-h-[42px] px-4 rounded-xl font-mono text-xs disabled:opacity-45"
+              className="sunday-btn-secondary min-h-[42px] px-4 rounded-xl font-mono text-xs shrink-0 whitespace-nowrap disabled:opacity-45"
             >
               {sessionSearching ? 'Searching…' : 'Recall'}
             </button>
@@ -555,22 +559,22 @@ export const MemoryScreen: React.FC<MemoryScreenProps> = ({ onClose }) => {
             }}
             className="flex gap-2"
           >
-            <div className="flex-1 relative">
+            <div className="flex-1 relative min-w-0">
               <Search
                 size={14}
-                className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
+                className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none"
               />
               <input
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="Search Sunday memory..."
-                className="w-full min-h-[42px] rounded-xl border border-white/[0.1] bg-black/45 pl-9 pr-3 text-sm text-foreground placeholder:text-muted-foreground focus:border-white/[0.25] focus:outline-none"
+                className="w-full min-h-[44px] rounded-xl border border-white/[0.1] bg-black/45 pl-9 pr-3 text-[16px] text-foreground placeholder:text-muted-foreground focus:border-white/[0.25] focus:outline-none"
               />
             </div>
             <button
               type="submit"
-              className="sunday-btn-secondary min-h-[42px] px-4 rounded-xl font-mono text-xs"
+              className="sunday-btn-secondary min-h-[44px] px-4 rounded-xl font-mono text-xs shrink-0"
             >
               Search
             </button>
@@ -586,7 +590,7 @@ export const MemoryScreen: React.FC<MemoryScreenProps> = ({ onClose }) => {
                   setTypeFilter(cat)
                   void loadMemory(query, cat)
                 }}
-                className={`shrink-0 rounded-lg px-3 py-1.5 min-h-[36px] font-mono text-[11px] capitalize transition-colors border ${
+                className={`shrink-0 rounded-xl px-3 py-1.5 min-h-[44px] font-mono text-[11px] capitalize transition-colors border sunday-press ${
                   typeFilter === cat
                     ? 'bg-secondary border-white/[0.16] text-accent font-medium'
                     : 'bg-card border-border text-muted-foreground'
@@ -623,7 +627,7 @@ export const MemoryScreen: React.FC<MemoryScreenProps> = ({ onClose }) => {
                 value={newType}
                 onChange={(e) => setNewType(e.target.value)}
                 aria-label="Memory type"
-                className="rounded-lg border border-border bg-background px-2.5 py-1.5 font-mono text-[11px] text-foreground"
+                className="min-h-[44px] rounded-xl border border-border bg-background px-2.5 py-1.5 font-mono text-[16px] text-foreground"
               >
                 <option value="semantic">semantic</option>
                 <option value="preference">preference</option>
@@ -637,13 +641,13 @@ export const MemoryScreen: React.FC<MemoryScreenProps> = ({ onClose }) => {
                 value={newContent}
                 onChange={(e) => setNewContent(e.target.value)}
                 placeholder="Remember fact, preference, or project note..."
-                className="flex-1 h-11 rounded-xl border border-border bg-background px-3 text-[13px] text-foreground placeholder:text-muted-foreground focus:border-white/[0.25] focus:outline-none"
+                className="flex-1 min-w-0 min-h-[44px] rounded-xl border border-border bg-background px-3 text-[16px] text-foreground placeholder:text-muted-foreground focus:border-white/[0.25] focus:outline-none"
               />
               <button
                 type="submit"
                 disabled={!newContent.trim()}
                 aria-label="Save memory"
-                className="sunday-btn-primary h-11 px-4 rounded-xl text-[13px] flex items-center gap-1 disabled:opacity-40"
+                className="sunday-btn-primary min-h-[44px] px-4 rounded-xl text-[13px] flex items-center gap-1 disabled:opacity-40 shrink-0"
               >
                 <Plus size={14} strokeWidth={1.75} />
                 <span>Add</span>
@@ -654,8 +658,9 @@ export const MemoryScreen: React.FC<MemoryScreenProps> = ({ onClose }) => {
           {error && <div className="text-xs text-destructive">{error}</div>}
 
           {loading ? (
-            <div className="font-mono text-xs text-muted-foreground text-center py-4">
-              Loading shared memory…
+            <div className="space-y-2.5" aria-label="Loading shared memory">
+              <Skeleton className="h-20 w-full rounded-2xl" />
+              <Skeleton className="h-20 w-full rounded-2xl" />
             </div>
           ) : displayedItems.length === 0 ? (
             <div className="rounded-2xl border border-border bg-card p-6 text-center text-xs text-muted-foreground">
@@ -682,17 +687,17 @@ export const MemoryScreen: React.FC<MemoryScreenProps> = ({ onClose }) => {
                             setEditContent(item.content)
                           }}
                           aria-label={`Edit memory ${item.id}`}
-                          className="p-1.5 rounded-lg text-[#94a3b8] hover:text-[#e3e2e5]"
+                          className="size-11 rounded-xl flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary sunday-press"
                         >
-                          <Pencil size={13} />
+                          <Pencil size={14} />
                         </button>
                         <button
                           type="button"
                           onClick={() => void handleDelete(item.id)}
                           aria-label={`Delete memory ${item.id}`}
-                          className="p-1.5 rounded-lg text-[#ffb4ab] hover:bg-[#93000a]/30"
+                          className="size-11 rounded-xl flex items-center justify-center text-destructive-foreground hover:bg-destructive/20 sunday-press"
                         >
-                          <Trash2 size={13} />
+                          <Trash2 size={14} />
                         </button>
                       </div>
                     </div>
@@ -703,20 +708,20 @@ export const MemoryScreen: React.FC<MemoryScreenProps> = ({ onClose }) => {
                           value={editContent}
                           onChange={(e) => setEditContent(e.target.value)}
                           rows={2}
-                          className="w-full rounded-xl border border-sky-400/50 bg-black/50 p-2.5 text-xs text-foreground focus:outline-none"
+                          className="w-full rounded-xl border border-sky-400/50 bg-black/50 p-2.5 text-[16px] text-foreground focus:outline-none"
                         />
                         <div className="flex gap-2">
                           <button
                             type="button"
                             onClick={() => void handleSaveEdit(item)}
-                            className="sunday-btn-primary min-h-[34px] px-3 rounded-lg text-xs inline-flex items-center gap-1"
+                            className="sunday-btn-primary min-h-[44px] px-3.5 rounded-xl text-xs inline-flex items-center gap-1"
                           >
                             <Check size={12} /> Save
                           </button>
                           <button
                             type="button"
                             onClick={() => setEditingId(null)}
-                            className="sunday-btn-secondary min-h-[34px] px-3 rounded-lg text-xs inline-flex items-center gap-1"
+                            className="sunday-btn-secondary min-h-[44px] px-3.5 rounded-xl text-xs inline-flex items-center gap-1"
                           >
                             <X size={12} /> Cancel
                           </button>

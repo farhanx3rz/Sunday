@@ -470,6 +470,14 @@ class SecretSettings(BaseSettings):
         default="",
         validation_alias=AliasChoices("SUNDAY_NVIDIA_API_KEY", "NVIDIA_API_KEY", "NVAPI_KEY", "nvidia_api_key"),
     )
+    my_gpu_api_key: str = Field(
+        default="",
+        validation_alias=AliasChoices("SUNDAY_MY_GPU_API_KEY", "MY_GPU_API_KEY", "my_gpu_api_key"),
+    )
+    my_gpu_base_url: str = Field(
+        default="",
+        validation_alias=AliasChoices("SUNDAY_MY_GPU_BASE_URL", "MY_GPU_BASE_URL", "my_gpu_base_url"),
+    )
 
     model_config = SettingsConfigDict(
         env_file=(".env", str(Path(__file__).resolve().parents[3] / ".env")),

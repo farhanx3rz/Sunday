@@ -84,84 +84,82 @@ def _build_providers_config_status(sync_online: bool = True) -> Dict[str, Any]:
             return ready, rec.status.value, rec.message or "Connected"
         return ready, "available", "API key configured (encrypted)"
 
+    def _resolve_provider_active_model(
+        pid: str,
+        models: List[str],
+        default_model: Optional[str] = None,
+    ) -> Optional[str]:
+        if not models:
+            return None
+        online_pref_prov = getattr(gw.preferences, "online_preferred_provider", None)
+        online_pref_mod = getattr(gw.preferences, "online_preferred_model", None)
+        if online_pref_prov == pid and online_pref_mod in models:
+            return online_pref_mod
+        if gw.preferences.preferred_provider == pid and gw.preferences.preferred_model in models:
+            return gw.preferences.preferred_model
+        selected_map = getattr(gw, "_provider_selected_models", None)
+        if isinstance(selected_map, dict) and selected_map.get(pid) in models:
+            return selected_map[pid]
+        if default_model and default_model in models:
+            return default_model
+        return models[0]
+
     grok_configured = CredentialResolver.has_api_key("grok")
     grok_masked = CredentialResolver.get_masked_key("grok") if grok_configured else None
     grok_models = [m.name for m in gw.catalog.list_by_provider("grok")]
     grok_ready, grok_health_status, grok_detail = _provider_health_meta("grok", grok_configured)
-    grok_active_model: Optional[str] = None
-    if grok_configured and grok_models:
-        if gw.preferences.preferred_provider == "grok" and gw.preferences.preferred_model in grok_models:
-            grok_active_model = gw.preferences.preferred_model
-        elif "grok-3-mini" in grok_models:
-            grok_active_model = "grok-3-mini"
-        else:
-            grok_active_model = grok_models[0]
+    grok_active_model: Optional[str] = (
+        _resolve_provider_active_model("grok", grok_models, "grok-3-mini") if grok_configured else None
+    )
 
     deepseek_configured = CredentialResolver.has_api_key("deepseek")
     deepseek_masked = CredentialResolver.get_masked_key("deepseek") if deepseek_configured else None
     deepseek_catalog_models = [m.name for m in gw.catalog.list_by_provider("deepseek")]
     deepseek_ready, deepseek_health_status, deepseek_detail = _provider_health_meta("deepseek", deepseek_configured)
-    deepseek_active_model: Optional[str] = None
-    if deepseek_configured:
-        ds_selected = (
-            gw._provider_selected_models.get("deepseek")
-            if hasattr(gw, "_provider_selected_models")
-            else None
+    deepseek_active_model: Optional[str] = (
+        _resolve_provider_active_model(
+            "deepseek",
+            ["deepseek-chat", "deepseek-reasoner"],
+            deepseek_catalog_models[0] if deepseek_catalog_models else "deepseek-chat",
         )
-        if gw.preferences.preferred_provider == "deepseek" and gw.preferences.preferred_model in (
-            "deepseek-chat",
-            "deepseek-reasoner",
-        ):
-            deepseek_active_model = gw.preferences.preferred_model
-        elif ds_selected in ("deepseek-chat", "deepseek-reasoner"):
-            deepseek_active_model = ds_selected
-        elif deepseek_catalog_models:
-            deepseek_active_model = deepseek_catalog_models[0]
-        else:
-            deepseek_active_model = "deepseek-chat"
+        if deepseek_configured
+        else None
+    )
 
     gemini_configured = CredentialResolver.has_api_key("gemini")
     gemini_masked = CredentialResolver.get_masked_key("gemini") if gemini_configured else None
     gemini_models = [m.name for m in gw.catalog.list_by_provider("gemini")] or list(GeminiProvider.DEFAULT_MODELS)
     gemini_ready, gemini_health_status, gemini_detail = _provider_health_meta("gemini", gemini_configured)
-    gemini_active_model: Optional[str] = None
-    if gemini_configured and gemini_models:
-        gem_selected = (
-            gw._provider_selected_models.get("gemini")
-            if hasattr(gw, "_provider_selected_models")
-            else None
-        )
-        if gw.preferences.preferred_provider == "gemini" and gw.preferences.preferred_model in gemini_models:
-            gemini_active_model = gw.preferences.preferred_model
-        elif gem_selected and gem_selected in gemini_models:
-            gemini_active_model = gem_selected
-        elif "gemini-2.5-flash" in gemini_models:
-            gemini_active_model = "gemini-2.5-flash"
-        else:
-            gemini_active_model = gemini_models[0]
+    gemini_active_model: Optional[str] = (
+        _resolve_provider_active_model("gemini", gemini_models, "gemini-2.5-flash") if gemini_configured else None
+    )
 
     nvidia_configured = CredentialResolver.has_api_key("nvidia")
     nvidia_masked = CredentialResolver.get_masked_key("nvidia") if nvidia_configured else None
     nvidia_models = [m.name for m in gw.catalog.list_by_provider("nvidia")] or list(NvidiaProvider.DEFAULT_MODELS)
     nvidia_ready, nvidia_health_status, nvidia_detail = _provider_health_meta("nvidia", nvidia_configured)
-    nvidia_active_model: Optional[str] = None
-    if nvidia_configured and nvidia_models:
-        nv_selected = (
-            gw._provider_selected_models.get("nvidia")
-            if hasattr(gw, "_provider_selected_models")
-            else None
-        )
-        if gw.preferences.preferred_provider == "nvidia" and gw.preferences.preferred_model in nvidia_models:
-            nvidia_active_model = gw.preferences.preferred_model
-        elif nv_selected and nv_selected in nvidia_models:
-            nvidia_active_model = nv_selected
-        else:
-            nvidia_active_model = nvidia_models[0]
+    nvidia_active_model: Optional[str] = (
+        _resolve_provider_active_model("nvidia", nvidia_models) if nvidia_configured else None
+    )
 
     grok_keys = CredentialResolver.get_stacked_keys_metadata("grok") if grok_configured else []
     deepseek_keys = CredentialResolver.get_stacked_keys_metadata("deepseek") if deepseek_configured else []
     gemini_keys = CredentialResolver.get_stacked_keys_metadata("gemini") if gemini_configured else []
     nvidia_keys = CredentialResolver.get_stacked_keys_metadata("nvidia") if nvidia_configured else []
+
+    my_gpu_url = CredentialResolver.get_base_url("my_gpu")
+    my_gpu_configured = bool(CredentialResolver.has_api_key("my_gpu") and my_gpu_url)
+    my_gpu_masked = CredentialResolver.get_masked_key("my_gpu") if my_gpu_configured else None
+    my_gpu_models = (
+        [m.name for m in gw.catalog.list_by_provider("my_gpu")]
+        or CredentialResolver.get_cached_models("my_gpu")
+        or (list(MyGpuProvider.DEFAULT_MODELS) if my_gpu_configured else [])
+    )
+    my_gpu_ready, my_gpu_health_status, my_gpu_detail = _provider_health_meta("my_gpu", my_gpu_configured)
+    my_gpu_active_model: Optional[str] = (
+        _resolve_provider_active_model("my_gpu", my_gpu_models) if my_gpu_configured else None
+    )
+    my_gpu_keys = CredentialResolver.get_stacked_keys_metadata("my_gpu") if my_gpu_configured else []
 
     providers_list = [
         {
@@ -223,6 +221,23 @@ def _build_providers_config_status(sync_online: bool = True) -> Dict[str, Any]:
             "status_detail": nvidia_detail,
             "models": nvidia_models,
             "active_model": nvidia_active_model,
+        },
+        {
+            "id": "my_gpu",
+            "name": "My GPU",
+            "description": "Private serverless GPU endpoint (Modal / OpenAI-compatible HTTPS).",
+            "implemented": True,
+            "requires_base_url": True,
+            "base_url": my_gpu_url if my_gpu_configured else None,
+            "configured": my_gpu_configured,
+            "masked_key": my_gpu_masked,
+            "stacked_keys": my_gpu_keys,
+            "key_count": len(my_gpu_keys),
+            "healthy": my_gpu_ready,
+            "health_status": my_gpu_health_status,
+            "status_detail": my_gpu_detail if my_gpu_configured else "URL and API key not configured",
+            "models": my_gpu_models,
+            "active_model": my_gpu_active_model,
         },
     ]
 
@@ -360,6 +375,8 @@ def _count_by_status(tasks) -> Dict[str, int]:
 @router.get("/system/status")
 async def system_status(auth: Any = Depends(require_auth)) -> Dict[str, Any]:
     oc = runtime.get_orchestrator()
+    if hasattr(oc, "reconcile_orphaned_tasks"):
+        await oc.reconcile_orphaned_tasks()
     acc_str = str(runtime._account_id(auth))
     tasks = [
         t
@@ -480,7 +497,7 @@ async def put_modes(payload: Dict[str, Any], auth: Any = Depends(require_scope("
             gw.preferences.allow_cloud_fallback = True
             from sunday.intelligence.model_catalog import HealthStatus
 
-            for prov_name in ("grok", "deepseek", "gemini", "nvidia", "openai", "anthropic"):
+            for prov_name in ("grok", "deepseek", "gemini", "nvidia", "my_gpu", "openai", "anthropic"):
                 rec = gw.health_monitor.get_record(prov_name)
                 if rec and rec.status == HealthStatus.LOCAL_POLICY_BLOCKED:
                     gw.health_monitor._cache.pop(prov_name, None)
@@ -491,8 +508,8 @@ async def put_modes(payload: Dict[str, Any], auth: Any = Depends(require_scope("
                 gw.preferences.preferred_provider = saved_on_prov
                 gw.preferences.preferred_model = getattr(gw.preferences, "online_preferred_model", None) or gw.preferences.preferred_model
             if not gw.preferences.preferred_provider or not gw.credential_resolver.has_api_key(gw.preferences.preferred_provider):
-                for cand in list(gw.preferences.provider_priority or []) + ["grok", "deepseek", "gemini", "nvidia"]:
-                    if gw.credential_resolver.has_api_key(cand):
+                for cand in list(gw.preferences.provider_priority or []) + ["grok", "deepseek", "gemini", "nvidia", "my_gpu"]:
+                    if gw.credential_resolver.has_api_key(cand) and (cand != "my_gpu" or gw.credential_resolver.get_base_url("my_gpu")):
                         gw.preferences.preferred_provider = cand
                         entries = gw.catalog.list_by_provider(cand)
                         names = [e.name for e in entries]
@@ -502,13 +519,13 @@ async def put_modes(payload: Dict[str, Any], auth: Any = Depends(require_scope("
                             gw.preferences.preferred_model = "gemini-2.5-flash" if "gemini-2.5-flash" in names else (names[0] if names else None)
                         elif cand == "deepseek":
                             gw.preferences.preferred_model = names[0] if names else "deepseek-chat"
-                        elif cand == "nvidia":
+                        elif cand in {"nvidia", "my_gpu"}:
                             gw.preferences.preferred_model = names[0] if names else None
                         break
         elif mode == "auto":
             from sunday.intelligence.model_catalog import HealthStatus
 
-            for prov_name in ("grok", "deepseek", "gemini", "nvidia", "openai", "anthropic"):
+            for prov_name in ("grok", "deepseek", "gemini", "nvidia", "my_gpu", "openai", "anthropic"):
                 rec = gw.health_monitor.get_record(prov_name)
                 if rec and rec.status == HealthStatus.LOCAL_POLICY_BLOCKED:
                     gw.health_monitor._cache.pop(prov_name, None)

@@ -44,7 +44,7 @@ function trimTrailingUrlPunctuation(raw: string): { url: string; trailing: strin
 function renderInline(text: string, keyPrefix: string): ReactNode[] {
   const nodes: ReactNode[] = []
   const pattern =
-    /`([^`\n]+)`|\[([^\]\n]+)\]\(([^)\s]+)\)|\*\*\*([^*\n]+)\*\*\*|\*\*([^*\n]+)\*\*|__([^_\n]+)__|~~([^~\n]+)~~|\*([^*\n]+)\*|(?<=^|[\s([{"'])_([^_\n]+?)_(?=$|[\s.,;:!?)}\]"'])|(https?:\/\/[^\s<>]+)/g
+    /`([^`\n]+)`|\[([^\]\n]+)\]\(([^)\s]+)\)|\*\*\*([^*\n]+)\*\*\*|\*\*([^*\n]+)\*\*|(?<=^|[\s([{"'])__([^_\n]+?)__(?=$|[\s.,;:!?)}\]"'])|~~([^~\n]+)~~|\*([^*\n]+)\*|(?<=^|[\s([{"'])_([^_\n]+?)_(?=$|[\s.,;:!?)}\]"'])|(https?:\/\/[^\s<>]+)/g
 
   let lastIndex = 0
   let match: RegExpExecArray | null
@@ -60,7 +60,7 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
       nodes.push(
         <code
           key={key}
-          className="font-mono text-[12px] px-1.5 py-0.5 rounded bg-secondary text-foreground border border-border"
+          className="font-mono not-italic text-[12px] mx-0.5 px-1.5 py-0.5 rounded bg-secondary text-foreground border border-border align-baseline"
         >
           {match[1]}
         </code>,

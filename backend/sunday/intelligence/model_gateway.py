@@ -32,7 +32,7 @@ from .providers.base import (
     TimeoutError,
 )
 from .providers.ollama import OllamaProvider
-from .providers.openai_compatible import BonsaiLocalProvider, DeepSeekProvider, GeminiProvider, GrokProvider, NvidiaProvider, OmniRouteProvider, OpenAICompatibleProvider, SenseNovaProvider
+from .providers.openai_compatible import BonsaiLocalProvider, DeepSeekProvider, GeminiProvider, GrokProvider, MyGpuProvider, NvidiaProvider, OmniRouteProvider, OpenAICompatibleProvider, SenseNovaProvider
 from .registry import ProviderRegistry
 from .router import (
     EscalationStateEnvelope,
@@ -128,6 +128,7 @@ class ModelGateway(
         self.registry.register(GrokProvider(), overwrite=True)
         self.registry.register(NvidiaProvider(), overwrite=True)
         self.registry.register(DeepSeekProvider(), overwrite=True)
+        self.registry.register(MyGpuProvider(), overwrite=True)
         self.registry.register(OmniRouteProvider(), overwrite=True)
         self.registry.register(GeminiProvider(), overwrite=True)
         self.registry.register(SenseNovaProvider(), overwrite=True)

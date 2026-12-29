@@ -4,6 +4,7 @@ import {
   IDLE_TARGETS,
   STATE_TARGETS,
   breathAt,
+  isAbliteratedModel,
 } from '../components/holocore/HoloCoreController'
 
 function advance(
@@ -281,5 +282,42 @@ describe('HoloCoreController', () => {
     ctrl.setBaseState('offline')
     t = advance(ctrl, 3.0, 1 / 60, t)
     expect(ctrl.life.dormancy).toBeGreaterThan(0.75)
+  })
+
+  it('detects abliterated models and smoothly blends abliterated state across online and auto modes', () => {
+    expect(isAbliteratedModel('brutal-ai/qwen3.8-27b-abliterated:q4km')).toBe(true)
+    expect(isAbliteratedModel('huihui_ai/Qwen3-Abliterated')).toBe(true)
+    expect(isAbliteratedModel('qwen3.5-9b:latest')).toBe(false)
+    expect(isAbliteratedModel(null)).toBe(false)
+    expect(isAbliteratedModel(undefined)).toBe(false)
+
+    const ctrl = new HoloCoreController()
+    expect(ctrl.getAbliterated()).toBe(false)
+    expect(ctrl.abliterated).toBe(0)
+
+    ctrl.setIntelligenceMode('online')
+    ctrl.setAbliterated(true)
+    expect(ctrl.getAbliterated()).toBe(true)
+    expect(ctrl.activeSector).toBe(1)
+
+    let t = 0.22
+    ctrl.step(0.22, t, false, false)
+    expect(ctrl.waveIntensity).toBeGreaterThan(0.4)
+
+    t = advance(ctrl, 3.0, 1 / 60, t)
+    expect(ctrl.theme).toBe(1)
+    expect(ctrl.autoMix).toBe(0)
+    expect(ctrl.abliterated).toBe(1)
+
+    ctrl.setIntelligenceMode('auto')
+    t = advance(ctrl, 3.0, 1 / 60, t)
+    expect(ctrl.theme).toBe(0.5)
+    expect(ctrl.autoMix).toBe(1)
+    expect(ctrl.abliterated).toBe(1)
+
+    ctrl.setAbliterated(false)
+    expect(ctrl.getAbliterated()).toBe(false)
+    advance(ctrl, 3.0, 1 / 60, t)
+    expect(ctrl.abliterated).toBe(0)
   })
 })

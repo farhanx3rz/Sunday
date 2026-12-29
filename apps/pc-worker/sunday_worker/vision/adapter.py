@@ -16,7 +16,9 @@ from sunday.vision.coordinates import norm_to_virtual_screen_px
 from sunday.vision.registry import PHASE6_VISION_WORKER_TOOL_IDS
 from sunday_worker.files.adapter import _resolve_approved_roots
 from sunday_worker.windows.focus import FocusGuard
+from sunday_worker.windows.native_input import send_mouse_click
 from sunday_worker.windows.pointer import click_window_point
+from sunday_worker.windows.probes import probe_point_target
 from sunday_worker.windows.windows import Win32WindowDriver, verify_window_binding
 
 from .capture import ScreenCaptureManager, dhash_hamming_distance
@@ -110,6 +112,8 @@ class LocalVisionWorkerAdapter:
                 "window_hwnd": rec.window_hwnd,
                 "redacted_regions_count": redacted_count,
                 "base64_png": b64,
+                "cursor_shape": rec.cursor_shape,
+                "capture_backend": rec.capture_backend,
             }
 
         if tool_id == "vision.ocr_screenshot":
@@ -251,8 +255,9 @@ class LocalVisionWorkerAdapter:
                 monitor=rec.monitor,
             )
 
+            point_target_dict: Optional[Dict[str, Any]] = None
             if hwnd is not None:
-                click_window_point(
+                pt_info = click_window_point(
                     self.driver,
                     self.focus_guard,
                     int(hwnd),
@@ -263,13 +268,11 @@ class LocalVisionWorkerAdapter:
                     binding_token=arguments.get("binding_token"),
                     double_click=bool(arguments.get("double_click", False)),
                 )
+                if pt_info is not None:
+                    point_target_dict = pt_info.model_dump(mode="json")
             else:
-                import pywinauto.mouse
-
-                if arguments.get("double_click"):
-                    pywinauto.mouse.double_click(button="left", coords=(sx, sy))
-                else:
-                    pywinauto.mouse.click(button="left", coords=(sx, sy))
+                point_target_dict = probe_point_target(sx, sy).model_dump(mode="json")
+                send_mouse_click(sx, sy, button="left", double_click=bool(arguments.get("double_click", False)))
 
             post_rec, _ = self.captures.capture_region(
                 window_hwnd=int(hwnd) if hwnd is not None else None,
@@ -291,6 +294,7 @@ class LocalVisionWorkerAdapter:
                 "visual_changed": changed,
                 "dhash_distance": post_dist,
                 "verified": True,
+                "point_target": point_target_dict,
             }
 
         raise ValueError("unregistered tool")

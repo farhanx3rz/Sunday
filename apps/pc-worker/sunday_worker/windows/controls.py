@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import re
 import sys
-from typing import Any, Tuple
+import time
+from typing import Any, Sequence, Tuple
 
 from sunday.desktop.contracts import AutomationBackend, ControlInfo, ControlScrollDirection, ControlSelector
 from sunday.tools.contracts import ToolError
@@ -14,6 +15,30 @@ from .focus import FocusGuard
 from .pointer import click_window_point
 from .uia import BackendFactory, com_initialized, wrapper_to_control_info
 from .windows import Win32WindowDriver
+
+
+def format_compact_controls(
+    controls: Sequence[ControlInfo],
+    *,
+    max_items: int = 80,
+) -> list[str]:
+    """Render concise control lines like '[ctrl_0] Button \"Save\" (id=btnSave)'."""
+    lines: list[str] = []
+    for ctrl in list(controls)[:max_items]:
+        ctype = (ctrl.control_type or "Control").strip()
+        clean_name = re.sub(r"\s+", " ", (ctrl.name or "").strip())[:80]
+        flags: list[str] = []
+        if not ctrl.is_enabled:
+            flags.append("[disabled]")
+        if ctrl.is_password:
+            flags.append("[password]")
+        if ctrl.has_keyboard_focus:
+            flags.append("[focused]")
+        id_part = f" (id={ctrl.automation_id.strip()[:40]})" if ctrl.automation_id and ctrl.automation_id.strip() else ""
+        name_part = f' "{clean_name}"' if clean_name else ""
+        flag_str = (" " + " ".join(flags)) if flags else ""
+        lines.append(f"[ctrl_{ctrl.control_index}] {ctype}{name_part}{id_part}{flag_str}")
+    return lines
 
 
 def resolve_control_with_fallback(
@@ -101,8 +126,31 @@ def click_control(
     with com_initialized():
         try:
             wrapper, info, used_backend = resolve_control_with_fallback(driver, hwnd, selector, backend=backend)
-        except ToolError:
-            if (
+        except ToolError as first_err:
+            if first_err.detail.code == "control_not_found":
+                time.sleep(0.15)
+                try:
+                    wrapper, info, used_backend = resolve_control_with_fallback(driver, hwnd, selector, backend=backend)
+                except ToolError:
+                    if (
+                        allow_coordinate_fallback
+                        and selector.fallback_x is not None
+                        and selector.fallback_y is not None
+                    ):
+                        click_window_point(
+                            driver,
+                            focus_guard,
+                            hwnd,
+                            int(selector.fallback_x),
+                            int(selector.fallback_y),
+                            expected_pid=expected_pid,
+                            expected_process_name=expected_process_name,
+                            binding_token=binding_token,
+                            double_click=double_click,
+                        )
+                        return "coordinates"
+                    raise
+            elif (
                 allow_coordinate_fallback
                 and selector.fallback_x is not None
                 and selector.fallback_y is not None
@@ -119,7 +167,8 @@ def click_control(
                     double_click=double_click,
                 )
                 return "coordinates"
-            raise
+            else:
+                raise
 
         if not info.is_enabled:
             raise ToolError(

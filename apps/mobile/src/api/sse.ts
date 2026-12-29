@@ -34,6 +34,7 @@ export type SseFrame =
       conversation_id?: string
       has_images?: boolean
     }
+  | { type: 'status'; text: string; provider?: string }
   | { type: 'delta'; text: string }
   | {
       type: 'task_started'

@@ -99,6 +99,7 @@ export class HoloCoreScene {
     uDanger: { value: 0 } as Uniform<number>,
     uTheme: { value: 0 } as Uniform<number>,
     uAutoMix: { value: 0 } as Uniform<number>,
+    uAbliterated: { value: 0 } as Uniform<number>,
     uScanY: { value: 10 } as Uniform<number>,
     uScanAmt: { value: 0 } as Uniform<number>,
     uWaveR: { value: 0 } as Uniform<number>,
@@ -798,6 +799,11 @@ export class HoloCoreScene {
     this.dirty = true
   }
 
+  setAbliterated(abliterated: boolean) {
+    this.controller.setAbliterated(abliterated)
+    this.dirty = true
+  }
+
   dispatchEvent(ev: HoloActivityEvent) {
     this.controller.dispatch(ev)
     this.dirty = true
@@ -1003,6 +1009,7 @@ export class HoloCoreScene {
     this.U.uDanger.value = c.danger
     this.U.uTheme.value = this.controller.theme
     this.U.uAutoMix.value = this.controller.autoMix
+    this.U.uAbliterated.value = this.controller.abliterated
     this.U.uWaveR.value = this.controller.waveRadius
     this.U.uWaveAmt.value = this.controller.waveIntensity
     this.U.uWake.value = L.wake
@@ -1168,6 +1175,7 @@ export class HoloCoreScene {
       Math.abs(this.tpy - this.py) > 0.002 ||
       Math.abs(targetTheme - this.U.uTheme.value) > 0.002 ||
       Math.abs(targetAutoMix - this.U.uAutoMix.value) > 0.002 ||
+      Math.abs((this.controller.getAbliterated() ? 1 : 0) - this.U.uAbliterated.value) > 0.002 ||
       Math.abs(this.gazeWant - this.U.uGazeAmt.value) > 0.002
     )
   }

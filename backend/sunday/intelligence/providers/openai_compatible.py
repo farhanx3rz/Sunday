@@ -66,6 +66,33 @@ def _build_user_content(prompt: str, images: Any) -> Any:
     return content
 
 
+def _build_chat_messages(prompt: str, messages: Any, images: Any) -> list[dict[str, Any]]:
+    """Build OpenAI-compatible chat messages, preserving structured system/user/assistant turns."""
+    if isinstance(messages, list) and messages:
+        structured: list[dict[str, Any]] = []
+        for m in messages:
+            if not isinstance(m, dict):
+                continue
+            role = str(m.get("role") or "").strip().lower()
+            content = m.get("content")
+            if role in {"system", "user", "assistant"} and isinstance(content, str):
+                structured.append({"role": role, "content": content})
+        if structured:
+            if images:
+                last_user_idx = next(
+                    (i for i in range(len(structured) - 1, -1, -1) if structured[i]["role"] == "user"),
+                    None,
+                )
+                if last_user_idx is not None:
+                    structured[last_user_idx]["content"] = _build_user_content(
+                        structured[last_user_idx]["content"], images
+                    )
+                else:
+                    structured.append({"role": "user", "content": _build_user_content(prompt, images)})
+            return structured
+    return [{"role": "user", "content": _build_user_content(prompt, images)}]
+
+
 class OpenAICompatibleProvider(ProviderAdapter):
     """OpenAI-compatible REST API provider (optional, cloud or local)."""
 
@@ -145,11 +172,12 @@ class OpenAICompatibleProvider(ProviderAdapter):
             raise AuthenticationError(f"API key not configured for provider '{self.name}'", self.name)
 
         images = kwargs.pop("images", None)
+        messages = kwargs.pop("messages", None)
         kwargs.pop("hints", None)
         kwargs.pop("task_id", None)
         payload: dict[str, Any] = {
             "model": model,
-            "messages": [{"role": "user", "content": _build_user_content(prompt, images)}],
+            "messages": _build_chat_messages(prompt, messages, images),
             "temperature": temperature,
             "stream": False,
         }
@@ -211,7 +239,7 @@ class OpenAICompatibleProvider(ProviderAdapter):
                             raise MalformedResponseError("Provider response missing message object", self.name)
                         message_obj = first_choice["message"]
                         text = message_obj.get("content")
-                        reasoning_text = message_obj.get("reasoning_content")
+                        reasoning_text = message_obj.get("reasoning_content") or message_obj.get("reasoning")
                         if (
                             (text is None or (isinstance(text, str) and not text.strip()))
                             and isinstance(reasoning_text, str)
@@ -281,11 +309,12 @@ class OpenAICompatibleProvider(ProviderAdapter):
             raise AuthenticationError(f"API key not configured for provider '{self.name}'", self.name)
 
         images = kwargs.pop("images", None)
+        messages = kwargs.pop("messages", None)
         kwargs.pop("hints", None)
         kwargs.pop("task_id", None)
         payload: dict[str, Any] = {
             "model": model,
-            "messages": [{"role": "user", "content": _build_user_content(prompt, images)}],
+            "messages": _build_chat_messages(prompt, messages, images),
             "temperature": temperature,
             "stream": True,
         }
@@ -299,6 +328,8 @@ class OpenAICompatibleProvider(ProviderAdapter):
         for key_idx, active_key in enumerate(keys_to_try):
             headers = self._get_headers(api_key_override=active_key)
             yielded_any = False
+            reasoning_chunks: List[str] = []
+            last_finish_reason: Optional[str] = None
             try:
                 async with httpx.AsyncClient(timeout=self._client_timeout()) as client:
                     async with client.stream("POST", f"{self.base_url}/chat/completions", json=payload, headers=headers) as response:
@@ -329,7 +360,15 @@ class OpenAICompatibleProvider(ProviderAdapter):
                             if line.startswith("data: "):
                                 raw_data = line[6:].strip()
                                 if raw_data == "[DONE]":
-                                    yield StreamChunk(text="", done=True, metadata={"model": model})
+                                    yield StreamChunk(
+                                        text="",
+                                        done=True,
+                                        metadata={
+                                            "model": model,
+                                            "finish_reason": last_finish_reason,
+                                            **({"empty_content": True, "had_reasoning": bool(reasoning_chunks)} if not yielded_any else {}),
+                                        },
+                                    )
                                     break
                                 try:
                                     chunk_json = json.loads(raw_data)
@@ -337,7 +376,12 @@ class OpenAICompatibleProvider(ProviderAdapter):
                                     if isinstance(choices, list) and choices and isinstance(choices[0], dict):
                                         delta = choices[0].get("delta") or {}
                                         delta_text = delta.get("content") or ""
+                                        delta_reasoning = delta.get("reasoning_content") or delta.get("reasoning") or ""
+                                        if delta_reasoning:
+                                            reasoning_chunks.append(delta_reasoning)
                                         finish_reason = choices[0].get("finish_reason")
+                                        if finish_reason is not None:
+                                            last_finish_reason = finish_reason
                                         if delta_text:
                                             yielded_any = True
                                         yield StreamChunk(
@@ -347,6 +391,18 @@ class OpenAICompatibleProvider(ProviderAdapter):
                                         )
                                 except json.JSONDecodeError:
                                     continue
+                        else:
+                            if not yielded_any:
+                                yield StreamChunk(
+                                    text="",
+                                    done=True,
+                                    metadata={
+                                        "model": model,
+                                        "finish_reason": last_finish_reason,
+                                        "empty_content": True,
+                                        "had_reasoning": bool(reasoning_chunks),
+                                    },
+                                )
                 return
             except asyncio.CancelledError:
                 raise
@@ -1221,6 +1277,265 @@ class SGLangProvider(OpenAICompatibleProvider):
             display_name="SGLang Local",
             is_local=True,
         )
+
+
+def validate_my_gpu_url(raw_url: str) -> str:
+    """Validate and normalize a My GPU HTTPS endpoint URL to end with `/v1`."""
+    from urllib.parse import urlparse
+
+    cleaned = (raw_url or "").strip().rstrip("/")
+    if not cleaned or any(ch.isspace() for ch in cleaned):
+        raise ValueError("My GPU URL must be a valid https:// URL.")
+    parsed = urlparse(cleaned)
+    if parsed.scheme.lower() != "https" or not parsed.hostname:
+        raise ValueError("My GPU URL must use https:// and include a valid host.")
+    if parsed.username or parsed.password:
+        raise ValueError("My GPU URL must not include embedded credentials.")
+    path = parsed.path.rstrip("/")
+    if not path.endswith("/v1"):
+        path = f"{path}/v1" if path else "/v1"
+    netloc = parsed.netloc
+    return f"https://{netloc}{path}"
+
+
+class MyGpuProvider(OpenAICompatibleProvider):
+    """Private serverless GPU inference provider (Modal / OpenAI-compatible HTTPS).
+
+    Passive health checks never send outbound HTTP requests so idle GPUs stay asleep.
+    """
+
+    DEFAULT_MODELS = ("brutal-ai/qwen3.8-27b-abliterated:q4km",)
+    DEFAULT_TIMEOUT = 180.0
+
+    def __init__(
+        self,
+        base_url: Optional[str] = None,
+        api_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+    ) -> None:
+        import os
+
+        if timeout is None:
+            raw_timeout = os.environ.get("SUNDAY_MY_GPU_TIMEOUT", "").strip()
+            try:
+                resolved_timeout = max(30.0, float(raw_timeout)) if raw_timeout else self.DEFAULT_TIMEOUT
+            except ValueError:
+                resolved_timeout = self.DEFAULT_TIMEOUT
+        else:
+            resolved_timeout = max(30.0, float(timeout))
+
+        self._explicit_base_url: Optional[str] = validate_my_gpu_url(base_url) if base_url else None
+        super().__init__(
+            base_url=self._explicit_base_url or "",
+            api_key=api_key,
+            timeout=resolved_timeout,
+            name="my_gpu",
+            display_name="My GPU",
+            is_local=False,
+            supported_capabilities={
+                ModelCapability.TEXT_GENERATION,
+                ModelCapability.STREAMING,
+                ModelCapability.TOOL_CALLING,
+                ModelCapability.STRUCTURED_OUTPUT,
+                ModelCapability.CODE,
+            },
+        )
+
+    @property
+    def base_url(self) -> str:  # type: ignore[override]
+        if self._explicit_base_url:
+            return self._explicit_base_url
+        stored = CredentialResolver.get_base_url(self.name)
+        if not stored:
+            return ""
+        try:
+            return validate_my_gpu_url(stored)
+        except ValueError:
+            return ""
+
+    @base_url.setter
+    def base_url(self, value: Optional[str]) -> None:  # type: ignore[override]
+        cleaned = (value or "").strip()
+        self._explicit_base_url = validate_my_gpu_url(cleaned) if cleaned else None
+
+    def _client_timeout(self) -> Any:
+        t_val = max(30.0, float(self.timeout)) if isinstance(self.timeout, (int, float)) else self.DEFAULT_TIMEOUT
+        return httpx.Timeout(t_val, connect=min(30.0, t_val))
+
+    def _require_configured_url(self) -> str:
+        url = self.base_url
+        if not url or not url.startswith("https://"):
+            raise ProviderUnavailableError("My GPU HTTPS URL is not configured", self.name)
+        return url
+
+    async def generate(
+        self,
+        prompt: str,
+        model: str,
+        temperature: float = 0.7,
+        max_tokens: Optional[int] = None,
+        **kwargs: Any,
+    ) -> GenerationResult:
+        self._require_configured_url()
+        return await super().generate(prompt, model, temperature=temperature, max_tokens=max_tokens, **kwargs)
+
+    async def stream(
+        self,
+        prompt: str,
+        model: str,
+        temperature: float = 0.7,
+        max_tokens: Optional[int] = None,
+        **kwargs: Any,
+    ) -> AsyncIterator[StreamChunk]:
+        self._require_configured_url()
+        async for chunk in super().stream(prompt, model, temperature=temperature, max_tokens=max_tokens, **kwargs):
+            yield chunk
+
+    async def health(self, model: Optional[str] = None) -> ProviderHealth:
+        """Passive health check — never wakes the serverless GPU."""
+        key = self._resolve_api_key()
+        url = self.base_url
+        if not url or not url.startswith("https://") or not key:
+            return ProviderHealth(
+                healthy=False,
+                status=HealthStatus.AUTHENTICATION_FAILURE,
+                message="My GPU URL or API key not configured",
+            )
+        return ProviderHealth(
+            healthy=True,
+            status=HealthStatus.AVAILABLE,
+            message="Configured (on-demand GPU — sleeps when idle)",
+            details={"passive_health": True, "wakes_gpu": False},
+        )
+
+    async def connect_probe(self) -> tuple[ProviderHealth, List[ModelEntry]]:
+        """Explicit user-initiated Connect probe against /v1/models (allows cold-start timeout)."""
+        url = self.base_url
+        key = self._resolve_api_key()
+        if not url or not url.startswith("https://"):
+            return (
+                ProviderHealth(
+                    healthy=False,
+                    status=HealthStatus.CONFIGURATION_ERROR,
+                    message="My GPU URL must be a valid https:// URL.",
+                ),
+                [],
+            )
+        if not key:
+            return (
+                ProviderHealth(
+                    healthy=False,
+                    status=HealthStatus.AUTHENTICATION_FAILURE,
+                    message="API key not configured",
+                ),
+                [],
+            )
+
+        headers = self._get_headers(api_key_override=key)
+        try:
+            async with httpx.AsyncClient(timeout=self._client_timeout()) as client:
+                response = await client.get(f"{url}/models", headers=headers)
+                if _is_auth_error_response(response.status_code, response.text):
+                    return (
+                        ProviderHealth(
+                            healthy=False,
+                            status=HealthStatus.AUTHENTICATION_FAILURE,
+                            message="Authentication failed (invalid API key)",
+                        ),
+                        [],
+                    )
+                if response.status_code == 429:
+                    return (
+                        ProviderHealth(
+                            healthy=False,
+                            status=HealthStatus.RATE_LIMITED,
+                            message="Rate limit exceeded on My GPU",
+                        ),
+                        [],
+                    )
+                response.raise_for_status()
+                payload = response.json()
+                raw_models = payload.get("data", []) if isinstance(payload, dict) else []
+                model_ids = [
+                    str(item.get("id")).strip()
+                    for item in raw_models
+                    if isinstance(item, dict) and isinstance(item.get("id"), str) and item.get("id").strip()
+                ]
+                if not model_ids:
+                    model_ids = list(self.DEFAULT_MODELS)
+
+                entries = [
+                    ModelEntry(
+                        id=f"my_gpu:{mid}",
+                        name=mid,
+                        provider="my_gpu",
+                        capabilities=self.infer_capabilities(mid),
+                        is_local=False,
+                        health=ModelHealth.HEALTHY,
+                        health_status=HealthStatus.AVAILABLE,
+                        context_window=65536,
+                        input_modalities=["text"],
+                        metadata_source="provider",
+                        metadata=self.infer_metadata(mid),
+                    )
+                    for mid in model_ids
+                ]
+                return (
+                    ProviderHealth(
+                        healthy=True,
+                        status=HealthStatus.AVAILABLE,
+                        message=f"Connected to My GPU ({len(entries)} model{'s' if len(entries) != 1 else ''})",
+                        details={"models": model_ids[:20]},
+                    ),
+                    entries,
+                )
+        except httpx.ConnectError:
+            return (
+                ProviderHealth(
+                    healthy=False,
+                    status=HealthStatus.UNAVAILABLE,
+                    message=f"Cannot reach {url}: connection refused",
+                ),
+                [],
+            )
+        except httpx.TimeoutException:
+            return (
+                ProviderHealth(
+                    healthy=False,
+                    status=HealthStatus.UNAVAILABLE,
+                    message="Timed out waiting for My GPU to start",
+                ),
+                [],
+            )
+        except Exception as exc:
+            return (
+                ProviderHealth(
+                    healthy=False,
+                    status=HealthStatus.UNAVAILABLE,
+                    message=redact_secrets(str(exc)) or "Failed to connect to My GPU",
+                ),
+                [],
+            )
+
+    @staticmethod
+    def infer_capabilities(model_name: str) -> List[ModelCapability]:
+        return [
+            ModelCapability.TEXT_GENERATION,
+            ModelCapability.STREAMING,
+            ModelCapability.TOOL_CALLING,
+            ModelCapability.STRUCTURED_OUTPUT,
+            ModelCapability.CODE,
+        ]
+
+    @staticmethod
+    def infer_metadata(model_name: str) -> dict[str, Any]:
+        lower = model_name.lower()
+        is_reasoning = "r1" in lower or "reason" in lower
+        return {
+            "tier": "pro" if is_reasoning else "standard",
+            "reasoning": is_reasoning,
+            "fast_tier": False,
+        }
 
 
 

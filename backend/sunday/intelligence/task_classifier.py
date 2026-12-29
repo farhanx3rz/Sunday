@@ -90,6 +90,9 @@ class TaskClassifier:
     # Personal / confidential data keywords (highest privacy tier)
     PRIVATE_PATTERNS = [
         r"\b(?:private\s+(?:documents?|files?|data|records?|notes?|finances?)|bank[_\s-]?transactions?|bank\s+statements?|bank\s+accounts?|monthly[_\s-]?expenses?|personal\s+(?:administration|finances?|tax|medical|health|records?)|tax\s+returns?|medical\s+records?|payroll|salary\s+slips?|confidential\s+(?:documents?|files?|data))\b",
+        r"\b(?:my\s+(?:e-?mails?|inbox|gmail|outlook|messages?|dms?|mail)|unread\s+e-?mails?|in\s+my\s+inbox|newsletters?\s+in\s+my\s+inbox)\b",
+        r"\b(?:my\s+(?:resume|cv|certificates?|id\s+cards?|aadhaar|passport|downloads?|documents?|personal\s+files?|private\s+notes?)|latest\s+resume)\b",
+        r"\b(?:my\s+(?:memory|memories|saved\s+facts?|personal\s+preferences?)|what\s+(?:do\s+you\s+)?remember\s+about\s+me)\b",
     ]
 
     # Sensitive/Private data keywords
@@ -105,7 +108,13 @@ class TaskClassifier:
     ) -> TaskRequirement:
         """Deterministically determine task category, capabilities, and privacy classification."""
         hints = hints or {}
-        p_lower = prompt.lower()
+        classification_text = hints.get("classification_text")
+        target_text = (
+            classification_text
+            if isinstance(classification_text, str) and classification_text.strip()
+            else prompt
+        )
+        p_lower = target_text.lower()
         caps = {ModelCapability.TEXT_GENERATION}
 
         # 1. Privacy classification (Fail-safe, no downgrade permitted)

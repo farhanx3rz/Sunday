@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Camera, QrCode, X } from 'lucide-react'
+import { pushBackHandler } from '../lib/backStack'
 import { requestCameraPermission } from '../lib/nativeBridge'
 import { parsePairingPayload, type PairingPayload } from '../lib/qrCode'
+import { Portal } from './ui/portal'
 
 interface QrScannerModalProps {
   onClose: () => void
@@ -23,6 +25,24 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({ onClose, onPaire
   const [cameraActive, setCameraActive] = useState(false)
   const [statusMsg, setStatusMsg] = useState<string>('Point camera at the Sunday Desktop Quick PIN QR code.')
   const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    const removeBack = pushBackHandler(() => {
+      onClose()
+      return true
+    })
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        onClose()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      removeBack()
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [onClose])
 
   useEffect(() => {
     let cancelled = false
@@ -115,12 +135,13 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({ onClose, onPaire
   }
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Scan QR Pairing Code"
-      className="fixed inset-0 z-[80] bg-background/95 backdrop-blur-sm flex items-center justify-center p-4 pt-safe pb-safe"
-    >
+    <Portal>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Scan QR Pairing Code"
+        className="fixed inset-0 z-[80] bg-background/95 backdrop-blur-sm flex items-center justify-center p-4 pt-safe pb-safe"
+      >
       <div className="w-full max-w-sm rounded-2xl border border-border bg-card p-5 space-y-4">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -131,7 +152,7 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({ onClose, onPaire
             type="button"
             onClick={onClose}
             aria-label="Close QR scanner"
-            className="size-9 rounded-lg border border-border bg-background flex items-center justify-center text-muted-foreground hover:text-foreground"
+            className="size-11 rounded-xl border border-border bg-background flex items-center justify-center text-muted-foreground hover:text-foreground sunday-press"
           >
             <X size={16} />
           </button>
@@ -167,13 +188,13 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({ onClose, onPaire
                 setManualInput(e.target.value)
               }}
               placeholder="sunday://pair?url=http://192.168.1.50:8000&pin=12345678"
-              className="flex-1 h-10 rounded-lg border border-border bg-background px-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
+              className="flex-1 min-w-0 min-h-[44px] rounded-xl border border-border bg-background px-3 text-[16px] text-foreground placeholder:text-muted-foreground focus:outline-none"
               autoCapitalize="none"
               autoCorrect="off"
             />
             <button
               type="submit"
-              className="h-10 px-3 rounded-lg bg-foreground text-background text-xs font-medium shrink-0"
+              className="min-h-[44px] px-3.5 rounded-xl bg-foreground text-background text-xs font-medium shrink-0 sunday-press"
             >
               Pair Now
             </button>
@@ -181,6 +202,7 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({ onClose, onPaire
           {error && <div className="text-[11px] text-[#f5b8ba]">{error}</div>}
         </form>
       </div>
-    </div>
+      </div>
+    </Portal>
   )
 }

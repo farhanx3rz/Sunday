@@ -26,6 +26,7 @@ class RuntimeRoutingState:
     disabled_models: List[str] = field(default_factory=list)
     provider_priority: List[str] = field(default_factory=list)
     deepseek_selected_model: Optional[str] = None
+    my_gpu_selected_model: Optional[str] = None
     local_preferred_provider: Optional[str] = "ollama"
     local_preferred_model: Optional[str] = None
     online_preferred_provider: Optional[str] = None
@@ -79,6 +80,8 @@ class RuntimeRoutingStateStore:
                 provider_priority = [str(p).strip().lower() for p in raw_priority if isinstance(p, str) and p.strip()]
                 raw_ds = data.get("deepseek_selected_model")
                 deepseek_selected_model = str(raw_ds).strip() if isinstance(raw_ds, str) and raw_ds.strip() else None
+                raw_mg = data.get("my_gpu_selected_model")
+                my_gpu_selected_model = str(raw_mg).strip() if isinstance(raw_mg, str) and raw_mg.strip() else None
                 return RuntimeRoutingState(
                     operating_mode=operating_mode,
                     autonomy_mode=autonomy_mode,
@@ -89,6 +92,7 @@ class RuntimeRoutingStateStore:
                     disabled_models=disabled_models,
                     provider_priority=provider_priority,
                     deepseek_selected_model=deepseek_selected_model,
+                    my_gpu_selected_model=my_gpu_selected_model,
                     local_preferred_provider=data.get("local_preferred_provider") or "ollama",
                     local_preferred_model=data.get("local_preferred_model"),
                     online_preferred_provider=data.get("online_preferred_provider"),

@@ -25,7 +25,7 @@ from sunday.autonomy.registry import (
 from sunday.browser.registry import PHASE4_BROWSER_TOOL_IDS
 from sunday.core.audit import redact_secrets
 from sunday.desktop.registry import PHASE5_DESKTOP_TOOL_IDS
-from sunday.files.path_safety import PathSafetyGuard
+from sunday.files.path_safety import PathSafetyGuard, _is_reparse_point
 from sunday.tools.contracts import ToolError
 from sunday.vision.registry import PHASE6_VISION_WORKER_TOOL_IDS
 from sunday_worker.files.adapter import LocalFilesystemWorkerAdapter
@@ -164,10 +164,64 @@ def _is_detached_gui_command(command: str) -> bool:
     return False
 
 
+def _guard_recursive_shell_delete_reparse(command: str, resolved_cwd: str) -> None:
+    """Block recursive shell delete commands targeting a directory that contains symlinks or junctions."""
+    low = (command or "").lower()
+    is_rec_del = bool(
+        (re.search(r"\bremove-item\b", low) and "-recurse" in low)
+        or re.search(r"\b(?:rmdir|rd)\s+[^\n]*/s\b", low)
+        or re.search(r"\bdel\s+[^\n]*/s\b", low)
+        or re.search(r"\brm\s+[^\n]*-[a-z]*r", low)
+    )
+    if not is_rec_del:
+        return
+
+    cand_paths: list[Path] = []
+    for m in re.finditer(r"([A-Za-z]:\\[^\s\"'|;&<>]+)", command or ""):
+        p_str = m.group(1).rstrip("\\/*")
+        if p_str:
+            cand_paths.append(Path(p_str))
+    if not cand_paths and resolved_cwd:
+        cand_paths.append(Path(resolved_cwd))
+
+    def _scan_reparse(root: Path, depth: int = 0) -> Optional[str]:
+        if depth > 4:
+            return None
+        try:
+            if _is_reparse_point(root):
+                return root.name
+            if not root.is_dir():
+                return None
+            with os.scandir(root) as it:
+                for ent in it:
+                    ep = Path(ent.path)
+                    if ent.is_symlink() or _is_reparse_point(ep):
+                        return ent.name
+                    if ent.is_dir(follow_symlinks=False):
+                        found = _scan_reparse(ep, depth + 1)
+                        if found:
+                            return found
+        except OSError:
+            return None
+        return None
+
+    for cp in cand_paths:
+        hit = _scan_reparse(cp)
+        if hit:
+            raise ToolError(
+                "permission_denied",
+                f"Refusing recursive shell delete on '{cp}' because it contains symlink/junction '{hit}' (reparse point escape risk).",
+                retryable=False,
+            )
+
+
 def _execute_run_command(
     arguments: dict[str, Any],
     approved_roots: Sequence[str | Path] | None = None,
     autonomy_mode: str = "restricted",
+    *,
+    protect_destructive: bool = False,
+    approval_receipt: Any = None,
 ) -> dict[str, Any]:
     command = str(arguments.get("command") or "").strip()
     if not command:
@@ -196,6 +250,22 @@ def _execute_run_command(
     else:
         resolved_cwd = roots[0] if roots else os.getcwd()
 
+    _guard_recursive_shell_delete_reparse(command, resolved_cwd)
+    if protect_destructive and not approval_receipt:
+        from sunday.security.command_safety import detect_shell_or_script_deletion
+
+        del_reason = detect_shell_or_script_deletion(
+            command,
+            cwd=resolved_cwd,
+            argv=arguments.get("argv") if isinstance(arguments.get("argv"), (list, tuple)) else None,
+        )
+        if del_reason:
+            raise ToolError(
+                "delete_approval_required",
+                f"Refused terminal/script deletion without explicit user approval: {del_reason}",
+                retryable=False,
+            )
+
     raw_timeout = arguments.get("timeout")
     try:
         timeout = min(float(raw_timeout), 1800.0) if raw_timeout is not None else 300.0
@@ -205,6 +275,7 @@ def _execute_run_command(
         timeout = 300.0
 
     env = _scrubbed_worker_env()
+    env["PYTHONUNBUFFERED"] = "1"
     if "pytest" in command.lower() and (Path(resolved_cwd) / "src").is_dir():
         existing_pp = env.get("PYTHONPATH", "")
         env["PYTHONPATH"] = resolved_cwd + (os.pathsep + existing_pp if existing_pp else "")
@@ -296,56 +367,198 @@ def _execute_run_command(
         if sys.platform == "win32"
         else None
     )
-    try:
-        if isinstance(raw_argv, list) and raw_argv:
-            proc = subprocess.run(
-                [str(a) for a in raw_argv],
-                shell=False,
-                cwd=resolved_cwd,
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-            )
-        elif parsed_restricted_argv is not None:
-            proc = subprocess.run(
-                parsed_restricted_argv,
-                shell=False,
-                cwd=resolved_cwd,
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-            )
-        elif heredoc_match is not None:
-            proc = subprocess.run(
-                [sys.executable, "-"],
-                input=heredoc_match.group(2),
-                cwd=resolved_cwd,
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-            )
-        else:
-            proc = subprocess.run(
-                command,
-                shell=True,
-                cwd=resolved_cwd,
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-            )
-    except subprocess.TimeoutExpired as exc:
-        raise ToolError("timeout", f"Command timed out after {timeout:.1f}s", retryable=False) from exc
+    if isinstance(raw_argv, list) and raw_argv:
+        rc, out_txt, err_txt = _run_subprocess_interactive_guarded(
+            [str(a) for a in raw_argv],
+            shell=False,
+            cwd=resolved_cwd,
+            env=env,
+            timeout=timeout,
+        )
+    elif parsed_restricted_argv is not None:
+        rc, out_txt, err_txt = _run_subprocess_interactive_guarded(
+            parsed_restricted_argv,
+            shell=False,
+            cwd=resolved_cwd,
+            env=env,
+            timeout=timeout,
+        )
+    elif heredoc_match is not None:
+        rc, out_txt, err_txt = _run_subprocess_interactive_guarded(
+            [sys.executable, "-"],
+            shell=False,
+            cwd=resolved_cwd,
+            env=env,
+            timeout=timeout,
+            stdin_input=heredoc_match.group(2),
+        )
+    else:
+        rc, out_txt, err_txt = _run_subprocess_interactive_guarded(
+            command,
+            shell=True,
+            cwd=resolved_cwd,
+            env=env,
+            timeout=timeout,
+        )
 
     return {
         "command": command,
-        "return_code": int(proc.returncode),
-        "stdout": redact_secrets(_truncate_output(proc.stdout or "")),
-        "stderr": redact_secrets(_truncate_output(proc.stderr or "")),
+        "return_code": int(rc),
+        "stdout": redact_secrets(_truncate_output(out_txt)),
+        "stderr": redact_secrets(_truncate_output(err_txt)),
     }
+
+
+_INTERACTIVE_PROMPT_RE = re.compile(
+    r"(?:\(y/n\)|\[y/n\]|\(yes/no\)|\[yes/no\]|\by/n\b|press\s+any\s+key|are\s+you\s+sure|"
+    r"continue\?|proceed\?|confirm[^\n]*\?|password\s*:|passphrase\s*:|"
+    r"\benter\s+.{1,60}[:?]\s*$|\?[\s:>)\]]*$)",
+    re.IGNORECASE,
+)
+
+
+def _kill_process_tree(proc: subprocess.Popen) -> None:
+    if proc.poll() is not None:
+        return
+    if sys.platform == "win32":
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                capture_output=True,
+                timeout=5,
+                creationflags=0x08000000,
+            )
+        except Exception:
+            pass
+    try:
+        if proc.poll() is None:
+            proc.kill()
+    except Exception:
+        pass
+
+
+def _detect_interactive_prompt(stdout_text: str, stderr_text: str, idle_seconds: float) -> Optional[str]:
+    raw = stdout_text if stdout_text.strip() else stderr_text
+    if not raw or not raw.strip():
+        return None
+    ends_with_nl = raw.endswith(("\n", "\r"))
+    lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    if not lines:
+        return None
+    tail = lines[-1]
+    if idle_seconds >= 1.2 and _INTERACTIVE_PROMPT_RE.search(tail):
+        return tail
+    if (
+        idle_seconds >= 3.0
+        and not ends_with_nl
+        and 3 <= len(tail) <= 180
+        and tail.rstrip().endswith((":", "?", ">"))
+        and not any(tok in tail for tok in ("%", "|", "..."))
+    ):
+        return tail
+    return None
+
+
+def _run_subprocess_interactive_guarded(
+    cmd_or_argv: Any,
+    *,
+    shell: bool,
+    cwd: str,
+    env: dict[str, str],
+    timeout: float,
+    stdin_input: Optional[str] = None,
+) -> tuple[int, str, str]:
+    proc = subprocess.Popen(
+        cmd_or_argv,
+        shell=shell,
+        cwd=cwd,
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    if proc.stdin is not None and stdin_input is not None:
+        try:
+            proc.stdin.write(stdin_input.encode("utf-8"))
+            proc.stdin.flush()
+        except OSError:
+            pass
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+
+    out_buf = bytearray()
+    err_buf = bytearray()
+    buf_lock = threading.Lock()
+    last_activity = [time.monotonic()]
+
+    def _reader(pipe: Any, target: bytearray) -> None:
+        if pipe is None:
+            return
+        fd = pipe.fileno()
+        while True:
+            try:
+                chunk = os.read(fd, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            with buf_lock:
+                target.extend(chunk)
+                last_activity[0] = time.monotonic()
+
+    t_out = threading.Thread(target=_reader, args=(proc.stdout, out_buf), daemon=True)
+    t_err = threading.Thread(target=_reader, args=(proc.stderr, err_buf), daemon=True)
+    t_out.start()
+    t_err.start()
+
+    deadline = time.monotonic() + timeout
+    while True:
+        rc = proc.poll()
+        if rc is not None:
+            if proc.stdin is not None:
+                try:
+                    proc.stdin.close()
+                except OSError:
+                    pass
+            t_out.join(timeout=0.5)
+            t_err.join(timeout=0.5)
+            with buf_lock:
+                out_str = bytes(out_buf).decode("utf-8", errors="replace")
+                err_str = bytes(err_buf).decode("utf-8", errors="replace")
+            return int(rc), out_str, err_str
+
+        now = time.monotonic()
+        if now >= deadline:
+            _kill_process_tree(proc)
+            raise ToolError("timeout", f"Command timed out after {timeout:.1f}s", retryable=False)
+
+        if stdin_input is None:
+            with buf_lock:
+                idle_s = now - last_activity[0]
+                out_str = bytes(out_buf).decode("utf-8", errors="replace")
+                err_str = bytes(err_buf).decode("utf-8", errors="replace")
+            prompt_line = _detect_interactive_prompt(out_str, err_str, idle_s)
+            if prompt_line:
+                _kill_process_tree(proc)
+                for p in (proc.stdin, proc.stdout, proc.stderr):
+                    if p is not None:
+                        try:
+                            p.close()
+                        except OSError:
+                            pass
+                raise ToolError(
+                    "interactive_input_required",
+                    f"Command paused waiting for interactive user input: {prompt_line}",
+                    retryable=False,
+                    details={
+                        "prompt": prompt_line,
+                        "stdout": redact_secrets(_truncate_output(out_str)),
+                        "stderr": redact_secrets(_truncate_output(err_str)),
+                    },
+                )
+        time.sleep(0.05)
 
 
 def _get_adapter_singleton(
@@ -401,6 +614,12 @@ def reset_worker_adapters() -> None:
         _VISION_ADAPTER = None
         _CHECKPOINT_MANAGER = None
         _SYSTEM_ADAPTER = None
+    try:
+        from sunday_worker.stream_host import stop_stream_host_supervisor
+
+        stop_stream_host_supervisor()
+    except Exception:
+        pass
 
 
 _STEP_REF_RE = re.compile(r"^\{\{\$steps\.([A-Za-z0-9_\-]+)\.([A-Za-z0-9_.\-]+)\}\}$")
@@ -539,6 +758,8 @@ def execute(
     approved_roots: Sequence[str | Path] | None = None,
     staging_dir: str | Path | None = None,
     autonomy_mode: str = "restricted",
+    approval_receipt: Any = None,
+    protect_destructive: bool = False,
 ) -> dict[str, Any]:
     if tool_id == FIXTURE_TOOL:
         return {
@@ -562,11 +783,13 @@ def execute(
             dict(arguments or {}),
             approved_roots=approved_roots,
             autonomy_mode=autonomy_mode,
+            protect_destructive=protect_destructive,
+            approval_receipt=approval_receipt,
         )
     if tool_id in LocalFilesystemWorkerAdapter.SUPPORTED_TOOLS:
         return _get_adapter_singleton(
             "_FILES_ADAPTER", LocalFilesystemWorkerAdapter, approved_roots, staging_dir, autonomy_mode
-        ).execute(tool_id, dict(arguments or {}))
+        ).execute(tool_id, dict(arguments or {}), approval_receipt=approval_receipt)
     if tool_id in _CHECKPOINT_TOOL_SET:
         from sunday_worker.autonomy.checkpoints import WorkerCheckpointManager
 

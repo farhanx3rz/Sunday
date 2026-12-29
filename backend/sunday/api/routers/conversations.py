@@ -101,6 +101,74 @@ async def get_conversation_messages(
     }
 
 
+class ConversationRenameRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: str = Field(..., min_length=1, max_length=200)
+
+
+@router.patch("/conversations/{conversation_id}")
+async def rename_conversation(
+    conversation_id: str,
+    payload: ConversationRenameRequest,
+    auth: Any = Depends(require_auth),
+) -> Dict[str, Any]:
+    """Rename a caller-owned conversation."""
+    try:
+        uid = uuid.UUID(conversation_id)
+    except ValueError:
+        return JSONResponse(status_code=400, content={"error": "invalid_conversation_id"})
+
+    clean_title = payload.title.strip()
+    if not clean_title:
+        raise HTTPException(status_code=400, detail="Conversation title must not be empty.")
+
+    acc_uuid = runtime._account_id(auth)
+    factory = get_session_factory()
+    async with factory() as session:
+        conv = (
+            await session.execute(select(Conversation).where(Conversation.id == str(uid)))
+        ).scalar_one_or_none()
+        if conv is None or not _conversation_belongs_to_account(conv, acc_uuid):
+            return JSONResponse(status_code=404, content={"error": "conversation_not_found"})
+
+        conv.title = clean_title
+        await session.commit()
+        await session.refresh(conv)
+
+    return {
+        "id": str(conv.id),
+        "title": conv.title or "Sunday Conversation",
+        "created_at": conv.created_at.isoformat() if conv.created_at else None,
+        "updated_at": conv.updated_at.isoformat() if conv.updated_at else None,
+    }
+
+
+@router.delete("/conversations/{conversation_id}")
+async def delete_conversation(
+    conversation_id: str,
+    auth: Any = Depends(require_auth),
+) -> Dict[str, Any]:
+    """Delete a caller-owned conversation and cascade-delete its messages."""
+    try:
+        uid = uuid.UUID(conversation_id)
+    except ValueError:
+        return JSONResponse(status_code=400, content={"error": "invalid_conversation_id"})
+
+    acc_uuid = runtime._account_id(auth)
+    factory = get_session_factory()
+    async with factory() as session:
+        conv = (
+            await session.execute(select(Conversation).where(Conversation.id == str(uid)))
+        ).scalar_one_or_none()
+        if conv is None or not _conversation_belongs_to_account(conv, acc_uuid):
+            return JSONResponse(status_code=404, content={"error": "conversation_not_found"})
+
+        await session.delete(conv)
+        await session.commit()
+
+    return {"deleted": True, "conversation_id": str(uid)}
+
+
 class SessionIndexRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     session_id: str = Field(..., min_length=1, max_length=128)

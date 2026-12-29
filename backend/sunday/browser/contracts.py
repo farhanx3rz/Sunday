@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from enum import Enum
 from typing import Any, Dict, List, Literal, Optional
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class BrowserPersistenceMode(str, Enum):
@@ -54,6 +54,16 @@ class BrowserLocator(BaseModel):
     x: Optional[float] = Field(default=None, ge=0.0)
     y: Optional[float] = Field(default=None, ge=0.0)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce_string_locator(cls, raw: Any) -> Any:
+        if isinstance(raw, str):
+            val = raw.strip()
+            if not val:
+                return raw
+            return {"strategy": "css", "value": val[:512]}
+        return raw
+
 
 class ExpectedBrowserState(BaseModel):
     """Expected observable transition after a browser action (Stagehand-inspired observe-act-verify)."""
@@ -98,6 +108,7 @@ class BrowserElementMatch(BaseModel):
     is_visible: bool = True
     is_enabled: bool = True
     is_sensitive_input: bool = False
+    in_viewport: bool = True
 
 
 class BrowserTabInfo(BaseModel):
@@ -147,6 +158,8 @@ class BrowserOpenUrlOutput(BaseModel):
     status_code: Optional[int] = None
     redirect_chain: List[str] = Field(default_factory=list)
     tabs: List[BrowserTabInfo] = Field(default_factory=list)
+    site_adapter: Optional[Dict[str, Any]] = None
+    handoff: Optional[Dict[str, Any]] = None
     trust_level: Literal["untrusted_web_content"] = "untrusted_web_content"
     is_authority: bool = False
 
@@ -171,6 +184,8 @@ class BrowserNavigateOutput(BaseModel):
     state: ObservedPageState
     status_code: Optional[int] = None
     redirect_chain: List[str] = Field(default_factory=list)
+    site_adapter: Optional[Dict[str, Any]] = None
+    handoff: Optional[Dict[str, Any]] = None
     trust_level: Literal["untrusted_web_content"] = "untrusted_web_content"
     is_authority: bool = False
 
@@ -191,7 +206,9 @@ class BrowserPageSummaryOutput(BaseModel):
     visible_text: str
     headings: List[str] = Field(default_factory=list)
     interactive_elements: List[BrowserElementMatch] = Field(default_factory=list)
+    compact_elements: List[str] = Field(default_factory=list)
     hidden_injection_warnings: List[str] = Field(default_factory=list)
+    handoff: Optional[Dict[str, Any]] = None
     trust_level: Literal["untrusted_web_content"] = "untrusted_web_content"
     is_authority: bool = False
 
@@ -256,6 +273,9 @@ class BrowserClickOutput(BaseModel):
     verified: bool
     verification_details: str = ""
     tabs: List[BrowserTabInfo] = Field(default_factory=list)
+    recovered_via: Optional[str] = None
+    site_adapter: Optional[Dict[str, Any]] = None
+    handoff: Optional[Dict[str, Any]] = None
 
 
 class BrowserFillInput(BaseModel):
@@ -284,6 +304,7 @@ class BrowserFillOutput(BaseModel):
     redacted_value: str
     state: ObservedPageState
     verified: bool
+    handoff: Optional[Dict[str, Any]] = None
 
 
 class BrowserSelectOptionInput(BaseModel):
@@ -417,7 +438,8 @@ class BrowserExtractDataInput(BaseModel):
     tab_id: Optional[str] = Field(default=None, max_length=128)
     mode: Literal["tables", "links", "headings", "fields", "all"] = "all"
     field_selectors: Dict[str, str] = Field(default_factory=dict, max_length=32)
-    max_items: int = Field(default=100, ge=1, le=500)
+    max_items: int = Field(default=100, ge=1, le=2000)
+    max_pages: int = Field(default=1, ge=1, le=60)
 
 
 class BrowserExtractDataOutput(BaseModel):
@@ -430,6 +452,9 @@ class BrowserExtractDataOutput(BaseModel):
     links: List[Dict[str, str]] = Field(default_factory=list)
     headings: List[Dict[str, str]] = Field(default_factory=list)
     fields: Dict[str, str] = Field(default_factory=dict)
+    items: List[Dict[str, Any]] = Field(default_factory=list)
+    pagination: Optional[Dict[str, Any]] = None
+    pages_crawled: int = 1
     trust_level: Literal["untrusted_web_content"] = "untrusted_web_content"
     is_authority: bool = False
     untrusted_warnings: List[str] = Field(default_factory=list)

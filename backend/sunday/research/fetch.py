@@ -137,7 +137,7 @@ class ResearchFetcher:
         headers["Host"] = f"{orig_host}:{port}" if port else orig_host
         extensions: Optional[Dict[str, Any]] = None
         if (parsed.scheme or "").lower() == "https":
-            extensions = {"sni_hostname": orig_host.encode("ascii")}
+            extensions = {"sni_hostname": orig_host}
         return pinned_url, headers, extensions
 
     async def _fetch_http(self, url: str, *, budget: ResearchBudget) -> FetchResult:

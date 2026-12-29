@@ -368,14 +368,15 @@ class SelfModelGenerator:
         caps_out: List[CapabilityStateSummary] = []
         limitations: List[str] = []
 
+        resolved_event_repo = event_repo
         events_by_cap: Dict[str, List[Any]] = {}
         if account_id is not None or event_repo is not None:
             try:
                 from sunday.core.execution_events import get_execution_event_repository
 
-                repo = event_repo or get_execution_event_repository()
+                resolved_event_repo = event_repo or get_execution_event_repository()
                 since_dt = datetime.now(timezone.utc) - timedelta(days=30)
-                scoped_events = repo.query(
+                scoped_events = resolved_event_repo.query(
                     account_id=str(account_id) if account_id is not None else "default",
                     since=since_dt,
                     limit=500,
@@ -490,7 +491,7 @@ class SelfModelGenerator:
 
                 diag = SelfDiagnosticsEngine.diagnose(
                     self_model=model_obj,
-                    event_repo=event_repo,
+                    event_repo=resolved_event_repo,
                     account_id=acct_key,
                     experience_store=resolved_exp,
                     competence_model=competence_model,

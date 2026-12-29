@@ -219,6 +219,7 @@ export const NotchApp: React.FC = () => {
   const autoScrollTimerRef = useRef<number | null>(null)
   const scrollAdvanceInFlightRef = useRef(false)
   const eventsWsRef = useRef<WebSocket | null>(null)
+  const notchConversationIdRef = useRef<string | null>(null)
   const sendPromptRef = useRef<
     ((
       overrideText?: string,
@@ -228,6 +229,7 @@ export const NotchApp: React.FC = () => {
         forceFreshScreen?: boolean
         scrollContinuation?: boolean
         displayUserText?: string
+        fromVoice?: boolean
       },
     ) => Promise<void>) | null
   >(null)
@@ -810,6 +812,7 @@ export const NotchApp: React.FC = () => {
             includeScreen: true,
             forceFreshScreen: true,
             scrollContinuation: true,
+            fromVoice: true,
             displayUserText: 'Auto-scrolled to next section',
           },
         )
@@ -1325,6 +1328,7 @@ export const NotchApp: React.FC = () => {
                     includeScreen: true,
                     forceFreshScreen: true,
                     scrollContinuation: true,
+                    fromVoice: true,
                     displayUserText: 'Scrolled to next topic',
                   },
                 )
@@ -1448,6 +1452,7 @@ export const NotchApp: React.FC = () => {
         forceFreshScreen?: boolean
         scrollContinuation?: boolean
         displayUserText?: string
+        fromVoice?: boolean
       },
     ) => {
       const msg = (overrideText ?? inputText).trim()
@@ -1502,7 +1507,7 @@ export const NotchApp: React.FC = () => {
       const userId = `u-${Date.now()}`
       const assistantId = `a-${Date.now() + 1}`
 
-      const historyPayload = messages.slice(-8).map((m) => ({ role: m.role, content: m.text }))
+      const historyPayload = messages.slice(-16).map((m) => ({ role: m.role, content: m.text }))
 
       stickToBottomRef.current = true
       setMessages((prev) => [
@@ -1547,7 +1552,8 @@ export const NotchApp: React.FC = () => {
               message: msg,
               history: historyPayload,
               model: 'auto',
-              voice_mode: true,
+              voice_mode: Boolean(opts?.fromVoice),
+              ...(notchConversationIdRef.current ? { conversation_id: notchConversationIdRef.current } : {}),
               include_highlight: !opts?.scrollContinuation,
               include_screen_context: opts?.includeScreen ?? screenAware,
               enable_drawing: drawingEnabled,
@@ -1605,9 +1611,12 @@ export const NotchApp: React.FC = () => {
                 op?: Record<string, unknown>
                 task_id?: string
                 user_request?: string
+                conversation_id?: string
               }
               const isJsdomEnv = typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent)
-              if (ev.type === 'error') {
+              if (ev.type === 'route' && typeof ev.conversation_id === 'string' && ev.conversation_id.trim()) {
+                notchConversationIdRef.current = ev.conversation_id
+              } else if (ev.type === 'error') {
                 turnHadError = true
                 const errText = (ev.message || ev.error || 'Upstream model temporarily unavailable').trim()
                 updateAssistantText((prev) => (prev ? prev : errText))
@@ -1618,12 +1627,13 @@ export const NotchApp: React.FC = () => {
                 turnProducedContent = true
                 const lineNum = typeof ev.line === 'number' ? ev.line : ttsLineTotalRef.current
                 ttsLineTotalRef.current = Math.max(ttsLineTotalRef.current, lineNum + 1)
-                if ((turnDrew || drawingEnabled || !expandedRef.current) && !isJsdomEnv) {
+                const shouldSpeakTurn = Boolean(opts?.fromVoice) || turnDrew || !expandedRef.current
+                if (shouldSpeakTurn && !isJsdomEnv) {
                   queueSpeechSentence(ev.text, tok, lineNum, true)
                 } else {
                   emitCanvasTtsLine({ line: ev.line, text: ev.text })
                   emitCanvasSubtitle(ev.text, false)
-                  if ((turnDrew || !expandedRef.current) && !sfxMutedRef.current) {
+                  if (shouldSpeakTurn && !sfxMutedRef.current) {
                     setStatus('speaking')
                     setTemporaryCaption('Speaking', 4000)
                     queueSpeechSentence(ev.text, tok, lineNum, false)
@@ -1677,7 +1687,7 @@ export const NotchApp: React.FC = () => {
         }
         const isJsdomFlush = typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent)
         streamDoneForGenRef.current = myStreamSpeechGen
-        if (!isJsdomFlush && (turnDrew || drawingEnabled || !expandedRef.current)) {
+        if (!isJsdomFlush && (Boolean(opts?.fromVoice) || turnDrew || !expandedRef.current)) {
           audioChainRef.current = audioChainRef.current.then(() => {
             if (myStreamSpeechGen === speechGenRef.current) {
               emitCanvasTtsLine({ flush: true })

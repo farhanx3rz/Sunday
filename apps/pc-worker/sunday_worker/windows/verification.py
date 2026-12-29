@@ -11,6 +11,7 @@ from sunday.desktop.contracts import AutomationBackend, ControlInfo, DesktopStat
 from sunday_worker.security import get_windows_session_id, is_interactive_user_session
 
 from .application_profiles import resolve_application_profile
+from .probes import is_secure_desktop_active, probe_text_focus, query_cursor_shape
 from .uia import BackendFactory, com_initialized
 from .windows import Win32WindowDriver
 
@@ -72,6 +73,10 @@ def capture_window_state(
     ).encode("utf-8")
     state_hash = hashlib.sha256(sig).hexdigest()[:32]
 
+    cursor_shape = query_cursor_shape()
+    secure_active, _desk_name = is_secure_desktop_active()
+    text_focus = probe_text_focus(timeout_ms=80)
+
     snapshot = DesktopStateSnapshot(
         window=ident,
         foreground_hwnd=fg,
@@ -81,5 +86,8 @@ def capture_window_state(
         state_hash=state_hash,
         observed_at=datetime.now(timezone.utc).isoformat(),
         active_dialog_title=None,
+        cursor_shape=cursor_shape,
+        secure_desktop_active=secure_active,
+        text_focus=text_focus,
     )
     return snapshot, controls

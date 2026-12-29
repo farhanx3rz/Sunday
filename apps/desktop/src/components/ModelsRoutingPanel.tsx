@@ -36,6 +36,21 @@ interface ModelsRoutingPanelProps {
   onRunPreview: (prompt: string, category?: string) => void
   onOpenProviderModal?: () => void
   onToggleCatalogModel?: (modelId: string, enabled: boolean) => void
+  onConnectOnlineProvider?: (
+    providerId: string,
+    apiKey: string,
+    preferredModel?: string,
+    appendKey?: boolean,
+    baseUrl?: string,
+  ) => Promise<void>
+  onActivateOnlineProvider?: (
+    providerId: string,
+    preferredModel?: string,
+    keyId?: string,
+  ) => Promise<void>
+  onRemoveOnlineProvider?: (providerId: string, keyId?: string) => Promise<void>
+  onlineBusy?: boolean
+  onlineError?: string | null
 }
 
 export const ModelsRoutingPanel: React.FC<ModelsRoutingPanelProps> = ({
@@ -56,9 +71,19 @@ export const ModelsRoutingPanel: React.FC<ModelsRoutingPanelProps> = ({
   onRunPreview,
   onOpenProviderModal,
   onToggleCatalogModel,
+  onConnectOnlineProvider,
+  onActivateOnlineProvider,
+  onRemoveOnlineProvider,
+  onlineBusy = false,
+  onlineError = null,
 }) => {
   const [testPrompt, setTestPrompt] = useState('Analyze repository diagnostics and propose a safe patch')
   const [category, setCategory] = useState<string>('')
+  const [cardUrls, setCardUrls] = useState<Record<string, string>>({})
+  const [cardKeys, setCardKeys] = useState<Record<string, string>>({})
+  const [cardModels, setCardModels] = useState<Record<string, string>>({})
+  const [cardLocalError, setCardLocalError] = useState<string | null>(null)
+  const [busyProviderId, setBusyProviderId] = useState<string | null>(null)
 
   const handlePreviewSubmit = (e: React.FormEvent) => {
     e.preventDefault()
@@ -463,6 +488,189 @@ export const ModelsRoutingPanel: React.FC<ModelsRoutingPanelProps> = ({
           </div>
         </Card>
       </div>
+
+      {/* Online Providers Card (including My GPU) */}
+      {providerConfig?.providers && providerConfig.providers.length > 0 && (
+        <Card className="p-5 sm:p-6">
+          <div className="flex items-center justify-between gap-2 mb-4">
+            <div>
+              <h3 className="text-[14.5px] font-medium tracking-[-0.01em] text-foreground">
+                Online Providers
+              </h3>
+              <p className="text-[12.5px] text-muted-foreground mt-0.5">
+                Configure cloud &amp; private serverless GPU endpoints (encrypted at rest)
+              </p>
+            </div>
+            {onOpenProviderModal && (
+              <Button variant="secondary" size="sm" onClick={onOpenProviderModal} disabled={!authenticated}>
+                Open Provider Modal
+              </Button>
+            )}
+          </div>
+
+          {(cardLocalError || onlineError) && (
+            <p className="text-[12px] text-destructive mb-3 font-mono">{cardLocalError || onlineError}</p>
+          )}
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {providerConfig.providers.map((prov) => {
+              const needsUrl = prov.id === 'my_gpu' || Boolean(prov.requires_base_url)
+              const urlVal = cardUrls[prov.id] ?? prov.base_url ?? ''
+              const keyVal = cardKeys[prov.id] ?? ''
+              const modelVal = cardModels[prov.id] ?? prov.active_model ?? prov.models[0] ?? ''
+              const isPrimary = providerConfig.active_provider === prov.id
+              const isBusy = onlineBusy && busyProviderId === prov.id
+
+              return (
+                <div
+                  key={prov.id}
+                  data-testid={`online-provider-card-${prov.id}`}
+                  className={cn(
+                    'p-4 rounded-lg border bg-background flex flex-col gap-2.5',
+                    isPrimary ? 'border-white/[0.22]' : 'border-border',
+                  )}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[13.5px] font-medium text-foreground">{prov.name}</span>
+                        <Badge variant={prov.configured ? (isPrimary ? 'positive' : 'secondary') : 'outline'}>
+                          {prov.configured ? (isPrimary ? 'Primary' : 'Configured') : 'Unconfigured'}
+                        </Badge>
+                      </div>
+                      <div className="text-[11.5px] font-mono text-muted-foreground truncate mt-0.5">
+                        {prov.status_detail}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {prov.configured && onActivateOnlineProvider && (
+                        <Button
+                          size="sm"
+                          variant={isPrimary ? 'default' : 'secondary'}
+                          disabled={!authenticated || onlineBusy}
+                          onClick={async () => {
+                            setCardLocalError(null)
+                            setBusyProviderId(prov.id)
+                            try {
+                              await onActivateOnlineProvider(prov.id, modelVal || undefined)
+                            } finally {
+                              setBusyProviderId(null)
+                            }
+                          }}
+                        >
+                          {isPrimary ? 'Primary' : 'Use'}
+                        </Button>
+                      )}
+                      {prov.configured && onRemoveOnlineProvider && (
+                        <Button
+                          size="sm"
+                          variant="destructive"
+                          disabled={!authenticated || onlineBusy}
+                          onClick={async () => {
+                            setCardLocalError(null)
+                            setBusyProviderId(prov.id)
+                            try {
+                              await onRemoveOnlineProvider(prov.id)
+                            } finally {
+                              setBusyProviderId(null)
+                            }
+                          }}
+                        >
+                          Remove
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+
+                  {prov.models.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {prov.models.slice(0, 4).map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => {
+                            setCardModels((prev) => ({ ...prev, [prov.id]: m }))
+                            if (prov.configured && onActivateOnlineProvider) {
+                              void onActivateOnlineProvider(prov.id, m)
+                            }
+                          }}
+                          className={cn(
+                            'px-2 py-0.5 rounded border text-[11px] font-mono cursor-pointer transition-colors',
+                            modelVal === m
+                              ? 'border-white/[0.24] bg-secondary text-foreground'
+                              : 'border-border bg-sidebar text-muted-foreground hover:text-foreground',
+                          )}
+                        >
+                          {m}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {needsUrl && (
+                    <Input
+                      type="url"
+                      value={urlVal}
+                      onChange={(e) => {
+                        setCardUrls((prev) => ({ ...prev, [prov.id]: e.target.value }))
+                        setCardLocalError(null)
+                      }}
+                      placeholder="https://...modal.run"
+                      aria-label={`${prov.name} URL`}
+                      disabled={!authenticated || onlineBusy}
+                      className="font-mono text-[12px]"
+                    />
+                  )}
+
+                  <div className="flex gap-2">
+                    <Input
+                      type="password"
+                      value={keyVal}
+                      onChange={(e) => {
+                        setCardKeys((prev) => ({ ...prev, [prov.id]: e.target.value }))
+                        setCardLocalError(null)
+                      }}
+                      placeholder={prov.configured ? 'Update API key...' : 'Paste API key...'}
+                      aria-label={`${prov.name} API key`}
+                      disabled={!authenticated || onlineBusy}
+                      className="font-mono text-[12px]"
+                    />
+                    {onConnectOnlineProvider && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={!authenticated || onlineBusy || !keyVal.trim() || (needsUrl && !urlVal.trim())}
+                        onClick={async () => {
+                          setCardLocalError(null)
+                          if (needsUrl && !urlVal.trim().startsWith('https://')) {
+                            setCardLocalError('My GPU URL must start with https://')
+                            return
+                          }
+                          setBusyProviderId(prov.id)
+                          try {
+                            await onConnectOnlineProvider(
+                              prov.id,
+                              keyVal.trim(),
+                              modelVal || undefined,
+                              false,
+                              needsUrl ? urlVal.trim() : undefined,
+                            )
+                            setCardKeys((prev) => ({ ...prev, [prov.id]: '' }))
+                          } finally {
+                            setBusyProviderId(null)
+                          }
+                        }}
+                      >
+                        {isBusy ? (needsUrl ? 'Starting GPU…' : 'Connecting…') : 'Connect'}
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        </Card>
+      )}
     </div>
   )
 }

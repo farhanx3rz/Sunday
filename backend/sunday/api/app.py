@@ -201,6 +201,10 @@ async def lifespan(app: FastAPI):
                 gw._provider_selected_models["deepseek"] = saved_routing.deepseek_selected_model
                 if gw.credential_resolver.has_api_key("deepseek"):
                     gw.sync_deepseek_models(selected_model=saved_routing.deepseek_selected_model)
+            if getattr(saved_routing, "my_gpu_selected_model", None) and hasattr(gw, "_provider_selected_models"):
+                gw._provider_selected_models["my_gpu"] = saved_routing.my_gpu_selected_model
+                if gw.credential_resolver.has_api_key("my_gpu") and gw.credential_resolver.get_base_url("my_gpu"):
+                    gw.sync_my_gpu_models(selected_model=saved_routing.my_gpu_selected_model)
             for mid in saved_routing.disabled_models:
                 gw.catalog._disabled_models.add(mid)
                 gw.catalog.set_enabled(mid, False)
@@ -266,11 +270,18 @@ async def lifespan(app: FastAPI):
         await oc.worker.stop()
     except (RuntimeError, OSError) as exc:
         logger.warning("Worker shutdown error: %s", exc)
+    runtime.orchestrator = None
+    runtime._orchestrator_config = None
     for pending_id in list(runtime._pending_device_dispatches.keys()):
         runtime._pending_device_dispatch_owners.pop(pending_id, None)
         pfut = runtime._pending_device_dispatches.pop(pending_id, None)
         if pfut is not None and not pfut.done():
             pfut.set_exception(RuntimeError("Sunday API shutting down"))
+    for req_id in list(runtime._pending_stream_signals.keys()):
+        runtime._pending_stream_signal_owners.pop(req_id, None)
+        sfut = runtime._pending_stream_signals.pop(req_id, None)
+        if sfut is not None and not sfut.done():
+            sfut.set_exception(RuntimeError("Sunday API shutting down"))
     logger.info("Sunday API shutting down")
 
 
@@ -478,6 +489,7 @@ from sunday.api.routers.ota import (  # noqa: E402
 )
 from sunday.api.routers.schedules import router as _schedules_router  # noqa: E402
 from sunday.api.routers.skills import router as _skills_router  # noqa: E402
+from sunday.api.routers.stream import router as _stream_router  # noqa: E402
 from sunday.api.routers.system_modes import (  # noqa: E402
     _build_providers_config_status,
     _count_by_status,
@@ -511,6 +523,7 @@ app.include_router(_companion_router)
 app.include_router(_voice_router)
 app.include_router(_auth_router)
 app.include_router(_devices_router)
+app.include_router(_stream_router)
 app.include_router(_system_modes_router)
 app.include_router(_models_routing_router)
 app.include_router(_ota_router)
@@ -526,7 +539,8 @@ _COMPAT_FORWARD_TARGETS = {
             "_scheduler_session_factory", "_skill_service", "_skill_session_factory",
             "_ws_clients", "_ws_client_accounts", "_ws_lock", "_device_connections",
             "_device_environments", "_device_connections_lock", "_pending_device_dispatches",
-            "_pending_device_dispatch_owners", "_dispatch_task_map", "_MAIN_EVENT_LOOP",
+            "_pending_device_dispatch_owners", "_pending_stream_signals",
+            "_pending_stream_signal_owners", "_dispatch_task_map", "_MAIN_EVENT_LOOP",
             "_host_live_mic_lock", "_host_live_mic", "_UNREACHABLE_STREAM_TARGETS",
             "get_device_repository", "_account_id", "_strict_local_profile_rejection",
             "get_model_gateway", "get_whistle_service", "get_kokoro_service",

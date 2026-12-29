@@ -21,6 +21,7 @@ from sunday.device_protocol.contracts import (
     DeviceCapabilityReport,
     DeviceHello,
     DeviceHeartbeat,
+    DeviceStreamSignalReply,
     DeviceTaskAck,
     DeviceTaskProgress,
     DeviceTaskReject,
@@ -272,6 +273,17 @@ async def rotate_device_credential(device_id: str, auth: Any = Depends(require_s
         runtime._device_environments.pop(uid, None)
     if active_ws is not None:
         try:
+            await active_ws.send_text(json.dumps({
+                "message_type": "device.stream_signal",
+                "protocol_version": "1.0",
+                "request_id": str(uuid.uuid4()),
+                "device_id": str(uid),
+                "action": "stop",
+                "payload": {},
+            }))
+        except (WebSocketDisconnect, RuntimeError, OSError, ConnectionError):
+            pass
+        try:
             await active_ws.close(code=1008, reason="Device credential rotated")
         except (WebSocketDisconnect, RuntimeError, OSError, ConnectionError) as exc:
             logger.debug("Device socket close on credential rotate skipped: %s", exc)
@@ -293,6 +305,17 @@ async def revoke_registered_device(device_id: str, auth: Any = Depends(require_s
         active_ws = runtime._device_connections.pop(uid, None)
         runtime._device_environments.pop(uid, None)
     if active_ws is not None:
+        try:
+            await active_ws.send_text(json.dumps({
+                "message_type": "device.stream_signal",
+                "protocol_version": "1.0",
+                "request_id": str(uuid.uuid4()),
+                "device_id": str(uid),
+                "action": "stop",
+                "payload": {},
+            }))
+        except (WebSocketDisconnect, RuntimeError, OSError, ConnectionError):
+            pass
         try:
             await active_ws.close(code=1008, reason="Device revoked")
         except (WebSocketDisconnect, RuntimeError, OSError, ConnectionError) as exc:
@@ -781,6 +804,14 @@ async def device_connect(ws: WebSocket) -> None:
                 if ack.device_id != device_uuid:
                     raise ValueError("ack device binding rejected")
                 await runtime.get_device_repository().accept_ack(device, ack)
+            elif kind == "device.stream_signal_reply":
+                sig_reply = DeviceStreamSignalReply.model_validate(data)
+                if sig_reply.device_id != device_uuid:
+                    raise ValueError("stream signal reply device binding rejected")
+                runtime._pending_stream_signal_owners.pop(sig_reply.request_id, None)
+                sfut = runtime._pending_stream_signals.pop(sig_reply.request_id, None)
+                if sfut is not None and not sfut.done():
+                    sfut.set_result(sig_reply.model_dump(mode="json"))
             else:
                 raise ValueError(f"unsupported device message: {kind!r}")
     except WebSocketDisconnect:
@@ -801,6 +832,11 @@ async def device_connect(ws: WebSocket) -> None:
                 pfut = runtime._pending_device_dispatches.pop(disp_id, None)
                 if pfut is not None and not pfut.done():
                     pfut.set_exception(RuntimeError(f"Paired device '{device_uuid}' disconnected during execution"))
+            for req_id in [k for k, owner in list(runtime._pending_stream_signal_owners.items()) if owner == device_uuid]:
+                runtime._pending_stream_signal_owners.pop(req_id, None)
+                sfut = runtime._pending_stream_signals.pop(req_id, None)
+                if sfut is not None and not sfut.done():
+                    sfut.set_exception(RuntimeError(f"Paired device '{device_uuid}' disconnected during stream signaling"))
         if no_devices:
             from sunday.core.health_monitor import get_system_health_monitor
 

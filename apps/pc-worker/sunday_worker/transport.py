@@ -109,7 +109,7 @@ class WorkerTransport:
                                     raise transport_error[0]
                                 continue
                             parsed_msg = json.loads(message)
-                            if isinstance(parsed_msg, dict) and parsed_msg.get("message_type") == "device.task":
+                            if isinstance(parsed_msg, dict) and parsed_msg.get("message_type") in {"device.task", "device.stream_signal"}:
                                 task = asyncio.create_task(_dispatch_task(parsed_msg))
                                 pending_tasks.add(task)
                                 task.add_done_callback(pending_tasks.discard)

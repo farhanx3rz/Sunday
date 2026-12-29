@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -123,6 +123,8 @@ class CaptureRegionOutput(BaseModel):
     window_hwnd: Optional[int] = None
     redacted_regions_count: int = 0
     base64_png: Optional[str] = None
+    cursor_shape: str = "default"
+    capture_backend: str = "mss"
 
 
 class OcrScreenshotInput(BaseModel):
@@ -235,3 +237,4 @@ class ClickGroundedOutput(BaseModel):
     visual_changed: bool
     dhash_distance: int
     verified: bool
+    point_target: Optional[Dict[str, Any]] = None

@@ -16,6 +16,7 @@ uniform float uWarmth;
 uniform float uDanger;
 uniform float uTheme;
 uniform float uAutoMix;
+uniform float uAbliterated;
 uniform float uScanY;
 uniform float uScanAmt;
 uniform float uWaveR;
@@ -66,11 +67,41 @@ vec3 palette(float t) {
   return mix(dualCol, autoCol, uAutoMix);
 }
 
+vec3 abliteratedPalette(float t) {
+  t = clamp(t, 0.0, 1.0);
+  vec3 a = vec3(0.30, 0.012, 0.028);
+  vec3 b = vec3(0.96, 0.055, 0.095);
+  vec3 c = vec3(1.00, 0.20, 0.24);
+  vec3 d = vec3(1.00, 0.74, 0.76);
+  if (t < 0.42) return mix(a, b, t / 0.42);
+  else if (t < 0.82) return mix(b, c, (t - 0.42) / 0.40);
+  else return mix(c, d, (t - 0.82) / 0.18);
+}
+
+float ablitFlow(vec3 p, float seed) {
+  vec3 q = length(p) > 1e-4 ? normalize(p) * min(length(p), 1.4) : vec3(0.0, 1.0, 0.0);
+  float tm = uTime * 0.55 + uFlow * 0.22;
+  float w1 = sin(q.x * 2.6 + q.y * 2.1 - tm * 1.15 + seed * 1.4);
+  float w2 = cos(q.z * 2.4 - q.y * 1.9 + tm * 0.88 + sin(q.x * 1.8 + tm * 0.4));
+  float w3 = sin((q.x - q.z) * 1.9 + q.y * 2.8 + tm * 0.65);
+  float v = 0.50 + 0.26 * w1 + 0.16 * w2 + 0.10 * w3;
+  float lo = mix(0.26, 0.28, uAutoMix);
+  float hi = mix(0.50, 0.52, uAutoMix);
+  return smoothstep(lo, hi, v);
+}
+
+vec3 paletteFlow(float t, vec3 p, float seed) {
+  vec3 baseCol = palette(t);
+  if (uAbliterated <= 0.001) return baseCol;
+  return mix(baseCol, abliteratedPalette(t), ablitFlow(p, seed) * uAbliterated);
+}
+
 // Real application state grading: desaturate when offline, warning tint on errors.
 vec3 grade(vec3 col) {
   float g = dot(col, vec3(0.299, 0.587, 0.114));
   vec3 dualNeutral = mix(vec3(1.0, 0.93, 0.85), vec3(0.32, 0.62, 0.96), uTheme);
   vec3 neutralTint = mix(dualNeutral, vec3(0.96, 0.98, 1.0), uAutoMix);
+  neutralTint = mix(neutralTint, vec3(0.92, 0.36, 0.42), uAbliterated * 0.70);
   col = mix(vec3(g) * neutralTint, col, uWarmth);
   vec3 ember = vec3(col.r * 1.05 + g * 0.12, col.g * 0.32, col.b * 0.22);
   vec3 faultBlue = vec3(g * 0.88 + col.r * 0.35, col.g * 0.22, col.b * 0.35);
@@ -161,7 +192,7 @@ void main() {
   float act = 0.80 + 0.20 * districtWave + 0.08 * uBreath * (1.1 - r * 0.5) + 0.14 * uVoice * (0.5 + 0.5 * sin(uTime * 3.8 + aSeed * 19.0));
   float i = (aBright * k * act + scan * (0.28 + aBright * 1.35)) * wakeGate;
   float tone = uTone + aBright * 0.32 + (1.0 - abs(facing)) * 0.18 * uLimb + scan * 0.26 + uAwareness * 0.05;
-  vCol = grade(palette(tone)) * i * uIntensity * uEnergy;
+  vCol = grade(paletteFlow(tone, position, aSeed)) * i * uIntensity * uEnergy;
   gl_Position = projectionMatrix * mv;
 }
 `
@@ -195,7 +226,7 @@ void main() {
   float tw = 0.52 + 0.48 * pow(clamp(0.5 + 0.5 * sin(uTime * (0.34 + aSeed * 1.7) + aSeed * 90.0), 1e-4, 1.0), 2.8);
   float scan = scanTerm(wp.y) + waveTerm(position) + gazeTerm(wp.xyz);
   float i = (aBright * k * tw + scan * aBright * 1.65 + uHeartbeat * aBright * 0.22 * exp(-r * 2.2)) * wakeGate;
-  vCol = grade(palette(uTone + aBright * 0.35 + scan * 0.22 + uAwareness * 0.06)) * i * uIntensity * uEnergy;
+  vCol = grade(paletteFlow(uTone + aBright * 0.35 + scan * 0.22 + uAwareness * 0.06, position, aSeed)) * i * uIntensity * uEnergy;
   gl_PointSize = aSize * uPx * (6.5 / -mv.z) * (0.94 + 0.08 * scan + 0.06 * uHeartbeat);
   gl_Position = projectionMatrix * mv;
 }
@@ -244,7 +275,7 @@ void main() {
   float cd = (r - uCircR) * 8.0;
   float circBoost = 1.0 + exp(-(cd * cd)) * uCircAmt * 0.85 + uHeartbeat * 0.25 * exp(-r * 1.8);
   float i = fade * on * mix(0.32, 1.0, front) * circBoost * wakeGate;
-  vCol = grade(palette(0.86 + 0.08 * fade)) * i * uIntensity * uEnergy;
+  vCol = grade(paletteFlow(0.86 + 0.08 * fade, p, aIdx)) * i * uIntensity * uEnergy;
   gl_PointSize = uSize * uPx * (6.5 / -mv.z) * (0.62 + 0.42 * fade) * (0.95 + 0.15 * uHeartbeat) * on;
   gl_Position = projectionMatrix * mv;
 }
@@ -281,7 +312,7 @@ void main() {
   float blink = mix(1.0, 0.38 + 0.62 * smoothstep(0.15, 0.92, sin(uTime * (0.65 + s * 1.55) + s * 30.0 + uVoice * 2.2)), isLive);
   vScan = scanTerm(wp.y) + waveTerm(c) + gazeTerm(wp.xyz) * 0.6;
   float i = aBlock.x * limb * blink * wakeGate;
-  vCol = grade(palette(0.42 + aBlock.x * 0.38 + (1.0 - abs(facing)) * 0.16 + uAwareness * 0.05)) * i * uIntensity * uEnergy;
+  vCol = grade(paletteFlow(0.42 + aBlock.x * 0.38 + (1.0 - abs(facing)) * 0.16 + uAwareness * 0.05, c, s)) * i * uIntensity * uEnergy;
   vUv = uv;
   vBlock = aBlock;
   gl_Position = projectionMatrix * mv;
@@ -338,12 +369,14 @@ varying vec2 vUv;
 varying vec4 vGlass;
 varying float vI;
 varying float vY;
+varying vec3 vPos;
 void main() {
   float s = aGlass.y;
   // Independent gentle radial float so holographic plates breathe like living scales
   float radialFloat = 1.0 + 0.014 * sin(uTime * (0.48 + s * 0.55) + s * 25.0) + 0.008 * uBreath + 0.012 * uRelease;
   vec4 instPos = instanceMatrix * vec4(position, 1.0);
   instPos.xyz *= radialFloat;
+  vPos = (instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
   vec4 wp = modelMatrix * instPos;
   vec4 mv = viewMatrix * wp;
   vUv = uv;
@@ -362,6 +395,7 @@ varying vec2 vUv;
 varying vec4 vGlass;
 varying float vI;
 varying float vY;
+varying vec3 vPos;
 void main() {
   vec2 fw = max(fwidth(vUv), vec2(1e-4));
   vec2 e = min(vUv, 1.0 - vUv) / fw;
@@ -375,8 +409,9 @@ void main() {
   float wash = (0.055 + 0.055 * vUv.y) * (1.0 - vGlass.w);
   vec3 dualGlassTint = mix(vec3(1.0, 0.86, 0.68), vec3(0.66, 0.90, 1.0), uTheme);
   vec3 glassTint = mix(dualGlassTint, vec3(0.92, 0.96, 1.0), uAutoMix * 0.65);
+  glassTint = mix(glassTint, vec3(1.0, 0.48, 0.52), ablitFlow(vPos, vGlass.y) * uAbliterated);
   vec3 glass = glassTint * (wash + shimmer + lines);
-  vec3 rim = palette(0.74) * (edge * (0.88 + corner * 0.35) + top);
+  vec3 rim = paletteFlow(0.74, vPos, vGlass.y) * (edge * (0.88 + corner * 0.35) + top);
   vec3 col = grade(glass + rim) * vI;
   gl_FragColor = vec4(col, 1.0);
 }
@@ -391,10 +426,12 @@ varying vec2 vUv;
 varying float vFront;
 varying float vY;
 varying float vR;
+varying vec3 vWorldDir;
 void main() {
   vec4 wp = modelMatrix * vec4(position, 1.0);
   vec4 mv = viewMatrix * wp;
   vec3 c = (modelMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+  vWorldDir = wp.xyz - c;
   vec3 n = normalize(mat3(viewMatrix) * (wp.xyz - c + vec3(1e-5)));
   vFront = smoothstep(-0.45, 0.3, dot(n, normalize(-mv.xyz)));
   vUv = uv;
@@ -417,6 +454,7 @@ varying vec2 vUv;
 varying float vFront;
 varying float vY;
 varying float vR;
+varying vec3 vWorldDir;
 void main() {
   float u = vUv.x;
   float wakeGate = smoothstep(vR * 0.48 - 0.18, vR * 0.48 + 0.32, uWake);
@@ -434,7 +472,7 @@ void main() {
   float scan = exp(-d * d) * uScanAmt + exp(-(rWaveD * rWaveD)) * uWaveAmt + exp(-(circD * circD)) * uCircAmt * 0.75;
   float heartGlow = uHeartbeat * 0.32 * exp(-vR * 3.2);
   float i = tail * ends * flow * across * mix(uBackDim, 1.0, vFront) * (1.0 + scan * 0.85 + heartGlow) * wakeGate;
-  vec3 col = grade(palette(uTone + tail * 0.08 + streak * uFlowAmt * 0.12 + heartGlow * 0.1)) * i * uIntensity * uEnergy;
+  vec3 col = grade(paletteFlow(uTone + tail * 0.08 + streak * uFlowAmt * 0.12 + heartGlow * 0.1, vWorldDir, uTone)) * i * uIntensity * uEnergy;
   gl_FragColor = vec4(col, 1.0);
 }
 `
@@ -481,12 +519,15 @@ void main() {
   float shellR2 = 0.195 + 0.015 * uBreath - 0.006 * cos(uTime * 1.4 - a * 4.0);
   float shellD2 = (r - shellR2) / 0.024;
   float shell2 = exp(-(shellD2 * shellD2)) * (0.09 + uFocus * 0.06 + uAwareness * 0.05);
+  vec3 nucP = vec3(vP.x * 1.4, vP.y * 1.4, sin(uTime * 0.45 + a) * 0.45);
+  float nucFlow = ablitFlow(nucP, a * 0.15) * uAbliterated;
   vec3 dualHot = mix(vec3(1.0, 0.95, 0.84), vec3(0.84, 0.96, 1.0), uTheme);
   vec3 hotTint = mix(dualHot, vec3(1.0, 1.0, 1.0), uAutoMix);
-  vec3 innerTint = mix(palette(0.82), vec3(1.0, 0.46, 0.08), uAutoMix);
-  vec3 bodyTint = mix(palette(0.52), vec3(0.14, 0.72, 1.0), uAutoMix);
-  vec3 shell1Tint = mix(palette(0.76), vec3(1.0, 0.46, 0.08), uAutoMix);
-  vec3 shell2Tint = mix(palette(0.64), vec3(0.14, 0.72, 1.0), uAutoMix);
+  hotTint = mix(hotTint, vec3(1.0, 0.82, 0.84), nucFlow);
+  vec3 innerTint = mix(paletteFlow(0.82, nucP, 0.1), mix(vec3(1.0, 0.46, 0.08), abliteratedPalette(0.82), nucFlow), uAutoMix);
+  vec3 bodyTint = mix(paletteFlow(0.52, nucP, 0.3), mix(vec3(0.14, 0.72, 1.0), abliteratedPalette(0.52), nucFlow), uAutoMix);
+  vec3 shell1Tint = mix(paletteFlow(0.76, nucP, 0.5), mix(vec3(1.0, 0.46, 0.08), abliteratedPalette(0.76), nucFlow), uAutoMix);
+  vec3 shell2Tint = mix(paletteFlow(0.64, -nucP, 0.7), mix(vec3(0.14, 0.72, 1.0), abliteratedPalette(0.64), ablitFlow(-nucP, 0.7) * uAbliterated), uAutoMix);
   vec3 col = hotTint * hot
     + innerTint * inner
     + bodyTint * (body + ray)
@@ -511,7 +552,7 @@ void main() {
   float cd = (r * 1.25 - uCircR) * 4.5;
   float circHalo = exp(-(cd * cd)) * uCircAmt * 0.18;
   h = (h + circHalo) * smoothstep(1.0, 0.58, r) * smoothstep(0.0, 0.55, uWake);
-  gl_FragColor = vec4(grade(palette(0.34 + 0.06 * uAwareness)) * h * uAmount * uEnergy, 1.0);
+  gl_FragColor = vec4(grade(paletteFlow(0.34 + 0.06 * uAwareness, vec3(vP.x, vP.y, 0.35), 0.25)) * h * uAmount * uEnergy, 1.0);
 }
 `
 
@@ -581,7 +622,7 @@ void main() {
   v *= smoothstep(1.95, 1.6, r);
 
   float tone = 0.45 + 0.4 * exp(-r * 2.0) + 0.08 * searchSweep;
-  gl_FragColor = vec4(grade(palette(tone)) * v * uIntensity * uEnergy, 1.0);
+  gl_FragColor = vec4(grade(paletteFlow(tone, vec3(vP.x * 0.75, -0.4, vP.y * 0.75), 0.35)) * v * uIntensity * uEnergy, 1.0);
 }
 `
 
@@ -611,7 +652,9 @@ void main() {
   float packet = exp(-pow((y - fract(uTime * 0.65)) * 5.5, 2.0)) * (0.28 + 0.35 * uHeartbeat);
   float fall = pow(clamp(1.0 - y, 1e-4, 1.0), 1.8) * smoothstep(0.0, 0.04, y);
   float v = fall * (0.26 + 0.82 * fil * (0.5 + 0.5 * rise) + packet) * pow(clamp(vFacing, 1e-4, 1.0), 1.4) * smoothstep(0.05, 0.7, uWake);
-  gl_FragColor = vec4(grade(palette(0.7 + packet * 0.15)) * v * uIntensity * uEnergy, 1.0);
+  float beamA = vUv.x * 6.28318;
+  vec3 beamP = vec3(cos(beamA), y * 1.4 - 0.7, sin(beamA));
+  gl_FragColor = vec4(grade(paletteFlow(0.7 + packet * 0.15, beamP, 0.5)) * v * uIntensity * uEnergy, 1.0);
 }
 `
 
@@ -643,7 +686,7 @@ void main() {
   vSoft = defocus;
   float tw = 0.58 + 0.42 * sin(uTime * (0.55 + aSeed * 1.1) + aSeed * 70.0);
   float wakeGate = smoothstep(0.15, 0.9, uWake);
-  vCol = grade(palette(0.45 + aSeed * 0.32 + uAwareness * 0.06)) * aSize * tw * uIntensity * uEnergy * mix(1.0, 0.35, defocus) * wakeGate;
+  vCol = grade(paletteFlow(0.45 + aSeed * 0.32 + uAwareness * 0.06, p * 0.5, aSeed)) * aSize * tw * uIntensity * uEnergy * mix(1.0, 0.35, defocus) * wakeGate;
   gl_PointSize = (1.2 + aSize * 2.0 + defocus * 9.0 * aSize) * uPx * (6.5 / dist);
   gl_Position = projectionMatrix * mv;
 }
@@ -672,11 +715,13 @@ uniform float uHi;
 uniform float uIntensity;
 varying float vHi;
 varying float vFront;
+varying vec3 vPos;
 void main() {
   vec4 mv = modelViewMatrix * vec4(position, 1.0);
   vec3 n = normalize(mat3(modelViewMatrix) * normalize(position));
   vFront = smoothstep(-0.15, 0.3, dot(n, normalize(-mv.xyz)));
   vHi = 1.0 - step(0.5, abs(aIdx - uHi));
+  vPos = position;
   gl_PointSize = (18.0 + vHi * 10.0) * uPx * (6.5 / -mv.z);
   gl_Position = projectionMatrix * mv;
 }
@@ -687,6 +732,7 @@ ${COMMON}
 uniform float uIntensity;
 varying float vHi;
 varying float vFront;
+varying vec3 vPos;
 void main() {
   vec2 p = gl_PointCoord * 2.0 - 1.0;
   float r = length(p);
@@ -699,7 +745,7 @@ void main() {
   float pip = exp(-r * r * 60.0) * 1.4;
   float glow = exp(-r * r * 6.0) * 0.12 * (1.0 + vHi * 2.0);
   float i = (ring * (0.55 + vHi * 0.9) + pip + glow) * mix(0.18, 1.0, vFront);
-  gl_FragColor = vec4(grade(palette(0.8 + vHi * 0.12)) * i * uIntensity * clamp(uEnergy, 0.2, 1.0), 1.0);
+  gl_FragColor = vec4(grade(paletteFlow(0.8 + vHi * 0.12, vPos, 0.6)) * i * uIntensity * clamp(uEnergy, 0.2, 1.0), 1.0);
 }
 `
 
@@ -735,7 +781,7 @@ void main() {
   float wakeGate = smoothstep(0.4, 1.0, uWake);
   float i = fire * env * mix(0.22, 1.0, front) * wakeGate;
   vFlash = env;
-  vCol = grade(palette(0.86 + 0.12 * env)) * i * uIntensity * uEnergy;
+  vCol = grade(paletteFlow(0.86 + 0.12 * env, p, aSeed)) * i * uIntensity * uEnergy;
   gl_PointSize = (4.0 + 14.0 * env) * uPx * (6.5 / -mv.z) * fire;
   gl_Position = projectionMatrix * mv;
 }
@@ -781,7 +827,7 @@ void main() {
   float front = smoothstep(-0.3, 0.3, dot(n, normalize(-mv.xyz)));
   float wakeGate = smoothstep(0.4, 1.0, uWake);
   float i = fire * trail * alive * flick * mix(0.2, 1.0, front) * wakeGate;
-  vCol = grade(palette(0.8 + 0.16 * trail)) * i * uIntensity * uEnergy;
+  vCol = grade(paletteFlow(0.8 + 0.16 * trail, position, aSeed)) * i * uIntensity * uEnergy;
   gl_Position = projectionMatrix * mv;
 }
 `

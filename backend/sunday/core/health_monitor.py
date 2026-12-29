@@ -371,6 +371,124 @@ class SystemHealthMonitor:
 
         return dict(self._dependency_states)
 
+    async def run_canary_checks(
+        self,
+        *,
+        model_gateway: Optional[Any] = None,
+        session_factory: Optional[Any] = None,
+        device_repo: Optional[Any] = None,
+        account_id: Optional[Any] = None,
+        capability_registry: Optional[CapabilityRegistry] = None,
+        event_publisher: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """Run bounded, read-only smoke probes for core capabilities and publish verification events."""
+        now = datetime.now(timezone.utc)
+        probes: list[Dict[str, Any]] = []
+
+        async def _probe_memory() -> tuple[bool, str]:
+            if session_factory is None:
+                return False, "No SQL session factory configured"
+            from sqlalchemy import text
+
+            async def _ping() -> None:
+                async with session_factory() as session:
+                    await session.execute(text("SELECT 1"))
+
+            await asyncio.wait_for(_ping(), timeout=self.check_timeout)
+            return True, "SQL memory round-trip succeeded"
+
+        async def _probe_model_routing() -> tuple[bool, str]:
+            if model_gateway is None or not hasattr(model_gateway, "catalog"):
+                return False, "ModelGateway unavailable"
+            enabled = [
+                m for m in model_gateway.catalog.list()
+                if getattr(m, "enabled", True) and getattr(m, "id", "") != "ollama:default"
+            ]
+            if not enabled:
+                return False, "No enabled local or cloud models discovered"
+            return True, f"{len(enabled)} enabled model(s) available"
+
+        async def _probe_pc_worker() -> tuple[bool, str]:
+            snap = await self.check_all(
+                force=True,
+                model_gateway=model_gateway,
+                session_factory=session_factory,
+                device_repo=device_repo,
+                account_id=account_id,
+                capability_registry=capability_registry,
+            )
+            pw = snap.get("pc_worker", {})
+            return bool(pw.get("healthy")), str(pw.get("detail") or pw.get("status") or "unknown")
+
+        async def _probe_host_awareness() -> tuple[bool, str]:
+            from sunday.core.system_profile import get_system_profiler
+
+            prof = await asyncio.wait_for(
+                asyncio.to_thread(get_system_profiler().get_profile),
+                timeout=self.check_timeout,
+            )
+            if getattr(prof, "os_name", None) and getattr(prof, "cpu_name", None):
+                return True, f"{prof.os_name} | {prof.cpu_name}"
+            return False, "Host profile incomplete"
+
+        probe_specs = (
+            ("memory.long_term", "memory", _probe_memory),
+            ("intelligence.model_routing", "local_inference", _probe_model_routing),
+            ("browser.automation", "browser_runtime", _probe_pc_worker),
+            ("system.host_awareness", None, _probe_host_awareness),
+        )
+
+        acct_str = str(account_id) if account_id is not None else "default"
+        for cap_id, dep_id, fn in probe_specs:
+            t0 = asyncio.get_running_loop().time()
+            try:
+                ok, detail = await fn()
+            except Exception as exc:
+                ok, detail = False, str(exc)[:160]
+            dur_ms = round((asyncio.get_running_loop().time() - t0) * 1000.0, 2)
+            if dep_id is not None:
+                self.record_passive_signal(dep_id, healthy=ok, detail=detail)
+            probes.append(
+                {
+                    "capability_id": cap_id,
+                    "healthy": ok,
+                    "detail": detail,
+                    "duration_ms": dur_ms,
+                }
+            )
+            if event_publisher is not None:
+                try:
+                    from sunday.cognition.outcome_verifier import VerificationStatus
+                    from sunday.core.execution_events import ExecutionEvent, ExecutionStatus, FailureCategory
+
+                    ev = ExecutionEvent(
+                        account_id=acct_str,
+                        task_id=f"canary-{now.strftime('%Y%m%d%H%M%S')}",
+                        invocation_id=f"canary-{cap_id}-{uuid.uuid4().hex[:8]}",
+                        capability_id=cap_id,
+                        tool_id=f"canary.{cap_id}",
+                        execution_status=ExecutionStatus.COMPLETED if ok else ExecutionStatus.FAILED,
+                        verification_status=VerificationStatus.PASSED if ok else VerificationStatus.FAILED,
+                        failure_category=FailureCategory.NONE if ok else FailureCategory.TOOL_ERROR,
+                        duration_ms=dur_ms,
+                        evidence_references=[detail[:160]],
+                        source_component="canary_probe",
+                    )
+                    event_publisher.publish(ev)
+                except Exception as pub_exc:
+                    logger.debug("Canary event publish skipped for %s: %s", cap_id, pub_exc)
+
+        if capability_registry is not None:
+            self.sync_registry(capability_registry)
+
+        passed = sum(1 for p in probes if p["healthy"])
+        return {
+            "checked_at": now.isoformat(),
+            "passed": passed,
+            "failed": len(probes) - passed,
+            "probes": probes,
+        }
+
     def sync_registry(self, registry: CapabilityRegistry) -> None:
         """Propagate dependency health states into registered capabilities."""
         for cap in registry.list_all():

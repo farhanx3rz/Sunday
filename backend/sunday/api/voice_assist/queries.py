@@ -33,10 +33,10 @@ _SCREEN_QUERY_RE = re.compile(
 
 _DRAW_QUERY_RE = re.compile(
     r"\b(?:"
-    r"draw|sketch|illustrate|diagram|flowchart|wireframe|annotate|visualize|visualise|"
+    r"draw|sketch|illustrate|diagram|flowchart|wireframe|annotate|visualize|visualise|visually|"
     r"show\s+(?:me|how)|circle\s+(?:it|this|that|the)|underline|point\s+(?:to|at)|put\s+a\s+sticky|sticky\s+note|"
     r"3d\s+(?:model|diagram|shape|view|object|scene)|"
-    r"explain|how\s+does|how\s+do|walk\s+me\s+through|break\s+down|compare|difference\s+between|teach\s+me|help\s+me\s+understand|why\s+does|what\s+happens\s+when|"
+    r"walk\s+me\s+through|"
     r"what\s+is\s+this|(?:on\s+)?my\s+screen|summarize\s+this|"
     r"clear\s+(?:the\s+)?(?:screen|canvas|drawings?|annotations?)"
     r")\b",
@@ -125,15 +125,28 @@ async def answer_conversational_query(
     )
     history_block = format_rolling_history(rolling_history)
     draw_section = build_voice_draw_instruction(query=query, canvas_state=ctx.canvas_state) if wants_draw else ""
-    conv_prompt = (
-        "You are Sunday, the user's living, natural, and intelligent personal voice assistant.\n"
-        "You remember who the user is from Central Memory and carry natural multi-turn conversations.\n"
-        "Respond directly to what the user said in 1-3 warm, crisp spoken sentences suitable for text-to-speech.\n"
-        "Do NOT use markdown, bullet points, or emojis, and do NOT mention or describe the user's screen "
-        "unless the user explicitly asked about what is on their screen.\n"
+    system_msg = (
+        "You are Sunday, a warm, natural, sharp, and genuinely helpful personal voice companion.\n"
+        "Talk like a thoughtful collaborator — natural, clear, and engaging, never stiff or robotic.\n"
+        "Match your length naturally to the question: quick questions and casual banter get crisp, effortless replies, "
+        "while deeper questions get a clear, well-paced spoken explanation.\n"
+        "Speak naturally for text-to-speech with zero markdown, zero bullet points, and zero emojis, "
+        "and do NOT mention or describe the user's screen unless they explicitly asked about what is on their screen.\n"
         f"{draw_section}"
+        f"{memory_block}"
+    ).strip()
+    conv_messages: List[Dict[str, str]] = [{"role": "system", "content": system_msg}]
+    for h_turn in rolling_history[-12:]:
+        u_txt = str(h_turn.get("user") or "").strip()
+        a_txt = str(h_turn.get("assistant") or "").strip()
+        if u_txt:
+            conv_messages.append({"role": "user", "content": u_txt})
+        if a_txt:
+            conv_messages.append({"role": "assistant", "content": a_txt})
+    conv_messages.append({"role": "user", "content": query})
+    conv_prompt = (
+        f"{system_msg}\n"
         f"{history_block}"
-        f"{memory_block}\n"
         f"User: {query}\nSunday:"
     )
     reply_text = ""
@@ -147,7 +160,9 @@ async def answer_conversational_query(
             kwargs: Dict[str, Any] = {
                 "provider": "auto",
                 "operating_mode": mode_val,
-                "max_tokens": 3600 if wants_draw else 180,
+                "max_tokens": 3600 if wants_draw else 450,
+                "temperature": 0.35 if wants_draw else 0.65,
+                "messages": conv_messages,
                 "think": False,
             }
             if mode_val == "local":

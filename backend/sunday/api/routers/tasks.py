@@ -161,6 +161,8 @@ async def list_tasks(auth: Any = Depends(require_auth)) -> Dict[str, Any]:
 
     acc_uuid = runtime._account_id(auth)
     oc = runtime.get_orchestrator()
+    if hasattr(oc, "reconcile_orphaned_tasks"):
+        await oc.reconcile_orphaned_tasks()
     tasks = [t for t in await oc.list() if _task_belongs_to_account(t, acc_uuid)]
     return {"tasks": [runtime._task_to_dict(t) for t in tasks]}
 
@@ -257,6 +259,7 @@ async def delete_task(task_id: str, auth: Any = Depends(require_auth)) -> Dict[s
 
 @router.post("/tasks/{task_id}/cancel")
 async def cancel_task(task_id: str, auth: Any = Depends(require_auth)) -> Dict[str, Any]:
+    from sunday.core.persistence import ConcurrencyError
 
     acc_uuid = runtime._account_id(auth)
     try:
@@ -271,6 +274,12 @@ async def cancel_task(task_id: str, auth: Any = Depends(require_auth)) -> Dict[s
         task = await oc.cancel(uid)
     except KeyError:
         return JSONResponse(status_code=404, content={"error": "task not found"})
+    except ConcurrencyError as exc:
+        if hasattr(oc.task_manager, "sync_from_store"):
+            synced = await oc.task_manager.sync_from_store(uid)
+            if synced is not None:
+                return runtime._task_to_dict(synced)
+        return JSONResponse(status_code=409, content={"error": str(exc)})
     except ValueError as exc:
         return JSONResponse(status_code=400, content={"error": str(exc)})
     return runtime._task_to_dict(task)
@@ -278,6 +287,7 @@ async def cancel_task(task_id: str, auth: Any = Depends(require_auth)) -> Dict[s
 
 @router.post("/tasks/{task_id}/pause")
 async def pause_task(task_id: str, auth: Any = Depends(require_auth)) -> Dict[str, Any]:
+    from sunday.core.persistence import ConcurrencyError
 
     acc_uuid = runtime._account_id(auth)
     try:
@@ -292,6 +302,8 @@ async def pause_task(task_id: str, auth: Any = Depends(require_auth)) -> Dict[st
         task = await oc.pause(uid)
     except KeyError:
         return JSONResponse(status_code=404, content={"error": "task not found"})
+    except ConcurrencyError as exc:
+        return JSONResponse(status_code=409, content={"error": str(exc)})
     except ValueError as exc:
         return JSONResponse(status_code=400, content={"error": str(exc)})
     return runtime._task_to_dict(task)

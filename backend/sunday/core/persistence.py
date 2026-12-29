@@ -531,6 +531,20 @@ class AsyncTaskManager:
             )
             return task
 
+    async def sync_from_store(self, task_id: UUID) -> Optional[Task]:
+        """Refresh a single task in memory from the authoritative TaskStore."""
+        async with self._async_lock:
+            fresh = await self.store.get(task_id)
+            if fresh is None:
+                return None
+            existing = self._logic.get(task_id)
+            if existing is not None and isinstance(getattr(existing, "metadata", None), dict):
+                if existing.metadata.get("prior_session"):
+                    fresh.metadata["prior_session"] = True
+            with self._logic._lock:
+                self._logic._tasks[task_id] = fresh
+            return fresh
+
     async def update_status(self, task_id: UUID, status: TaskStatus) -> Task:
         async with self._async_lock:
             old_task = self._logic.get(task_id)
@@ -557,6 +571,35 @@ class AsyncTaskManager:
                     event_type.value if hasattr(event_type, "value") else str(event_type),
                     payload,
                 )
+            except ConcurrencyError:
+                fresh = await self.store.get(task_id)
+                if fresh is None:
+                    with self._logic._lock:
+                        self._logic._tasks[task_id] = old_task_copy
+                    raise
+                if isinstance(getattr(old_task_copy, "metadata", None), dict) and old_task_copy.metadata.get("prior_session"):
+                    fresh.metadata["prior_session"] = True
+                with self._logic._lock:
+                    self._logic._tasks[task_id] = fresh
+                terminal_states = {TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED}
+                if fresh.status == status or (status == TaskStatus.CANCELLED and fresh.status in terminal_states):
+                    return fresh
+                allowed = InMemoryTaskManager.VALID_TRANSITIONS.get(fresh.status, [])
+                if status not in allowed:
+                    raise
+                fresh_copy = fresh.model_copy(deep=True)
+                retried = self._logic.update_status(task_id, status)
+                try:
+                    await self.store.save_with_event(
+                        retried,
+                        event_type.value if hasattr(event_type, "value") else str(event_type),
+                        payload,
+                    )
+                    task = retried
+                except Exception:
+                    with self._logic._lock:
+                        self._logic._tasks[task_id] = fresh_copy
+                    raise
             except Exception:
                 # Failed persistence does not leave misleading in-memory task state
                 with self._logic._lock:
@@ -588,6 +631,32 @@ class AsyncTaskManager:
                     EventType.TASK_PROGRESS.value,
                     payload,
                 )
+            except ConcurrencyError:
+                fresh = await self.store.get(task_id)
+                if fresh is None:
+                    with self._logic._lock:
+                        self._logic._tasks[task_id] = old_task_copy
+                    raise
+                if isinstance(getattr(old_task_copy, "metadata", None), dict) and old_task_copy.metadata.get("prior_session"):
+                    fresh.metadata["prior_session"] = True
+                with self._logic._lock:
+                    self._logic._tasks[task_id] = fresh
+                terminal_states = {TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED}
+                if fresh.status in terminal_states and set(payload_dict.keys()).issubset({"cancelled", "status"}):
+                    return fresh
+                fresh_copy = fresh.model_copy(deep=True)
+                retried = self._logic.update(task_id, update)
+                try:
+                    await self.store.save_with_event(
+                        retried,
+                        EventType.TASK_PROGRESS.value,
+                        payload,
+                    )
+                    task = retried
+                except Exception:
+                    with self._logic._lock:
+                        self._logic._tasks[task_id] = fresh_copy
+                    raise
             except Exception:
                 with self._logic._lock:
                     self._logic._tasks[task_id] = old_task_copy

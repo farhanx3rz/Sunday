@@ -643,10 +643,10 @@ describe('Sunday Mobile Phases C, D & E — Dashboard, Tasks, Devices & Hash App
       expect(batchPayload).not.toBeNull()
     })
 
-    // Go to Settings -> verify v1.1.4 & Emergency Kill-Switch preview + engage
+    // Go to Settings -> verify app version & Emergency Kill-Switch preview + engage
     await user.click(screen.getByRole('button', { name: 'Settings' }))
     await waitFor(() => {
-      expect(screen.getByText('v1.1.4')).toBeInTheDocument()
+      expect(screen.getByText(/^v\d+\.\d+\.\d+$/)).toBeInTheDocument()
     })
     await user.click(screen.getByRole('button', { name: 'Kill-Switch' }))
     await waitFor(() => {
@@ -725,6 +725,103 @@ describe('Sunday Mobile Phases C, D & E — Dashboard, Tasks, Devices & Hash App
       expect(screen.getByText('worker.batch')).toBeInTheDocument()
       expect(screen.getByText('windows.registry')).toBeInTheDocument()
       expect(screen.getByText('terminal.exec')).toBeInTheDocument()
+    })
+  })
+
+  it('marks CoreSphere as abliterated when an abliterated model is active in online and auto modes', async () => {
+    window.sessionStorage.setItem('sunday_mobile_token', 'tok_ablit_1')
+    window.sessionStorage.setItem('sunday_mobile_token_name', 'Mobile')
+
+    class MockWebSocket {
+      static OPEN = 1
+      readyState = MockWebSocket.OPEN
+      onopen: ((ev: Event) => void) | null = null
+      onmessage: ((ev: MessageEvent) => void) | null = null
+      onerror: ((ev: Event) => void) | null = null
+      onclose: ((ev: CloseEvent) => void) | null = null
+      constructor() {
+        queueMicrotask(() => this.onopen?.(new Event('open')))
+      }
+      close() {}
+      send() {}
+    }
+    vi.stubGlobal('WebSocket', MockWebSocket)
+
+    let currentMode: 'local' | 'online' | 'auto' = 'local'
+    const modeRouting = {
+      local: { provider: 'ollama', model: 'qwen3.5-9b:latest' },
+      online: { provider: 'my_gpu', model: 'brutal-ai/qwen3.8-27b-abliterated:q4km' },
+      auto: { provider: 'my_gpu', model: 'brutal-ai/qwen3.8-27b-abliterated:q4km' },
+    }
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url.endsWith('/auth/validate')) {
+        return new Response(JSON.stringify({ valid: true, name: 'Mobile', scope: 'mobile' }), { status: 200 })
+      }
+      if (url.endsWith('/system/modes') && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body || '{}')) as { mode?: 'local' | 'online' | 'auto' }
+        if (body.mode) currentMode = body.mode
+        return new Response(
+          JSON.stringify({
+            mode: currentMode,
+            autonomy_mode: 'restricted',
+            offline_lock: 'unlocked',
+            active_provider: modeRouting[currentMode].provider,
+            active_model: modeRouting[currentMode].model,
+            mode_routing: modeRouting,
+          }),
+          { status: 200 },
+        )
+      }
+      if (url.endsWith('/system/status')) {
+        return new Response(
+          JSON.stringify({
+            mode: currentMode,
+            autonomy_mode: 'restricted',
+            offline_lock: 'unlocked',
+            online_ready: true,
+            active_provider: modeRouting[currentMode].provider,
+            active_model: modeRouting[currentMode].model,
+            mode_routing: modeRouting,
+            tasks: { total: 0, running: 0, by_status: {} },
+          }),
+          { status: 200 },
+        )
+      }
+      if (url.endsWith('/tasks')) {
+        return new Response(JSON.stringify({ tasks: [] }), { status: 200 })
+      }
+      if (url.endsWith('/devices')) {
+        return new Response(
+          JSON.stringify({
+            devices: [{ id: 'dev-1', name: 'PC', revoked: false, online: true }],
+          }),
+          { status: 200 },
+        )
+      }
+      return new Response(JSON.stringify({}), { status: 200 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const user = userEvent.setup()
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('core-sphere')).toHaveAttribute('data-mode', 'local')
+      expect(screen.getByTestId('core-sphere')).toHaveAttribute('data-abliterated', 'false')
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Online' }))
+    await waitFor(() => {
+      expect(screen.getByTestId('core-sphere')).toHaveAttribute('data-mode', 'online')
+      expect(screen.getByTestId('core-sphere')).toHaveAttribute('data-abliterated', 'true')
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Auto' }))
+    await waitFor(() => {
+      expect(screen.getByTestId('core-sphere')).toHaveAttribute('data-mode', 'auto')
+      expect(screen.getByTestId('core-sphere')).toHaveAttribute('data-abliterated', 'true')
     })
   })
 })

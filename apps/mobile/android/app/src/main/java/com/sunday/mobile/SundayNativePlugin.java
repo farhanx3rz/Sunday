@@ -8,6 +8,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.media.AudioManager;
 import android.os.Build;
@@ -511,6 +512,25 @@ public class SundayNativePlugin extends Plugin {
             ret.put("cancelled", true);
             call.resolve(ret);
         });
+    }
+
+    @PluginMethod
+    public void setOrientation(PluginCall call) {
+        String mode = call.getString("orientation", "auto");
+        final int target;
+        if ("landscape".equalsIgnoreCase(mode)) {
+            target = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
+        } else if ("portrait".equalsIgnoreCase(mode)) {
+            target = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT;
+        } else {
+            target = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+        }
+        if (getActivity() != null) {
+            getActivity().runOnUiThread(() -> getActivity().setRequestedOrientation(target));
+        }
+        JSObject ret = new JSObject();
+        ret.put("orientation", mode);
+        call.resolve(ret);
     }
 
     @Override

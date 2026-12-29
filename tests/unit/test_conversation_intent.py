@@ -56,6 +56,8 @@ def _isolate_intent_env(monkeypatch, tmp_path):
         "What does run pytest do?",
         "Tell me about running processes in Linux",
         "How to create a file in Rust?",
+        "How does YouTube work?",
+        "What is GitHub?",
     ],
 )
 def test_conceptual_questions_never_trigger_command_intent(question: str) -> None:
@@ -85,6 +87,14 @@ def test_declarative_sentence_with_command_phrase_is_not_action() -> None:
         "Run pytest on tests/unit",
         "Please run tests",
         "Can you take a screenshot?",
+        "open a new tab in brave",
+        "open a new tab in brave and go to youtube",
+        "open a new tab in brave on my device and go to youtube",
+        "in brave open a new tab and go to youtube",
+        "open youtube in brave",
+        "open youtube on my device",
+        "shutdown my pc",
+        "shutdown my device",
     ],
 )
 def test_imperative_commands_still_trigger_action_intent(command: str) -> None:

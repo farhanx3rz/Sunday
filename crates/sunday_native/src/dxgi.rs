@@ -54,6 +54,20 @@ struct CaptureReq {
     reply: mpsc::Sender<String>,
 }
 
+struct RawCaptureReq {
+    left: i32,
+    top: i32,
+    width: i32,
+    height: i32,
+    timeout_ms: u32,
+    reply: mpsc::Sender<Result<(Vec<u8>, &'static str), String>>,
+}
+
+enum WorkerCmd {
+    Delta(CaptureReq),
+    Raw(RawCaptureReq),
+}
+
 struct DxgiState {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
@@ -67,6 +81,9 @@ struct DxgiState {
 struct WorkerState {
     dxgi: Option<DxgiState>,
     last_bgra: Option<Vec<u8>>,
+    last_raw_bgra: Option<Vec<u8>>,
+    last_left: i32,
+    last_top: i32,
     last_raw_w: i32,
     last_raw_h: i32,
     last_dhash: u64,
@@ -81,6 +98,9 @@ impl WorkerState {
         Self {
             dxgi: None,
             last_bgra: None,
+            last_raw_bgra: None,
+            last_left: 0,
+            last_top: 0,
             last_raw_w: 0,
             last_raw_h: 0,
             last_dhash: 0,
@@ -92,18 +112,26 @@ impl WorkerState {
     }
 }
 
-static WORKER_TX: OnceLock<Mutex<mpsc::Sender<CaptureReq>>> = OnceLock::new();
+static WORKER_TX: OnceLock<Mutex<mpsc::Sender<WorkerCmd>>> = OnceLock::new();
 
-fn get_worker_tx() -> &'static Mutex<mpsc::Sender<CaptureReq>> {
+fn get_worker_tx() -> &'static Mutex<mpsc::Sender<WorkerCmd>> {
     WORKER_TX.get_or_init(|| {
-        let (tx, rx) = mpsc::channel::<CaptureReq>();
+        let (tx, rx) = mpsc::channel::<WorkerCmd>();
         std::thread::Builder::new()
             .name("sunday-dxgi-capture".to_string())
             .spawn(move || {
                 let mut state = WorkerState::new();
-                while let Ok(req) = rx.recv() {
-                    let out = handle_capture_req(&mut state, &req);
-                    let _ = req.reply.send(out);
+                while let Ok(cmd) = rx.recv() {
+                    match cmd {
+                        WorkerCmd::Delta(req) => {
+                            let out = handle_capture_req(&mut state, &req);
+                            let _ = req.reply.send(out);
+                        }
+                        WorkerCmd::Raw(req) => {
+                            let out = handle_raw_capture_req(&mut state, &req);
+                            let _ = req.reply.send(out);
+                        }
+                    }
                 }
             })
             .expect("spawn sunday-dxgi-capture thread");
@@ -198,13 +226,20 @@ enum DxgiGrabOutcome {
     Fatal(#[allow(dead_code)] String),
 }
 
-fn try_dxgi_grab(dx: &mut DxgiState, req: &CaptureReq) -> DxgiGrabOutcome {
+fn try_dxgi_grab_rect(
+    dx: &mut DxgiState,
+    left: i32,
+    top: i32,
+    width: i32,
+    height: i32,
+    timeout_ms: u32,
+) -> DxgiGrabOutcome {
     unsafe {
         let mut frame_info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut desktop_res: Option<IDXGIResource> = None;
         let hr = dx
             .duplication
-            .AcquireNextFrame(req.timeout_ms, &mut frame_info, &mut desktop_res);
+            .AcquireNextFrame(timeout_ms, &mut frame_info, &mut desktop_res);
 
         if let Err(e) = hr {
             if e.code() == DXGI_ERROR_WAIT_TIMEOUT {
@@ -291,15 +326,15 @@ fn try_dxgi_grab(dx: &mut DxgiState, req: &CaptureReq) -> DxgiGrabOutcome {
             return DxgiGrabOutcome::Fatal(format!("Map staging: {e}"));
         }
 
-        let rel_l = (req.left - dx.output_rect.left).clamp(0, tex_w as i32) as usize;
-        let rel_t = (req.top - dx.output_rect.top).clamp(0, tex_h as i32) as usize;
-        let copy_w = (req.width.max(0) as usize).min((tex_w as usize).saturating_sub(rel_l));
-        let copy_h = (req.height.max(0) as usize).min((tex_h as usize).saturating_sub(rel_t));
+        let rel_l = (left - dx.output_rect.left).clamp(0, tex_w as i32) as usize;
+        let rel_t = (top - dx.output_rect.top).clamp(0, tex_h as i32) as usize;
+        let copy_w = (width.max(0) as usize).min((tex_w as usize).saturating_sub(rel_l));
+        let copy_h = (height.max(0) as usize).min((tex_h as usize).saturating_sub(rel_t));
 
-        let mut out_bgra = vec![0u8; (req.width as usize) * (req.height as usize) * 4];
+        let mut out_bgra = vec![0u8; (width as usize) * (height as usize) * 4];
         let src_ptr = mapped.pData as *const u8;
         let src_pitch = mapped.RowPitch as usize;
-        let dst_stride = (req.width as usize) * 4;
+        let dst_stride = (width as usize) * 4;
         let row_bytes = copy_w * 4;
 
         for y in 0..copy_h {
@@ -373,6 +408,8 @@ fn process_and_encode(
     };
 
     state.last_bgra = Some(out_bgra);
+    state.last_left = req.left;
+    state.last_top = req.top;
     state.last_raw_w = req.width;
     state.last_raw_h = req.height;
     state.last_dhash = dhash;
@@ -397,27 +434,52 @@ fn process_and_encode(
     serde_json::to_string(&resp).unwrap_or_else(|_| r#"{"ok":false,"error":"serialize"}"#.to_string())
 }
 
+fn ensure_dxgi_for_rect(state: &mut WorkerState, left: i32, top: i32, width: i32, height: i32) {
+    let cx = left + width / 2;
+    let cy = top + height / 2;
+    let needs_reinit = match state.dxgi.as_ref() {
+        None => true,
+        Some(dx) => {
+            let r = dx.output_rect;
+            !(cx >= r.left && cx < r.right && cy >= r.top && cy < r.bottom)
+        }
+    };
+    if needs_reinit {
+        state.dxgi = init_dxgi_for_rect(left, top, width, height).ok();
+    }
+}
+
 fn handle_capture_req(state: &mut WorkerState, req: &CaptureReq) -> String {
     let t0 = Instant::now();
     if req.width <= 0 || req.height <= 0 {
         return serde_json::json!({"ok": false, "error": "invalid_dimensions"}).to_string();
     }
 
-    if state.dxgi.is_none() {
-        if let Ok(dx) = init_dxgi_for_rect(req.left, req.top, req.width, req.height) {
-            state.dxgi = Some(dx);
-        }
-    }
+    ensure_dxgi_for_rect(state, req.left, req.top, req.width, req.height);
 
     let mut dxgi_grab: Option<DxgiGrabOutcome> = None;
     if let Some(dx) = state.dxgi.as_mut() {
-        dxgi_grab = Some(try_dxgi_grab(dx, req));
+        dxgi_grab = Some(try_dxgi_grab_rect(
+            dx,
+            req.left,
+            req.top,
+            req.width,
+            req.height,
+            req.timeout_ms,
+        ));
     }
 
     if matches!(dxgi_grab, Some(DxgiGrabOutcome::AccessLost)) {
         state.dxgi = init_dxgi_for_rect(req.left, req.top, req.width, req.height).ok();
         if let Some(dx) = state.dxgi.as_mut() {
-            dxgi_grab = Some(try_dxgi_grab(dx, req));
+            dxgi_grab = Some(try_dxgi_grab_rect(
+                dx,
+                req.left,
+                req.top,
+                req.width,
+                req.height,
+                req.timeout_ms,
+            ));
         }
     }
 
@@ -426,7 +488,12 @@ fn handle_capture_req(state: &mut WorkerState, req: &CaptureReq) -> String {
             return process_and_encode(state, req, bgra, "dxgi", dirty_rects, t0);
         }
         Some(DxgiGrabOutcome::UnchangedTimeout) => {
-            if state.has_last && state.last_raw_w == req.width && state.last_raw_h == req.height {
+            if state.has_last
+                && state.last_left == req.left
+                && state.last_top == req.top
+                && state.last_raw_w == req.width
+                && state.last_raw_h == req.height
+            {
                 let dhash_distance = if req.has_prev_dhash {
                     (state.last_dhash ^ req.prev_dhash).count_ones()
                 } else {
@@ -491,6 +558,102 @@ fn handle_capture_req(state: &mut WorkerState, req: &CaptureReq) -> String {
     }
 }
 
+fn handle_raw_capture_req(
+    state: &mut WorkerState,
+    req: &RawCaptureReq,
+) -> Result<(Vec<u8>, &'static str), String> {
+    if req.width <= 0 || req.height <= 0 {
+        return Err("invalid_dimensions".to_string());
+    }
+
+    ensure_dxgi_for_rect(state, req.left, req.top, req.width, req.height);
+
+    let mut dxgi_grab: Option<DxgiGrabOutcome> = None;
+    if let Some(dx) = state.dxgi.as_mut() {
+        dxgi_grab = Some(try_dxgi_grab_rect(
+            dx,
+            req.left,
+            req.top,
+            req.width,
+            req.height,
+            req.timeout_ms,
+        ));
+    }
+
+    if matches!(dxgi_grab, Some(DxgiGrabOutcome::AccessLost)) {
+        state.dxgi = init_dxgi_for_rect(req.left, req.top, req.width, req.height).ok();
+        if let Some(dx) = state.dxgi.as_mut() {
+            dxgi_grab = Some(try_dxgi_grab_rect(
+                dx,
+                req.left,
+                req.top,
+                req.width,
+                req.height,
+                req.timeout_ms,
+            ));
+        }
+    }
+
+    match dxgi_grab {
+        Some(DxgiGrabOutcome::Frame { bgra, .. }) => {
+            state.last_raw_bgra = Some(bgra.clone());
+            state.last_left = req.left;
+            state.last_top = req.top;
+            state.last_raw_w = req.width;
+            state.last_raw_h = req.height;
+            return Ok((bgra, "dxgi"));
+        }
+        Some(DxgiGrabOutcome::UnchangedTimeout) => {
+            if state.last_left == req.left
+                && state.last_top == req.top
+                && state.last_raw_w == req.width
+                && state.last_raw_h == req.height
+            {
+                if let Some(cached) = state.last_raw_bgra.as_ref() {
+                    return Ok((cached.clone(), "dxgi"));
+                }
+            }
+        }
+        Some(DxgiGrabOutcome::AccessLost) | Some(DxgiGrabOutcome::Fatal(_)) => {
+            state.dxgi = None;
+        }
+        None => {}
+    }
+
+    let bgra = capture_gdi_bgra(req.left, req.top, req.width, req.height)?;
+    state.last_raw_bgra = Some(bgra.clone());
+    state.last_left = req.left;
+    state.last_top = req.top;
+    state.last_raw_w = req.width;
+    state.last_raw_h = req.height;
+    Ok((bgra, "gdi"))
+}
+
+pub fn capture_raw_bgra_impl(
+    left: i32,
+    top: i32,
+    width: i32,
+    height: i32,
+    timeout_ms: u32,
+) -> Result<(Vec<u8>, &'static str), String> {
+    let (reply_tx, reply_rx) = mpsc::channel();
+    let req = RawCaptureReq {
+        left,
+        top,
+        width,
+        height,
+        timeout_ms,
+        reply: reply_tx,
+    };
+    {
+        let tx = get_worker_tx().lock().expect("dxgi worker mutex poisoned");
+        if tx.send(WorkerCmd::Raw(req)).is_err() {
+            return Err("dxgi_worker_dead".to_string());
+        }
+    }
+    reply_rx.recv().map_err(|_| "dxgi_reply_dropped".to_string())?
+}
+
 pub fn capture_delta_json_impl(
     left: i32,
     top: i32,
@@ -527,7 +690,7 @@ pub fn capture_delta_json_impl(
     };
     {
         let tx = get_worker_tx().lock().expect("dxgi worker mutex poisoned");
-        if tx.send(req).is_err() {
+        if tx.send(WorkerCmd::Delta(req)).is_err() {
             return serde_json::json!({"ok": false, "error": "dxgi_worker_dead"}).to_string();
         }
     }
@@ -539,6 +702,13 @@ pub fn capture_delta_json_impl(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_dxgi_raw_bgra_capture() {
+        let (bgra, backend) = capture_raw_bgra_impl(0, 0, 128, 128, 0).expect("raw bgra capture failed");
+        assert_eq!(bgra.len(), 128 * 128 * 4);
+        assert!(backend == "dxgi" || backend == "gdi");
+    }
 
     #[test]
     fn test_dxgi_delta_capture_initial_and_skip_unchanged() {

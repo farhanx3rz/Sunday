@@ -11,8 +11,8 @@ export const AlertDialogContent = React.forwardRef<
   React.ComponentPropsWithoutRef<typeof BaseAlertDialog.Popup>
 >(({ className, children, ...props }, ref) => (
   <BaseAlertDialog.Portal>
-    <BaseAlertDialog.Backdrop className="fixed inset-0 z-50 bg-black/75 transition-opacity duration-150 ease-sunday data-[starting-style]:opacity-0 data-[ending-style]:opacity-0" />
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <BaseAlertDialog.Backdrop className="fixed inset-0 z-[70] bg-black/75 transition-opacity duration-150 ease-sunday data-[starting-style]:opacity-0 data-[ending-style]:opacity-0" />
+    <div className="fixed inset-0 z-[70] flex items-center justify-center p-4">
       <BaseAlertDialog.Popup
         ref={ref}
         className={cn(

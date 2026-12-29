@@ -19,7 +19,13 @@ from .persistence import AsyncTaskManager, InMemoryTaskStore, TaskStore, can_saf
 from .task_models import Task, TaskCreate, TaskStatus, TaskType
 from .worker import Worker
 import logging
+import re
 logger = logging.getLogger(__name__)
+
+_POWER_COMMAND_RE = re.compile(
+    r"\b(?:shut\s*down|shutdown|shuttdown|power\s*off|restart|reboot|hibernate)\b",
+    re.IGNORECASE,
+)
 
 if TYPE_CHECKING:
     from sunday.cognition.brain import CognitiveBrain
@@ -529,13 +535,80 @@ class Orchestrator:
 
         return await self.task_manager.update_status(task_id, TaskStatus.QUEUED)
 
+    async def reconcile_orphaned_tasks(
+        self,
+        *,
+        grace_seconds: float = 15.0,
+        max_running_seconds: float = 2700.0,
+    ) -> int:
+        """Heal DB-ahead-of-memory cache drift and settle orphaned RUNNING/VERIFYING tasks."""
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        reconciled = 0
+        tasks = await self.task_manager.list()
+        for task in tasks:
+            if task.status not in {TaskStatus.RUNNING, TaskStatus.VERIFYING}:
+                continue
+            worker_running = getattr(getattr(self, "worker", None), "_running", None)
+            worker_task = worker_running.get(task.id) if isinstance(worker_running, dict) else None
+            if worker_task is not None and not worker_task.done():
+                ref_dt = getattr(task, "updated_at", None) or getattr(task, "created_at", None)
+                if ref_dt is not None:
+                    ref_naive = ref_dt.astimezone(timezone.utc).replace(tzinfo=None) if ref_dt.tzinfo else ref_dt
+                    if (now - ref_naive).total_seconds() > max_running_seconds:
+                        worker_task.cancel()
+                continue
+
+            ref_dt = getattr(task, "updated_at", None) or getattr(task, "created_at", None)
+            if ref_dt is not None:
+                ref_naive = ref_dt.astimezone(timezone.utc).replace(tzinfo=None) if ref_dt.tzinfo else ref_dt
+                if (now - ref_naive).total_seconds() < grace_seconds:
+                    continue
+
+            fresh = task
+            if hasattr(self.task_manager, "sync_from_store"):
+                synced = await self.task_manager.sync_from_store(task.id)
+                if synced is not None:
+                    fresh = synced
+            if fresh.status not in {TaskStatus.RUNNING, TaskStatus.VERIFYING}:
+                reconciled += 1
+                continue
+
+            try:
+                if _POWER_COMMAND_RE.search(fresh.user_request or ""):
+                    await self.task_manager.update(
+                        fresh.id,
+                        {"result": fresh.result or "PC power command dispatched; connection ended as expected."},
+                    )
+                    if fresh.status == TaskStatus.RUNNING:
+                        await self.task_manager.update_status(fresh.id, TaskStatus.VERIFYING)
+                    await self.task_manager.update_status(fresh.id, TaskStatus.COMPLETED)
+                else:
+                    await self.task_manager.update_status(fresh.id, TaskStatus.INTERRUPTED)
+                    if isinstance(getattr(fresh, "metadata", None), dict):
+                        fresh.metadata["prior_session"] = True
+                reconciled += 1
+            except Exception as exc:
+                logger.debug("Failed to reconcile orphaned task %s: %s", fresh.id, exc)
+        return reconciled
+
     async def cancel(self, task_id: UUID) -> Task:
         await self.worker.cancel(task_id)
         try:
             await self.task_manager.update(task_id, {"cancelled": True})
         except Exception as exc:
             logger.debug("Ignored error in cancel: %s", exc)
-        return await self.task_manager.cancel(task_id)
+        try:
+            return await self.task_manager.cancel(task_id)
+        except ValueError:
+            if hasattr(self.task_manager, "sync_from_store"):
+                fresh = await self.task_manager.sync_from_store(task_id)
+                if fresh is not None and fresh.status in {
+                    TaskStatus.COMPLETED,
+                    TaskStatus.FAILED,
+                    TaskStatus.CANCELLED,
+                }:
+                    return fresh
+            raise
 
     async def pause(self, task_id: UUID) -> Task:
         return await self.task_manager.pause(task_id)

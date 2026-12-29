@@ -304,11 +304,22 @@ class MetacognitiveEvaluator:
         prefix = f"{action}: " if action else ""
         if "entries" in output and "total_entries" in output:
             entries = output.get("entries") or []
-            names = [
-                f"{e.get('name', '?')}/" if isinstance(e, dict) and e.get("is_dir") else str(e.get("name", e) if isinstance(e, dict) else e)
-                for e in entries[:12]
-            ]
-            more = f" (+{len(entries) - 12} more)" if len(entries) > 12 else ""
+            names = []
+            for e in entries[:25]:
+                if isinstance(e, dict):
+                    nm = str(e.get("name", "?"))
+                    if e.get("is_junction"):
+                        names.append(f"{nm}/ [junction]")
+                    elif e.get("is_symlink"):
+                        names.append(f"{nm}/ [symlink]")
+                    elif e.get("is_dir"):
+                        names.append(f"{nm}/")
+                    else:
+                        sz = e.get("size_bytes")
+                        names.append(f"{nm} ({sz} B)" if isinstance(sz, int) else nm)
+                else:
+                    names.append(str(e))
+            more = f" (+{len(entries) - 25} more)" if len(entries) > 25 else ""
             return f"{prefix}Listed {output.get('total_entries', len(entries))} entries in {output.get('path', '.')}: {', '.join(names)}{more}"
         if "matches" in output and "total_matches" in output:
             matches = output.get("matches") or []
@@ -323,11 +334,27 @@ class MetacognitiveEvaluator:
         if "utc_iso" in output:
             return f"{prefix}utc_iso={output.get('utc_iso')}, operating_mode={output.get('operating_mode')}"
         if "command" in output and "return_code" in output:
-            stdout_sn = str(output.get("stdout", "") or "").replace("\n", " ").strip()[:240]
-            stderr_sn = str(output.get("stderr", "") or "").replace("\n", " ").strip()[:160]
-            detail = f"stdout={stdout_sn}" if stdout_sn else (f"stderr={stderr_sn}" if stderr_sn else "")
-            suffix = f", {detail}" if detail else ""
-            return f"{prefix}command={output.get('command')}, return_code={output.get('return_code')}{suffix}"
+            cmd_str = " ".join(str(output.get("command", "") or "").split())
+            if len(cmd_str) > 160:
+                cmd_str = cmd_str[:157].rstrip() + "..."
+            rc = output.get("return_code")
+            raw_out = str(output.get("stdout", "") or "").strip()
+            raw_err = str(output.get("stderr", "") or "").strip()
+            stream_label = "stdout" if raw_out else ("stderr" if raw_err else "")
+            body = raw_out if raw_out else raw_err
+            header = f"{prefix}command `{cmd_str}` (exit code {rc})"
+            if not body:
+                return header
+            max_body_chars = 1200
+            truncated = False
+            if len(body) > max_body_chars:
+                cut = body.rfind("\n", 0, max_body_chars)
+                if cut <= 0:
+                    cut = body.rfind(" ", 0, max_body_chars)
+                body = body[:cut if cut > 0 else max_body_chars].rstrip()
+                truncated = True
+            suffix = "\n... (truncated)" if truncated else ""
+            return f"{header} — {stream_label}:\n```text\n{body}{suffix}\n```"
         if "chunks" in output and "path" in output:
             chunks = output.get("chunks") or []
             preview = ""
@@ -392,6 +419,13 @@ class MetacognitiveEvaluator:
                 bparts.append(f"tables={len(output['tables'])}")
             if "links" in output and isinstance(output["links"], list):
                 bparts.append(f"links={len(output['links'])}")
+            if "items" in output and isinstance(output["items"], list) and output["items"]:
+                bparts.append(f"items={len(output['items'])}")
+            if output.get("pages_crawled") and int(output["pages_crawled"]) > 1:
+                bparts.append(f"pages_crawled={output['pages_crawled']}")
+            pag = output.get("pagination")
+            if isinstance(pag, dict) and (pag.get("current_page") or pag.get("text")):
+                bparts.append(f"page={pag.get('current_page')}/{pag.get('total_pages') or '?'}")
             if "interactive_elements" in output and isinstance(output["interactive_elements"], list):
                 bparts.append(f"elements={len(output['interactive_elements'])}")
             if "hidden_injection_warnings" in output and output["hidden_injection_warnings"]:

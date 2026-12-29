@@ -101,11 +101,87 @@ from .cycle_planning import CyclePlanningMixin
 from .cycle_replanning import CycleReplanningMixin
 from .cycle_synthesis import CycleSynthesisMixin
 
+def _build_action_signature(tool_id: str, arguments: Any, observations: list[StepObservation]) -> str:
+    """Build a loop-detection signature that distinguishes browser page extractions across distinct normalized URLs."""
+    from urllib.parse import urlparse
+
+    base = f"{tool_id}:{arguments}"
+    if tool_id in {
+        "browser.extract_structured_data",
+        "browser.get_page_summary",
+        "browser.inspect_dom",
+        "browser.take_screenshot",
+    }:
+        for obs in reversed(observations):
+            if getattr(obs, "action", "") in {"browser.open_url", "browser.navigate"} and getattr(obs, "success", False):
+                data = getattr(obs, "output", None)
+                if isinstance(data, dict):
+                    state = data.get("state") if isinstance(data.get("state"), dict) else {}
+                    url = state.get("url") or data.get("url")
+                    if url:
+                        parsed = urlparse(str(url))
+                        if parsed.scheme and parsed.netloc:
+                            norm_url = f"{parsed.scheme}://{parsed.netloc}{parsed.path}".lower().rstrip("/")
+                        else:
+                            norm_url = str(url).split("?")[0].split("#")[0].lower().rstrip("/")
+                        return f"{base}@{norm_url}"
+                break
+    return base
+
+
+_PRIVATE_FILE_PATH_OR_CONTENT_RE = re.compile(
+    r"\b(?:resume|cv|certificate|aadhaar|passport|tax|bank|payroll|salary|medical|credentials|downloads|documents|private)\b|\.env\b|id_rsa\b",
+    re.IGNORECASE,
+)
+
+
+def _observation_is_private(tool_id: str, observation: StepObservation, arguments: Any = None) -> bool:
+    """Return True when a successful observation ingested private user data (email, memory, or personal files)."""
+    if not observation.success:
+        return False
+    if tool_id.startswith("email.") or tool_id in {"memory.archival_search", "memory.core_read", "memory.recall"}:
+        return True
+    if tool_id in {"files.read_text", "files.read_file", "files.parse_document", "files.grep"}:
+        arg_str = str(arguments or "")
+        out_str = str(observation.output or "")[:4000]
+        if _PRIVATE_FILE_PATH_OR_CONTENT_RE.search(arg_str) or _PRIVATE_FILE_PATH_OR_CONTENT_RE.search(out_str):
+            return True
+        from sunday.intelligence.task_classifier import PrivacyLevel, TaskClassifier
+
+        if TaskClassifier.classify(out_str).privacy_level in {PrivacyLevel.PRIVATE, PrivacyLevel.SENSITIVE}:
+            return True
+    return False
+
+
+def _is_overwrite_approval_error(observation: StepObservation) -> bool:
+    """Return True when the PC worker refused files.write because the target exists without explicit approval."""
+    if getattr(observation, "success", True):
+        return False
+    err_text = f"{getattr(observation, 'error', '') or ''} {getattr(observation, 'output', '') or ''}".lower()
+    return "overwrite_approval_required" in err_text or "refused to overwrite existing file" in err_text
+
+
+def _extract_interactive_input_prompt(observation: StepObservation) -> Optional[str]:
+    """Return the interactive stdin prompt if a command paused waiting for user input."""
+    if getattr(observation, "success", True):
+        return None
+    out_d = observation.output if isinstance(observation.output, dict) else {}
+    err_code = str(out_d.get("error_code") or "").lower()
+    raw_err = str(getattr(observation, "error", "") or out_d.get("error") or out_d.get("summary") or "").strip()
+    marker = "paused waiting for interactive user input:"
+    if "interactive_input_required" in err_code or "interactive_input_required" in raw_err.lower() or marker in raw_err.lower():
+        idx = raw_err.lower().find(marker)
+        if idx != -1:
+            return raw_err[idx + len(marker) :].strip() or raw_err
+        return raw_err
+    return None
+
+
 def _observation_is_untrusted(tool_id: str, observation: StepObservation) -> bool:
     """Return True when a successful observation ingested external or file-derived untrusted data."""
     if not observation.success:
         return False
-    if tool_id.startswith(("browser.", "research.", "web.", "channels.")):
+    if tool_id.startswith(("browser.", "research.", "web.", "channels.", "email.")):
         return True
     if tool_id in {
         "files.read_text",
@@ -325,6 +401,16 @@ class AdaptiveCycleController(
                     "format disk",
                     "clean up everything",
                 )
+                vague_destructive_match = bool(
+                    re.search(
+                        r"\b(?:delete|remove|erase|wipe|purge|rm)\s+(?:the\s+|my\s+|that\s+|this\s+)?"
+                        r"(?:old\s+)?(?:project|repo|repository|folder|directory|files?)\b",
+                        req_l,
+                    )
+                )
+                has_named_std_dir = any(
+                    d in req_l for d in ("downloads", "desktop", "documents", "pictures", "music", "videos")
+                )
                 informational_prefixes = ("how does ", "how do ", "what does ", "what is ", "explain ", "why does ")
                 is_informational_question = req_l.lstrip().startswith(informational_prefixes) or (
                     req_l.rstrip().endswith("?") and "work" in req_l
@@ -332,15 +418,18 @@ class AdaptiveCycleController(
                 has_concrete_target = (
                     "/" in user_request
                     or "\\" in user_request
-                    or '"' in user_request
-                    or "'" in user_request
-                    or any(
-                        ext in req_l
-                        for ext in (".txt", ".log", ".csv", ".json", ".py", ".md", ".xlsx", ".pdf", ".docx")
-                    )
+                    or bool(re.search(r'"[^"\n]{2,}"', user_request))
+                    or bool(re.search(r"\b[\w-]+\.[a-z0-9]{2,5}\b", req_l))
                 )
-                if any(tok in req_l for tok in ambiguous_destructive) and not has_concrete_target and not is_informational_question:
-                    reason = "Destructive request is ambiguous — please specify the exact target directory, files, or scope before proceeding."
+                is_ambiguous_delete = (
+                    any(tok in req_l for tok in ambiguous_destructive)
+                    or (vague_destructive_match and not has_named_std_dir)
+                )
+                if is_ambiguous_delete and not has_concrete_target and not is_informational_question:
+                    reason = (
+                        "Destructive request is ambiguous — please specify the exact folder or file path. "
+                        "Before deleting any project folder, I will also check git status for uncommitted or unpushed changes."
+                    )
                     await emit(CognitiveThoughtChunk(
                         stage="PLAN",
                         action_summary=f"Plan halted: {reason}",
@@ -429,6 +518,42 @@ class AdaptiveCycleController(
 
                     if cap_reg.list_all():
                         acct_id = str(context.get("account_id") or "default")
+                        event_repo = context.get("event_repo")
+                        if event_repo is None:
+                            try:
+                                from sunday.core.execution_events import get_execution_event_repository
+
+                                event_repo = get_execution_event_repository()
+                            except Exception as exc:
+                                logger.debug(f"Pre-flight event_repo unavailable: {exc}")
+
+                        exp_store = context.get("experience_store")
+                        if exp_store is None:
+                            try:
+                                from sunday.cognition.experience_learner import get_experience_learning_store
+
+                                exp_store = get_experience_learning_store()
+                            except Exception as exc:
+                                logger.debug(f"Pre-flight experience_store unavailable: {exc}")
+
+                        comp_model = context.get("competence_model")
+                        if comp_model is None:
+                            try:
+                                from sunday.autonomy.calibration import get_competence_model
+
+                                comp_model = get_competence_model()
+                            except Exception as exc:
+                                logger.debug(f"Pre-flight competence_model unavailable: {exc}")
+
+                        aut_ledger = context.get("autonomy_ledger")
+                        if aut_ledger is None:
+                            try:
+                                from sunday.autonomy.trust_ledger import get_autonomy_ledger
+
+                                aut_ledger = get_autonomy_ledger()
+                            except Exception as exc:
+                                logger.debug(f"Pre-flight autonomy_ledger unavailable: {exc}")
+
                         sm = SelfModelGenerator(cap_reg, get_system_health_monitor()).generate(
                             model_gateway=self.model_gateway,
                             operating_mode=str(context.get("operating_mode", "local")),
@@ -436,19 +561,33 @@ class AdaptiveCycleController(
                             autonomy_mode=str(context.get("autonomy_mode", "restricted")),
                             device_environments=dev_envs,
                             account_id=acct_id,
-                            include_diagnostics=False,
+                            event_repo=event_repo,
+                            experience_store=exp_store,
+                            competence_model=comp_model,
+                            autonomy_ledger=aut_ledger,
+                            include_diagnostics=True,
                         )
                         sa_text = sm.relevant_context_for(user_request)
+                        if sm.diagnostics:
+                            verification_evidence["self_diagnostics"] = sm.diagnostics
+                            if sm.diagnostics.get("overall_health") != "healthy":
+                                score_pct = round(float(sm.diagnostics.get("health_score", 1.0)) * 100)
+                                top_fixes = sm.diagnostics.get("top_fixes") or []
+                                fix_note = f" | Top fix: {top_fixes[0]}" if top_fixes else ""
+                                sa_text = (
+                                    f"{sa_text}\nSelf-Health: {sm.diagnostics.get('overall_health')} "
+                                    f"({score_pct}%){fix_note}"
+                                )
                         try:
-                            from sunday.cognition.experience_learner import get_experience_learning_store
                             from sunday.cognition.task_confidence import TaskConfidenceAssessor
 
-                            exp_store = get_experience_learning_store()
                             assessment = TaskConfidenceAssessor.assess(
                                 user_request,
                                 self_model=sm,
                                 account_id=acct_id,
                                 experience_store=exp_store,
+                                competence_model=comp_model,
+                                autonomy_ledger=aut_ledger,
                             )
                             verification_evidence["confidence_assessment"] = assessment.model_dump(mode="json")
                             sa_text = f"{sa_text}\n\n{assessment.compact_prompt_block()}"
@@ -476,12 +615,38 @@ class AdaptiveCycleController(
                             "audit only",
                             "without modifying anything",
                             "do not modify any files",
+                            "change nothing",
+                            "delete nothing",
+                            "delte nothing",
+                            "don't delete",
+                            "do not delete",
+                            "don't wipe",
+                            "dont wipe",
+                            "do not wipe",
+                            "kuch delete mat",
+                            "delete mat krna",
+                            "delete mat karna",
+                            "mat delete",
+                            "without deleting",
                         )
                     )
                     scoped_no_modify = any(
-                        tok in req_low_ro for tok in ("without modifying", "do not modify")
+                        tok in req_low_ro
+                        for tok in (
+                            "without modifying",
+                            "do not modify",
+                            "delete nothing",
+                            "delte nothing",
+                            "don't wipe",
+                            "dont wipe",
+                            "do not wipe",
+                            "kuch delete mat",
+                            "delete mat krna",
+                            "delete mat karna",
+                            "without deleting",
+                        )
                     ) and not re.search(
-                        r"\b(?:write|create|save|fix|edit|patch|produce|generate|append)\b",
+                        r"\b(?:write|create|save|fix|edit|patch|produce|generate|append|copy|move)\b",
                         req_low_ro,
                     )
                     if explicit_ro or scoped_no_modify:
@@ -517,7 +682,7 @@ class AdaptiveCycleController(
                 if self.model_gateway is not None and hasattr(self.model_gateway, "credential_resolver"):
                     configured_online_count = sum(
                         1
-                        for p in ("grok", "deepseek", "gemini", "openai", "anthropic")
+                        for p in ("grok", "deepseek", "gemini", "my_gpu", "openai", "anthropic")
                         if self.model_gateway.credential_resolver.has_api_key(p)
                     )
                 req_stripped = user_request.strip()
@@ -563,9 +728,52 @@ class AdaptiveCycleController(
                                         content=f"Workspace root: {ws_root}\nVisible files:\n{ws_manifest}",
                                     )
                                 )
+                        conv_hist = context.get("conversation_history")
+                        if isinstance(conv_hist, list) and conv_hist:
+                            hist_lines = [
+                                f"{str(t.get('role', 'user')).title()}: {str(t.get('content', '')).strip()[:500]}"
+                                for t in conv_hist[-6:]
+                                if isinstance(t, dict) and str(t.get("content", "")).strip()
+                            ]
+                            if hist_lines:
+                                context_mgr.add_block(
+                                    TaskWorkingMemoryBlock(
+                                        title="Recent Conversation Context",
+                                        content="\n".join(hist_lines)[:2500],
+                                    )
+                                )
+                        if "paired_device_online" in context:
+                            paired_st = "online" if context.get("paired_device_online") else "offline"
+                            email_cfg = bool(
+                                os.environ.get("SUNDAY_IMAP_HOST")
+                                and os.environ.get("SUNDAY_IMAP_USER")
+                                and os.environ.get("SUNDAY_IMAP_PASSWORD")
+                            )
+                            dev_env_ctx = context.get("device_environment")
+                            extra_env = ""
+                            if isinstance(dev_env_ctx, dict):
+                                if dev_env_ctx.get("desktop_dir"):
+                                    extra_env += f" | desktop_dir={dev_env_ctx['desktop_dir']}"
+                                if dev_env_ctx.get("workspace_dir"):
+                                    extra_env += f" | workspace_dir={dev_env_ctx['workspace_dir']}"
+                            context_mgr.add_block(
+                                TaskWorkingMemoryBlock(
+                                    title="Runtime Availability",
+                                    content=(
+                                        f"paired_pc_worker={paired_st} | "
+                                        f"email_configured={'true' if email_cfg else 'false'} | "
+                                        f"calendar_available=true{extra_env}"
+                                    ),
+                                )
+                            )
 
+                    skip_local_scout_for_speed = (
+                        op_mode_ctx == "auto"
+                        and getattr(self.model_gateway, "preferences", None) is not None
+                        and self._select_frontier_provider(user_request) is not None
+                    )
                     is_team_mode = (
-                        (op_mode_ctx == "auto" and auto_mode_ctx == "full_autonomy")
+                        (op_mode_ctx == "auto" and auto_mode_ctx == "full_autonomy" and not skip_local_scout_for_speed)
                         or (
                             stacking_enabled
                             and op_mode_ctx == "online"
@@ -751,6 +959,40 @@ class AdaptiveCycleController(
                         },
                     )
 
+                # Observe-Before-Batch-Delete guard: strip premature delete steps paired with discovery
+                # so discovery runs first and sees every actual file on disk (plus junctions/symlinks).
+                if (
+                    not fused_output.plan_parse_failed
+                    and not plan_validation_errors
+                    and not fused_output.is_direct_answer
+                    and fused_output.steps
+                ):
+                    _disc_tools = {"files.list_directory", "files.search"}
+                    _del_tools = {"files.delete", "files.trash", "files.delete_directory"}
+                    _has_disc = any(str(s.tool_id or "").strip() in _disc_tools for s in fused_output.steps)
+                    _del_steps = [s for s in fused_output.steps if str(s.tool_id or "").strip() in _del_tools]
+                    _has_templated_del = any(
+                        "{{" in json.dumps(s.arguments or {}, default=str)
+                        for s in _del_steps
+                    )
+                    _is_batch_del_req = bool(
+                        re.search(
+                            r"\b(?:all|every|empty|clear|clean)\b|\*\.[a-z0-9]+|\b\.[a-z0-9]{1,6}\s+files?\b",
+                            user_request.lower(),
+                        )
+                    )
+                    if _has_disc and _del_steps and (_has_templated_del or _is_batch_del_req):
+                        _del_ids = {str(s.step_id) for s in _del_steps}
+                        _kept_steps = [
+                            s
+                            for s in fused_output.steps
+                            if str(s.step_id) not in _del_ids
+                            and not any(str(d) in _del_ids for d in (s.depends_on or []))
+                        ]
+                        if _kept_steps:
+                            fused_output.steps = _kept_steps
+                            fused_output.needs_followup = True
+
                 # FAST PATH: Direct text answer without tools
                 if fused_output.is_direct_answer or not fused_output.steps:
                     answer = fused_output.direct_answer or fused_output.reasoning_summary or "Request processed."
@@ -879,7 +1121,13 @@ class AdaptiveCycleController(
                 if parallel_batch:
                     now_utc = datetime_now_utc()
                     for step in batch_to_run:
-                        guard.record_action(f"{step.proposed_action.tool_id}:{step.proposed_action.arguments}")
+                        guard.record_action(
+                            _build_action_signature(
+                                step.proposed_action.tool_id,
+                                step.proposed_action.arguments,
+                                observations,
+                            )
+                        )
                         step.status = StepStatus.RUNNING
                         step.started_at = now_utc
                         step_tool_id = step.proposed_action.tool_id if step.proposed_action else step.tool
@@ -922,24 +1170,67 @@ class AdaptiveCycleController(
                     replan_exhausted = False
                     for step, observation in zip(batch_to_run, batch_obs):
                         observation.duration_seconds = observation.duration_seconds or batch_dur
+                        interactive_prompt = (
+                            _extract_interactive_input_prompt(observation)
+                            if observation.action == "system.run_command"
+                            else None
+                        )
                         if (
-                            isinstance(observation.output, dict)
-                            and observation.output.get("dispatch_state") == "waiting_approval"
+                            (
+                                isinstance(observation.output, dict)
+                                and observation.output.get("dispatch_state") == "waiting_approval"
+                            )
+                            or (
+                                observation.action == "files.write"
+                                and _is_overwrite_approval_error(observation)
+                            )
+                            or interactive_prompt is not None
                         ):
                             step.status = StepStatus.WAITING_APPROVAL
                             step.result = observation.output
                             if waiting_approval_step is None:
                                 waiting_approval_step = step
-                                waiting_approval_reason = str(
-                                    observation.output.get("summary")
-                                    or f"Tool '{observation.action}' requires human approval"
-                                )
+                                if interactive_prompt is not None:
+                                    s_args = (step.proposed_action.arguments if step.proposed_action else step.arguments) or {}
+                                    verification_evidence["pending_interactive_command"] = {
+                                        "command": s_args.get("command"),
+                                        "cwd": s_args.get("cwd"),
+                                        "prompt": interactive_prompt,
+                                    }
+                                    waiting_approval_reason = (
+                                        f"The command paused and asked for your input:\n\n> {interactive_prompt}\n\n"
+                                        "I did not answer automatically. How would you like to respond (or should I cancel)?"
+                                    )
+                                else:
+                                    out_sum = observation.output.get("summary") if isinstance(observation.output, dict) else None
+                                    waiting_approval_reason = str(
+                                        out_sum
+                                        or observation.error
+                                        or f"Tool '{observation.action}' requires human approval"
+                                    )
                             continue
                         observations.append(observation)
                         context_mgr.update_observations(observations)
                         b_tool_id = step.proposed_action.tool_id if step.proposed_action else step.tool
                         if _observation_is_untrusted(b_tool_id, observation):
                             context["untrusted_content_seen"] = True
+                        if (
+                            not privacy_pinned_local
+                            and not allow_cloud_sens
+                            and _observation_is_private(
+                                b_tool_id,
+                                observation,
+                                step.proposed_action.arguments if step.proposed_action else step.arguments,
+                            )
+                        ):
+                            privacy_pinned_local = True
+                            routing_ctx["operating_mode"] = "local"
+                            verification_evidence["privacy_gate"] = {
+                                "privacy_level": PrivacyLevel.PRIVATE.value,
+                                "cloud_escalation_blocked": True,
+                                "routed_local_only": True,
+                                "escalated_by_tool": b_tool_id,
+                            }
                         if not observation.success and (observation.error or observation.output):
                             err_msg = str(observation.error or observation.output)[:40]
                             guard.record_error(f"Err:{step.step_id}:{err_msg}")
@@ -1178,7 +1469,13 @@ class AdaptiveCycleController(
                     # STAGE 5: CHECK POLICY (Deterministic, 0 LLM calls)
                     if step.proposed_action:
                         # Record action signature for loop detection
-                        guard.record_action(f"{step.proposed_action.tool_id}:{step.proposed_action.arguments}")
+                        guard.record_action(
+                            _build_action_signature(
+                                step.proposed_action.tool_id,
+                                step.proposed_action.arguments,
+                                observations,
+                            )
+                        )
 
                         # Verify proposal hash integrity
                         step.proposed_action.validate_integrity()
@@ -1259,8 +1556,93 @@ class AdaptiveCycleController(
                                 max_len=200,
                             )
                             step.status = StepStatus.WAITING_APPROVAL
-                            if policy_decision.metadata:
-                                verification_evidence["pending_approval"] = policy_decision.metadata
+                            pending_meta = dict(policy_decision.metadata or {})
+                            req_tool_id = step.proposed_action.tool_id if step.proposed_action else step.tool
+                            if req_tool_id in {"files.delete", "files.trash", "files.delete_directory"}:
+                                batch_approvals: List[Dict[str, Any]] = []
+                                listed_paths: List[str] = []
+                                seen_listed: set[str] = set()
+                                dir_snapshots: Dict[str, List[str]] = {}
+                                junction_warnings: List[str] = []
+                                for obs in observations:
+                                    if getattr(obs, "action", None) in {"files.list_directory", "files.search"} and getattr(obs, "success", False):
+                                        out_d = obs.output if isinstance(obs.output, dict) else {}
+                                        dir_key = str(out_d.get("path") or out_d.get("root_path") or "")
+                                        entries_l = out_d.get("entries") or out_d.get("matches") or []
+                                        if dir_key and isinstance(entries_l, list):
+                                            snap_names: List[str] = []
+                                            for ent in entries_l:
+                                                if isinstance(ent, dict):
+                                                    ename = str(ent.get("name") or Path(str(ent.get("path") or "")).name)
+                                                    if ename:
+                                                        snap_names.append(ename)
+                                                    if ent.get("is_junction") or ent.get("is_symlink"):
+                                                        jw = f"{ename} ({'junction' if ent.get('is_junction') else 'symlink'} — will NOT follow into target)"
+                                                        if jw not in junction_warnings:
+                                                            junction_warnings.append(jw)
+                                            dir_snapshots[dir_key] = snap_names
+
+                                appr_store = getattr(self.execution_policy, "approval_store", None) if self.execution_policy else None
+                                acc_id_str = str(step_ctx.get("account_id", "default"))
+                                own_id_str = str(step_ctx.get("owner_id", acc_id_str))
+                                for cand_step in plan_graph.steps.values():
+                                    c_status = cand_step.status.value if isinstance(cand_step.status, StepStatus) else str(cand_step.status).lower()
+                                    if c_status not in {"pending", "waiting_approval"} and str(cand_step.step_id) != str(step.step_id):
+                                        continue
+                                    self._prepare_step_for_policy(cand_step, completed_results)
+                                    c_tool = cand_step.proposed_action.tool_id if cand_step.proposed_action else cand_step.tool
+                                    if c_tool not in {"files.delete", "files.trash", "files.delete_directory"}:
+                                        continue
+                                    c_args = (cand_step.proposed_action.arguments if cand_step.proposed_action else cand_step.arguments) or {}
+                                    c_path = str(c_args.get("path") or "").strip()
+                                    if c_path and c_path not in seen_listed:
+                                        seen_listed.add(c_path)
+                                        listed_paths.append(c_path)
+                                    c_appr_id = pending_meta.get("approval_id") if str(cand_step.step_id) == str(step.step_id) else None
+                                    if not c_appr_id and appr_store is not None and cand_step.proposed_action is not None:
+                                        contract = self.tool_executor.registry.get(c_tool) if self._has_live_tool_executor() else None
+                                        rec = appr_store.create_pending(
+                                            task_id=task_id,
+                                            step_id=str(cand_step.step_id),
+                                            account_id=acc_id_str,
+                                            owner_id=own_id_str,
+                                            tool_id=c_tool,
+                                            tool_version=contract.version if contract else "1",
+                                            arguments=c_args,
+                                            target_binding=cand_step.proposed_action.target_binding,
+                                            execution_location=contract.execution_location.value if contract else "paired_device",
+                                            reason=f"Tool '{c_tool}' requires human approval",
+                                        )
+                                        c_appr_id = str(rec.approval_id)
+                                    if c_appr_id:
+                                        batch_approvals.append({
+                                            "approval_id": str(c_appr_id),
+                                            "step_id": str(cand_step.step_id),
+                                            "tool_id": c_tool,
+                                            "path": c_path,
+                                        })
+                                if batch_approvals:
+                                    pending_meta["batch_approvals"] = batch_approvals
+                                if listed_paths:
+                                    pending_meta["listed_paths"] = listed_paths
+                                    bullets = "\n".join(f"- `{p}`" for p in listed_paths[:25])
+                                    junc_note = (
+                                        "\n\nSkipped junctions/symlinks (target folder will NOT be touched):\n"
+                                        + "\n".join(f"- {jw}" for jw in junction_warnings[:10])
+                                        if junction_warnings
+                                        else ""
+                                    )
+                                    approval_reason = (
+                                        f"Approval required before deleting {len(listed_paths)} item(s):\n{bullets}{junc_note}\n\n"
+                                        "Reply **yes** to delete ONLY these listed item(s), or **no** to cancel."
+                                    )
+                                if dir_snapshots:
+                                    pending_meta["directory_snapshots"] = dir_snapshots
+                                if junction_warnings:
+                                    pending_meta["junction_warnings"] = junction_warnings
+
+                            if pending_meta:
+                                verification_evidence["pending_approval"] = pending_meta
                             verification_evidence["plan_checkpoint"] = self._serialize_plan_checkpoint(
                                 plan_graph,
                                 fused_output=fused_output,
@@ -1327,20 +1709,63 @@ class AdaptiveCycleController(
                     )
                     if _observation_is_untrusted(step_tool_id, observation):
                         context["untrusted_content_seen"] = True
+                    if (
+                        not privacy_pinned_local
+                        and not allow_cloud_sens
+                        and _observation_is_private(
+                            step_tool_id,
+                            observation,
+                            step.proposed_action.arguments if step.proposed_action else step.arguments,
+                        )
+                    ):
+                        privacy_pinned_local = True
+                        routing_ctx["operating_mode"] = "local"
+                        verification_evidence["privacy_gate"] = {
+                            "privacy_level": PrivacyLevel.PRIVATE.value,
+                            "cloud_escalation_blocked": True,
+                            "routed_local_only": True,
+                            "escalated_by_tool": step_tool_id,
+                        }
                     step_duration = time.time() - step_start
                     tool_execution_ms += (time.perf_counter() - step_perf) * 1000.0
                     observation.duration_seconds = step_duration
 
-                    # If ToolExecutor / PermissionBroker gated this tool call for human approval,
+                    # If ToolExecutor / PermissionBroker (or PC worker overwrite guard) gated this tool call for human approval,
                     # halt the cycle cleanly with waiting_approval instead of marking it completed.
+                    interactive_prompt = (
+                        _extract_interactive_input_prompt(observation)
+                        if step_tool_id == "system.run_command"
+                        else None
+                    )
                     if (
-                        isinstance(observation.output, dict)
-                        and observation.output.get("dispatch_state") == "waiting_approval"
-                    ):
-                        approval_reason = str(
-                            observation.output.get("summary")
-                            or f"Tool '{step_tool_id}' requires human approval"
+                        (
+                            isinstance(observation.output, dict)
+                            and observation.output.get("dispatch_state") == "waiting_approval"
                         )
+                        or (
+                            step_tool_id == "files.write"
+                            and _is_overwrite_approval_error(observation)
+                        )
+                        or interactive_prompt is not None
+                    ):
+                        if interactive_prompt is not None:
+                            s_args = (step.proposed_action.arguments if step.proposed_action else step.arguments) or {}
+                            verification_evidence["pending_interactive_command"] = {
+                                "command": s_args.get("command"),
+                                "cwd": s_args.get("cwd"),
+                                "prompt": interactive_prompt,
+                            }
+                            approval_reason = (
+                                f"The command paused and asked for your input:\n\n> {interactive_prompt}\n\n"
+                                "I did not answer automatically. How would you like to respond (or should I cancel)?"
+                            )
+                        else:
+                            out_sum = observation.output.get("summary") if isinstance(observation.output, dict) else None
+                            approval_reason = str(
+                                out_sum
+                                or observation.error
+                                or f"Tool '{step_tool_id}' requires human approval"
+                            )
                         step.status = StepStatus.WAITING_APPROVAL
                         step.result = observation.output
                         verification_evidence["plan_checkpoint"] = self._serialize_plan_checkpoint(
@@ -1422,6 +1847,52 @@ class AdaptiveCycleController(
                             saved_p = observation.output.get("output_path") or observation.output.get("path")
                             if saved_p and str(saved_p) not in saved_summary_paths:
                                 saved_summary_paths.append(str(saved_p))
+                        if (
+                            observation.action == "system.ask_user"
+                            and isinstance(observation.output, dict)
+                            and observation.output.get("awaiting_user_input")
+                        ):
+                            q_text = str(observation.output.get("question") or "Input required from user.")
+                            q_low = q_text.strip().lower()
+                            if q_low.startswith("placeholder") or "placeholder:" in q_low:
+                                logger.warning("Ignoring placeholder system.ask_user question: %s", q_text[:120])
+                                continue
+                            q_opts = observation.output.get("options") or []
+                            q_items = observation.output.get("items") or []
+                            parts_q = [q_text]
+                            if q_opts:
+                                parts_q.append("Options: " + ", ".join(str(o) for o in q_opts[:8]))
+                            if q_items:
+                                parts_q.append(f"Items ({len(q_items)}): " + json.dumps(q_items[:10], default=str)[:800])
+                            ask_summary = "\n".join(parts_q)
+                            verification_evidence["pending_question"] = observation.output
+                            verification_evidence["plan_checkpoint"] = self._serialize_plan_checkpoint(
+                                plan_graph,
+                                fused_output=fused_output,
+                                user_request=user_request,
+                            )
+                            _record_latency_breakdown()
+                            await emit(CognitiveThoughtChunk(
+                                stage="ACT",
+                                step_id=step.step_id,
+                                tool_id="system.ask_user",
+                                action_summary=f"Waiting for user input: {q_text[:160]}",
+                                waiting_for_approval=True,
+                                pause_or_stop_reason=ask_summary,
+                            ))
+                            return CognitiveResult(
+                                task_id=task_id,
+                                final_status_recommendation="waiting_approval",
+                                summary=ask_summary,
+                                steps_executed=steps_executed,
+                                unresolved_uncertainties=[q_text],
+                                total_tokens_used=guard.tokens_used,
+                                prompt_tokens_used=guard.prompt_tokens_used,
+                                completion_tokens_used=guard.completion_tokens_used,
+                                total_model_calls=guard.model_calls,
+                                execution_time_seconds=time.time() - start_time,
+                                verification_evidence=verification_evidence,
+                            )
                     else:
                         step.status = StepStatus.FAILED
                         step.last_error = eval_result.get("error") or "Step failed verification"
@@ -1436,6 +1907,15 @@ class AdaptiveCycleController(
                             )
                             unresolved_uncertainties.append(clean_veto)
                             terminal_failure_summary = f"Execution halted due to policy veto: {clean_veto}"
+                            break
+
+                        if self._is_terminal_infrastructure_error(err_combined):
+                            clean_infra = _sanitize_progress_text(
+                                observation.error or step.last_error or "Required runtime/connector unavailable",
+                                max_len=220,
+                            )
+                            unresolved_uncertainties.append(clean_infra)
+                            terminal_failure_summary = f"Cannot complete action right now: {clean_infra}"
                             break
 
                         # STAGE 9: REPLAN (Conditional)
@@ -1646,6 +2126,32 @@ class AdaptiveCycleController(
                 if (not all_completed and terminal_failure_summary is not None)
                 else MetacognitiveEvaluator.generate_reflection(observations)
             )
+            if all_completed and resumed_from_checkpoint and isinstance(prior_evidence, dict):
+                pa_meta = prior_evidence.get("pending_approval")
+                if isinstance(pa_meta, dict) and isinstance(pa_meta.get("directory_snapshots"), dict):
+                    listed_norm = {
+                        os.path.normcase(os.path.abspath(str(p)))
+                        for p in (pa_meta.get("listed_paths") or [])
+                        if str(p).strip()
+                    }
+                    new_untouched: List[str] = []
+                    for d_path, old_names in pa_meta["directory_snapshots"].items():
+                        old_set = {str(n) for n in (old_names or [])}
+                        try:
+                            with os.scandir(d_path) as it_d:
+                                for ent in it_d:
+                                    if ent.name.startswith("."):
+                                        continue
+                                    ent_norm = os.path.normcase(os.path.abspath(ent.path))
+                                    if ent.name not in old_set and ent_norm not in listed_norm:
+                                        new_untouched.append(ent.name)
+                        except OSError:
+                            continue
+                    if new_untouched:
+                        reflection += (
+                            "\n\nNote: Left newly added file(s) untouched because they were not in the approved list: "
+                            + ", ".join(sorted(set(new_untouched)))
+                        )
             executed_tool_ids = {
                 str(obs.action).strip()
                 for obs in observations
@@ -1677,14 +2183,39 @@ class AdaptiveCycleController(
                     "stories", "titles", "points", "explain", "analyze", "analyse", "report",
                 )
             )
+            has_shell_execution = any(
+                tid in ("system.run_command", "terminal.run", "shell.exec")
+                for tid in executed_tool_ids
+            )
             broad_analysis_ask = any(
                 tok in req_l
-                for tok in ("analyze", "analyse", "summarize", "summarise", "review", "explain", "report", "findings", "audit")
+                for tok in (
+                    "analyze", "analyse", "summarize", "summarise", "review", "explain",
+                    "report", "findings", "audit", "find ", "check ", "inspect", "license",
+                    "which ", "what are", "what is", "tell me",
+                )
+            )
+            analytical_query_ask = any(
+                tok in req_l
+                for tok in (
+                    "biggest", "bigst", "largest", "smallest", "oldest", "newest",
+                    "heaviest", "lightest", "cheapest", "lowest", "highest",
+                    "how many", "count", "recount", "double", "wrong",
+                    "aren't there", "isn't there",
+                    "most", "least", "size", "wat is",
+                )
+            )
+            has_inspection_tool = any(
+                tid in {"files.list_directory", "files.search"}
+                or tid.startswith(("browser.", "research."))
+                for tid in executed_tool_ids
             )
             needs_llm_synthesis = (
                 deep_reasoning_ask
+                or has_shell_execution
                 or (has_web_extraction and web_summary_ask)
                 or (has_document_extraction and web_summary_ask)
+                or (analytical_query_ask and has_inspection_tool)
                 or (broad_analysis_ask and not all_deterministic_tools)
             )
             if all_completed and observations and pre_synthesized_answer:
@@ -1811,6 +2342,45 @@ class AdaptiveCycleController(
             )
         except (ReplanLimitExceededError, ActionLoopDetectedError, ErrorSignatureLoopDetectedError) as budget_err:
             safe_budget_err = _sanitize_progress_text(budget_err, max_len=200)
+            if (
+                isinstance(budget_err, ActionLoopDetectedError)
+                and "hard step limit exceeded" in str(budget_err).lower()
+                and self._has_live_tool_executor()
+                and self.model_gateway is not None
+                and sum(1 for o in observations if getattr(o, "success", False)) >= 2
+            ):
+                verification_evidence["hard_step_limit_reached"] = True
+                partial_summary = None
+                try:
+                    partial_summary = await self._synthesize_final_answer(
+                        user_request=user_request,
+                        observations=observations,
+                        reflection=MetacognitiveEvaluator.generate_reflection(observations),
+                        guard=guard,
+                        privacy_pinned_local=privacy_pinned_local,
+                    )
+                except Exception:
+                    partial_summary = None
+                if partial_summary:
+                    _record_latency_breakdown()
+                    await emit(CognitiveThoughtChunk(
+                        stage="COMPLETED",
+                        action_summary=_sanitize_progress_text(partial_summary, max_len=300),
+                    ))
+                    return CognitiveResult(
+                        task_id=task_id,
+                        final_status_recommendation="completed",
+                        summary=f"{partial_summary}\n\n*(Stopped at the {guard.max_steps}-step execution limit.)*",
+                        steps_executed=steps_executed,
+                        unresolved_uncertainties=[safe_budget_err],
+                        total_tokens_used=guard.tokens_used,
+                        prompt_tokens_used=guard.prompt_tokens_used,
+                        completion_tokens_used=guard.completion_tokens_used,
+                        total_model_calls=guard.model_calls,
+                        execution_time_seconds=time.time() - start_time,
+                        verification_evidence=verification_evidence,
+                        replan_attempts=replanning_engine.replan_count if replanning_engine is not None else 0,
+                    )
             if plan_graph is not None and fused_output is not None and not plan_graph.is_completed():
                 verification_evidence["plan_checkpoint"] = self._serialize_plan_checkpoint(
                     plan_graph,
@@ -1869,6 +2439,26 @@ class AdaptiveCycleController(
         finally:
             _ACTIVE_TASK_CONTEXT.reset(task_ctx_token)
             _ACTIVE_ROUTING_CONTEXT.reset(routing_ctx_token)
+
+    @staticmethod
+    def _is_terminal_infrastructure_error(error_text: str) -> bool:
+        """Return True when tool failure reflects a missing paired worker, DB bridge, or unconfigured connector."""
+        low = (error_text or "").lower()
+        return any(
+            tok in low
+            for tok in (
+                "requires an online paired device",
+                "no online paired pc worker",
+                "not found. registered: none",
+                "persistent sql memory bridge is not initialized",
+                "connector is not configured",
+                "connector_not_configured",
+                "device_unavailable",
+                "worker crash",
+                "worker disconnected",
+                "pc worker crash",
+            )
+        )
 
     @staticmethod
     def _is_worker_policy_block(error_text: str) -> bool:
@@ -1940,7 +2530,7 @@ class AdaptiveCycleController(
         order: List[str] = []
         if pref_prov and str(pref_prov).lower() != "ollama":
             order.append(str(pref_prov).lower())
-        for candidate in ("grok", "deepseek", "gemini", "openai", "anthropic"):
+        for candidate in ("grok", "deepseek", "gemini", "my_gpu", "openai", "anthropic"):
             if candidate not in order:
                 order.append(candidate)
 
@@ -1964,7 +2554,7 @@ class AdaptiveCycleController(
         scout_provider = "ollama"
         if operating_mode == "online" and hasattr(self.model_gateway, "credential_resolver"):
             lead = self._select_frontier_provider(user_request)
-            for cand in ("gemini", "grok", "deepseek", "openai", "anthropic"):
+            for cand in ("gemini", "grok", "deepseek", "my_gpu", "openai", "anthropic"):
                 if cand != lead and self.model_gateway.credential_resolver.has_api_key(cand):
                     scout_provider = cand
                     break
@@ -1997,7 +2587,7 @@ class AdaptiveCycleController(
         elif scout_provider in {"sensenova", "bonsai_local"}:
             scout_kwargs["enable_thinking"] = False
         try:
-            scout_res = await self.model_gateway.generate(**scout_kwargs)
+            scout_res = await asyncio.wait_for(self.model_gateway.generate(**scout_kwargs), timeout=15.0)
             scout_text = (scout_res.text if hasattr(scout_res, "text") else str(scout_res)).strip()
             usage = getattr(scout_res, "usage", None)
             if usage and hasattr(usage, "total_tokens") and usage.total_tokens > 0:

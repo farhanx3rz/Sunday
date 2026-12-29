@@ -12,7 +12,7 @@ from sunday.browser.network_guard import BrowserNetworkError
 from sunday.browser.site_adapters import detect_auth_or_challenge_gate, resolve_site_adapter
 from sunday.tools.contracts import ToolError
 
-from .dom import inspect_dom_snapshot
+from .dom import inspect_dom_snapshot, wait_for_page_settle
 from .sessions import BrowserSessionManager, BrowserSessionRecord
 
 
@@ -87,6 +87,7 @@ def open_url(sessions: BrowserSessionManager, args: Dict[str, Any]) -> Dict[str,
 
     timeout_ms = int(args.get("timeout_ms") or 15000)
     status_code, chain = _goto_validated(page, session, sessions, str(args["url"]), timeout_ms)
+    wait_for_page_settle(page, timeout_ms=min(timeout_ms, 1500))
     state, _vis, _hd, _els, _warn = inspect_dom_snapshot(page, session_id=session.session_id, tab_id=tab_id)
     session.last_states[tab_id] = state
     tabs = [t.model_dump(mode="json") for t in sessions.list_tabs(session)]
@@ -137,13 +138,18 @@ def navigate(sessions: BrowserSessionManager, args: Dict[str, Any]) -> Dict[str,
     if page.url and page.url != "about:blank":
         guard.validate_url(page.url, resolve_dns=True, require_network_policy=True)
 
+    wait_for_page_settle(page, timeout_ms=min(timeout_ms, 1500))
     state, _vis, _hd, _els, _warn = inspect_dom_snapshot(page, session_id=session.session_id, tab_id=tab_id)
     session.last_states[tab_id] = state
+    adapter = resolve_site_adapter(str(state.url or ""))
+    handoff = detect_auth_or_challenge_gate(str(state.url or ""), str(state.title or ""), str(_vis or ""))
     return {
         "action": action.value,
         "state": state.model_dump(mode="json"),
         "status_code": status_code,
         "redirect_chain": chain,
+        "site_adapter": adapter.to_dict(),
+        "handoff": handoff,
         "trust_level": "untrusted_web_content",
         "is_authority": False,
     }

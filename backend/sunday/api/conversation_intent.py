@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import difflib
 import logging
 import os
 import re
@@ -116,21 +117,24 @@ _EXPLICIT_COMMAND_TOKENS = (
     "switch to local mode", "switch to online mode", "switch to auto mode",
     "local mode", "online mode", "auto mode",
     "offline lock", "full autonomy", "restricted mode",
-    "list models", "use grok", "use gemini", "use deepseek", "use ollama",
+    "list models", "use grok", "use gemini", "use deepseek", "use my gpu", "use ollama",
     "pending approval", "pending approvals", "cancel task", "pause task", "resume task",
     "create schedule", "pause schedule", "resume schedule", "delete schedule", "list schedules",
-    "list channels", "telegram channels", "discord channels", "slack channels", "whatsapp channels", "send telegram", "send discord", "send slack", "send whatsapp",
+    "list channels", "list telegram channels", "list discord channels", "list slack channels", "list whatsapp channels",
+    "telegram channels", "discord channels", "slack channels", "whatsapp channels",
+    "send telegram", "send discord", "send slack", "send whatsapp",
     "coding workspace", "list workspaces", "voice status",
 )
 
 # Imperative clause boundary + optional polite lead-in (prevents matching nouns in conceptual questions)
 _IMPERATIVE_LEAD = (
     r"(?:^|(?:,|;|\band\b|\bthen\b)\s*)"
-    r"(?:(?:please|can\s+you|could\s+you|would\s+you|go\s+ahead\s+and)\s+)?"
+    r"(?:(?:please|can\s+you|could\s+you|would\s+you|go\s+ahead\s+and|check)\s+)?"
 )
 
 _EXPLICIT_CMD_RE = re.compile(
-    _IMPERATIVE_LEAD + r"(?:" + "|".join(re.escape(t) for t in _EXPLICIT_COMMAND_TOKENS) + r")\b",
+    _IMPERATIVE_LEAD + r"(?:" + "|".join(re.escape(t) for t in _EXPLICIT_COMMAND_TOKENS) + r")\b"
+    + r"|\b(?:in\s+powershell|powershell\s+silently)\b",
     re.IGNORECASE,
 )
 
@@ -138,20 +142,27 @@ _POWER_ACTION_RE = re.compile(
     _IMPERATIVE_LEAD
     + r"(?:shut\s*down|shutdown|shuttdown|power\s*off|turn\s+off|restart|reboot|hibernate|sleep|lock)"
     + r"(?:\s+(?:my|the|this))?"
-    + r"\s+(?:pc|computer|laptop|desktop|machine|screen|windows|system)\b",
+    + r"\s+(?:pc|computer|laptop|desktop|machine|device|screen|windows|system)\b",
     re.IGNORECASE,
 )
 _BARE_POWER_ACTION_RE = re.compile(
     r"^(?:please\s+)?(?:shut\s*down|shutdown|shuttdown|power\s*off|restart|reboot|hibernate|lock\s+screen)"
-    r"(?:\s+(?:my|the)\s+(?:pc|computer|laptop|desktop|machine|system))?[.!?]*$",
+    r"(?:\s+(?:my|the)\s+(?:pc|computer|laptop|desktop|machine|device|system))?[.!?]*$",
     re.IGNORECASE,
 )
 _APP_CONTROL_RE = re.compile(
     _IMPERATIVE_LEAD
     + r"(?:open|launch|start|close|kill|quit|terminate|switch\s+to|focus|minimize|maximize)"
-    + r"\s+(?:the\s+|my\s+)?"
+    + r"\s+(?:(?:a|an|another|the|my)\s+)?(?:new\s+)?"
     + r"(?:browser|brave|chrome|edge|firefox|notepad|calculator|spotify|discord|vscode|vs\s+code|"
-    + r"steam|slack|telegram|whatsapp|terminal|powershell|cmd|explorer|task\s+manager|tab|tabs)\b",
+    + r"steam|slack|telegram|whatsapp|terminal|powershell|cmd|explorer|task\s+manager|tab|tabs|window|windows)\b",
+    re.IGNORECASE,
+)
+_KNOWN_SITE_NAV_RE = re.compile(
+    _IMPERATIVE_LEAD
+    + r"(?:(?:open|go\s+to|visit|navigate\s+to|browse\s+to|launch)\s+(?:(?:a|the|my)\s+)?"
+    + r"(?:youtube|gmail|github|reddit|netflix|wikipedia|chatgpt|whatsapp|google|hacker\s*news)\b"
+    + r"|(?:in|on)\s+(?:brave|chrome|edge|firefox)\b.{0,24}\b(?:open|launch|start|go\s+to|visit|navigate\s+to)\b)",
     re.IGNORECASE,
 )
 _WINDOW_PROCESS_RE = re.compile(
@@ -187,23 +198,144 @@ _SYSTEM_TELEMETRY_RE = re.compile(
 )
 _FILE_FOLDER_ACTION_RE = re.compile(
     _IMPERATIVE_LEAD
-    + r"(?:check|list|show|inspect|open|read|delete|remove|create|write|edit|search|find|parse|hash)"
+    + r"(?:check|list|show|inspect|open|read|delete|remove|create|write|edit|search|find|parse|hash|empty|clear|clean|wipe|purge|copy|move|rename|count|tell|chk|shw|lst)"
     + r"\s+(?:all\s+|a\s+|the\s+|my\s+)?"
     + r"(?:files?|documents?|director(?:y|ies)|desktop|downloads|root\s+(?:of\s+this\s+)?directory|\.[a-z0-9]+)\b"
     + r"|\bwhat(?:'s| is)\s+(?:on|in)\s+my\s+(?:desktop|downloads|documents)\b",
     re.IGNORECASE,
 )
 _WIN_PATH_ACTION_RE = re.compile(
-    r"\b(?:list|read|create|write|delete|remove|search|check|look\s+at|inspect)\b.{0,40}[A-Za-z]:\\",
+    r"\b(?:list|read|create|write|delete|remove|search|check|look\s+at|inspect|summari[sz]e|scan|clone|sort|move|copy|open|git|"
+    r"empty|clear|clean|wipe|purge|run|execute|count|add|append|edit|modify|rename|backup|archive|zip|unzip|show|find|tell|"
+    r"chk|shw|lst|del|dlt|delte|cpy|opn)\b.{0,80}[A-Za-z]:\\",
+    re.IGNORECASE,
+)
+_SERVER_PORT_PROCESS_RE = re.compile(
+    r"(?:\bport\s+\d{2,5}\b.{0,80}\b(?:find|check|stop|kill|busy|using|what'?s\s+using|start|restart|listen)\b"
+    r"|\b(?:find|check|stop|kill|what'?s\s+using)\b.{0,60}\bport\s+\d{2,5}\b"
+    r"|\bstart\s+(?:the\s+|my\s+)?(?:server|backend|service)\s+and\s+confirm\b)",
+    re.IGNORECASE,
+)
+_REPO_BATCH_FILE_ACTION_RE = re.compile(
+    r"(?:\b(?:check|scan|inspect|search)\s+(?:this|my|the)\s+(?:repo|repository|codebase|git\s+history)\b"
+    r"|\bsummari[sz]e\s+(?:every|all|the)\s+(?:documents?|files?)\s+in\b"
+    r"|\b(?:sort|organi[sz]e)\s+(?:the\s+|my\s+|only\s+the\s+)?(?:pdfs?|files?|folders?|[a-z0-9_.-]+)\s+(?:into|by)\b"
+    r"|\bonly\s+sort\s+(?:the\s+)?[a-z0-9_.-]+\b"
+    r"|\bput\s+(?:everything\s+else|the\s+rest|them|other\s+files?)\s+back\b"
+    r"|\b(?:restore|move)\s+(?:all\s+other|the\s+other|remaining|other|all)\s+files?\s+(?:back|to\s+(?:their\s+)?original)\b"
+    r"|\bclone\s+(?:my|the|this)\s+(?:project|repo|repository)\b)",
+    re.IGNORECASE,
 )
 _URL_RE = re.compile(r"https?://[^\s'\"<>]+", re.IGNORECASE)
+_BARE_DOMAIN_RE = re.compile(
+    r"(?<![@\w/.-])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+"
+    r"(?:com|org|net|io|dev|gov|edu|ai|co|news|app|in|uk|de|fr|jp|xyz|me|tv|gg|info|biz)\b",
+    re.IGNORECASE,
+)
 _URL_ACTION_VERB_RE = re.compile(
-    r"\b(?:open|go\s+to|navigate|visit|browse|load|fetch|check|inspect|scrape|extract|find|read|summarize|summarise|fill|click|submit|download|screenshot|capture)\b",
+    r"\b(?:open|go\s+to|navigate|visit|browse|load|fetch|check|inspect|scrape|extract|find|read|summarize|summarise|"
+    r"fill|click|submit|download|screenshot|capture|search|look\s+(?:at|up|across|through|on)|crawl|scan|compare|"
+    r"catalog(?:ue)?|cheapest|lowest[- ]priced|highest[- ]rated|listings?|openings?)\b",
     re.IGNORECASE,
 )
 _DOMAIN_NAV_RE = re.compile(
     _IMPERATIVE_LEAD
     + r"(?:go\s+to|open|visit|navigate\s+to|browse\s+to)\s+(?:https?://)?[a-z0-9.-]+\.(?:com|org|net|io|dev|gov|edu|ai|co|news|app)\b",
+    re.IGNORECASE,
+)
+_CREATIVE_OR_CODING_HELP_RE = re.compile(
+    r"^\s*(?:please\s+|can\s+you\s+|could\s+you\s+)?"
+    r"(?:write|draft|compose|generate|give\s+me|show\s+me|create)\s+"
+    r"(?:a|an|some|me(?:\s+a|\s+an)?)?\s*"
+    r"(?:python|javascript|typescript|rust|go|bash|sql|html|css|code|script|function|class|regex|query|"
+    r"poem|story|essay|email|letter|message|recipe|plan|summary|joke|list|ideas|example|snippet|template)\b",
+    re.IGNORECASE,
+)
+_EXPLICIT_LOCAL_TARGET_RE = re.compile(
+    r"(?:[A-Za-z]:\\|\b(?:on\s+(?:my\s+)?desktop|in\s+(?:my\s+)?(?:folder|directory|downloads|documents)|"
+    r"on\s+my\s+pc|to\s+disk|save\s+(?:it|this)\s+to\s+(?:a\s+)?file)\b)",
+    re.IGNORECASE,
+)
+_COMPUTER_ACTION_CUE_RE = re.compile(
+    r"\b(?:files?|folders?|director(?:y|ies)|desktop|downloads|documents|browser|brave|chrome|edge|firefox|"
+    r"tabs?|windows?|apps?|screen|screenshot|ocr|click|press|hotkey|clipboard|volume|mute|music|audio|"
+    r"process(?:es)?|cpu|ram|battery|disk|wifi|wi-fi|uptime|shut\s*down|shutdown|restart|reboot|hibernate|sleep|lock|"
+    r"terminal|powershell|cmd|pytest|command|scripts?|run|execute|open|launch|close|kill|delete|remove|move|rename|"
+    r"empty|clear|clean|backup|count|biggest|largest|smallest|junction|symlink|"
+    r"uninstall|schedules?|telegram|discord|slack|whatsapp|devices?|worker|pairing|"
+    r"emails?|inbox|gmail|outlook|newsletters?|unsubscribe|calendars?|reminders?|cart|vs\s*code|vscode|git\s+pull|recycle\s+bin|"
+    r"port\s+\d+|localhost|repo(?:sitory)?|commits?|\bgit\b|github|readme|notepad|\bcsv\b|pdfs?|project|server|backend|daemon|"
+    r"local\s+mode|online\s+mode|auto\s+mode|offline\s+lock|autonomy|restricted|approvals?|workspace)\b"
+    r"|[A-Za-z]:\\|https?://|www\.|\.[a-z0-9]{2,4}\b",
+    re.IGNORECASE,
+)
+_ABBREV_ACTION_TOKENS = frozenset({
+    "chk", "chck", "shw", "lst", "fl", "fls", "fil", "fils", "fldr", "fldrs",
+    "dir", "dirs", "bigst", "bgst", "delte", "dlt", "bkp", "cnt", "opn", "cpy", "rmv",
+})
+_FUZZY_ACTION_VOCAB = (
+    "delete", "remove", "empty", "files", "folder", "directory", "desktop",
+    "downloads", "biggest", "largest", "smallest", "search", "backup", "count",
+    "browser", "terminal", "script", "window", "process", "screenshot", "resume",
+    "summarize", "summarise",
+)
+
+
+def _has_fuzzy_computer_cue(text: str) -> bool:
+    if _COMPUTER_ACTION_CUE_RE.search(text or ""):
+        return True
+    tokens = re.findall(r"[a-z0-9]+", (text or "").lower())
+    if any(t in _ABBREV_ACTION_TOKENS for t in tokens):
+        return True
+    return any(
+        len(t) >= 4 and bool(difflib.get_close_matches(t, _FUZZY_ACTION_VOCAB, n=1, cutoff=0.78))
+        for t in tokens
+    )
+
+
+def _is_informal_local_folder_action(text: str) -> bool:
+    """Detect misspelled/abbreviated/Hinglish local folder or file commands without over-triggering on chat."""
+    raw = (text or "").strip()
+    if not raw:
+        return False
+    low = raw.lower()
+    if low.startswith(("how does ", "how do ", "what is a ", "explain ", "define ", "compare ", "interview me", "act as an interviewer")):
+        return False
+    tokens = re.findall(r"[a-z0-9]+", low)
+    has_action_cue = bool(
+        any(t in _ABBREV_ACTION_TOKENS for t in tokens)
+        or re.search(r"\b(?:check|list|show|tell|find|delete|remove|empty|clear|copy|move|count|biggest|largest|smallest|heaviest|lightest|item|items|wipe|files?)\b", low)
+        or any(len(t) >= 4 and bool(difflib.get_close_matches(t, ("delete", "biggest", "largest", "smallest", "files", "folder", "empty", "check", "show"), n=1, cutoff=0.78)) for t in tokens)
+    )
+    if not has_action_cue:
+        return False
+    has_local_target = bool(
+        re.search(r"[A-Za-z]:\\", raw)
+        or re.search(r"(?:^|\s)[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", raw)
+        or re.search(r"\b(?:in|inside|from|on)\s+[A-Za-z0-9_.-]*(?:[-_][A-Za-z0-9_.-]+|desktop|downloads|documents)\b", low)
+        or re.search(r"\b(?:chk|chck|check|shw|show|lst|list|empty|clear|clean|open|opn|delete|delte|dlt|count)\s+[A-Za-z0-9_.-]*[-_][A-Za-z0-9_.-]+\b", low)
+    )
+    return has_local_target
+_CONVERSATION_FIRST_RE = re.compile(
+    r"\b(?:talk\s+(?:it|this)\s+through\s+with\s+me\s+first|let'?s\s+talk\s+(?:it|this)\s+through\s+first|"
+    r"talk\s+to\s+me\s+first|chat\s+with\s+me\s+first)\b",
+    re.IGNORECASE,
+)
+_ACTION_CLAUSE_IN_QUESTION_RE = re.compile(
+    r"\b(?:add\s+(?:the\s+(?:\w+\s+){1,3}|it\s+|this\s+|that\s+)?to\s+(?:my\s+)?cart|"
+    r"save\s+(?:a\s+|the\s+)?(?:\w+\s+){0,4}to\s+(?:my\s+)?desktop|"
+    r"fill\s+(?:out|in|each)\s+(?:the\s+|each\s+)?(?:form|application)|"
+    r"unsubscribe\s+(?:me\s+)?from|"
+    r"draft\s+repl(?:y|ies)|"
+    r"add\s+(?:each|it|them)\s+to\s+(?:my\s+)?calendar|"
+    r"pull\s+the\s+latest|"
+    r"run\s+the\s+tests|"
+    r"check\s+my\s+(?:unread\s+)?emails?|"
+    r"go\s+through\s+(?:the\s+)?newsletters?\s+in\s+my\s+inbox|"
+    r"open\s+(?:my\s+current\s+project|the\s+top\s+\w+\s+listings?)|"
+    r"send\s+it\s+to\s+(?:the\s+)?recycle\s+bin|"
+    r"delete\s+(?:only\s+what|the\s+old))\b"
+    r"|^\s*(?:please\s+)?remember\s+that\b.*\bcalendar\b",
     re.IGNORECASE,
 )
 
@@ -255,6 +387,7 @@ def classify_chat_intent_deterministic(message: str) -> Optional[bool]:
             "use grok",
             "use gemini",
             "use deepseek",
+            "use my gpu",
             "use ollama",
         )
     )
@@ -265,11 +398,15 @@ def classify_chat_intent_deterministic(message: str) -> Optional[bool]:
     if normalized in _GREETING_SET:
         return False
 
+    if _CONVERSATION_FIRST_RE.search(lower):
+        return False
+
     has_explicit_cmd = bool(_EXPLICIT_CMD_RE.search(lower))
     has_explicit_win_path = bool(_WIN_PATH_ACTION_RE.search(text))
-    has_explicit_url = bool(_URL_RE.search(text))
+    has_explicit_url = bool(_URL_RE.search(text) or _BARE_DOMAIN_RE.search(text))
     has_url_action = bool(has_explicit_url and _URL_ACTION_VERB_RE.search(lower))
     has_action_domain = bool(_DOMAIN_NAV_RE.search(lower))
+    has_action_clause = bool(_ACTION_CLAUSE_IN_QUESTION_RE.search(lower))
     has_possessive_telemetry = bool(
         re.search(
             r"\bwhat(?:'s| is)\s+my\s+(?:current\s+)?(?:cpu|ram|memory|battery|disk|storage|wifi|wi-fi|ip\s+address|uptime|system\s+info)\b"
@@ -282,11 +419,23 @@ def classify_chat_intent_deterministic(message: str) -> Optional[bool]:
     is_conceptual = lower.startswith(_CONCEPTUAL_PREFIXES) or bool(
         re.match(r"^(?:can|could|would|do|does|is|are)\s+(?:a|an|the)\s+", lower)
     )
+    has_informal_local = _is_informal_local_folder_action(text)
     if is_conceptual and not (
         has_explicit_win_path
         or has_url_action
         or has_action_domain
+        or has_action_clause
         or has_possessive_telemetry
+        or has_informal_local
+    ):
+        return False
+
+    if (
+        _CREATIVE_OR_CODING_HELP_RE.search(text)
+        and not _EXPLICIT_LOCAL_TARGET_RE.search(text)
+        and not has_explicit_cmd
+        and not has_url_action
+        and not has_action_domain
     ):
         return False
 
@@ -302,16 +451,25 @@ def classify_chat_intent_deterministic(message: str) -> Optional[bool]:
         or _SCREENSHOT_OCR_RE.search(lower)
         or _SYSTEM_TELEMETRY_RE.search(lower)
     )
+    has_browser_site_action = bool(_KNOWN_SITE_NAV_RE.search(lower))
     has_file_action = bool(_FILE_FOLDER_ACTION_RE.search(lower))
+    has_server_port_action = bool(_SERVER_PORT_PROCESS_RE.search(lower))
+    has_repo_batch_action = bool(_REPO_BATCH_FILE_ACTION_RE.search(lower))
 
     if (
-        has_explicit_cmd
+        _has_control_bypass
+        or has_explicit_cmd
         or has_explicit_win_path
         or has_url_action
         or has_action_domain
+        or has_action_clause
         or has_desktop_vision_action
+        or has_browser_site_action
         or has_power_action
         or has_file_action
+        or has_server_port_action
+        or has_repo_batch_action
+        or has_informal_local
     ):
         return True
 
@@ -321,13 +479,55 @@ def classify_chat_intent_deterministic(message: str) -> Optional[bool]:
     return None
 
 
-async def _classify_actionable_task_request_in_chat(message: str) -> bool:
+_PUSHBACK_CHALLENGE_RE = re.compile(
+    r"(?:^\s*(?:no|nope|nah|actually|wrong|incorrect)\b[,.\s]"
+    r"|\b(?:double\s+that|triple\s+that|half\s+that|that'?s\s+(?:wrong|incorrect|not\s+right)|"
+    r"not\s+right|are\s+you\s+sure|check\s+again|recount|count\s+again|verify\s+again|"
+    r"look\s+again|you\s+missed|wrong\s+(?:count|number|answer)|actually\s+there\s+(?:are|is|were)|"
+    r"aren'?t\s+there|isn'?t\s+(?:it|there)|didn'?t\s+you\s+miss|shouldn'?t\s+(?:it|there))\b)",
+    re.IGNORECASE,
+)
+
+
+def is_verifiable_pushback_followup(message: str, history: Optional[List[Any]]) -> bool:
+    """Return True when a short pushback challenges a recent verifiable tool/filesystem/web turn."""
+    txt = (message or "").strip()
+    if not txt or len(txt) > 160 or not history:
+        return False
+    if not _PUSHBACK_CHALLENGE_RE.search(txt):
+        return False
+    for turn in history[-4:]:
+        role = str(getattr(turn, "role", None) or (turn.get("role") if isinstance(turn, dict) else "")).lower()
+        content = str(getattr(turn, "content", None) or (turn.get("content") if isinstance(turn, dict) else "")).strip()
+        if not content:
+            continue
+        if role == "user" and classify_chat_intent_deterministic(content) is True:
+            return True
+        if role == "assistant" and (
+            re.search(r"[A-Za-z]:\\", content)
+            or any(
+                tok in content.lower()
+                for tok in ("files.list_directory", "full autonomy", "listed ", "entries in ", "browser.")
+            )
+        ):
+            return True
+    return False
+
+
+async def _classify_actionable_task_request_in_chat(
+    message: str,
+    history: Optional[List[Any]] = None,
+) -> bool:
     """Classify whether a Sunday Chat message requests actionable execution on the computer."""
     deterministic = classify_chat_intent_deterministic(message)
     if deterministic is not None:
         return deterministic
+    if is_verifiable_pushback_followup(message, history):
+        return True
 
     text = (message or "").strip()
+    if not _has_fuzzy_computer_cue(text):
+        return False
 
     # Layer 3: Cognitive LLM Intent Classification Fallback for genuinely ambiguous prompts
     try:
@@ -434,12 +634,21 @@ def _infer_chat_task_type(message: str) -> Any:
     from sunday.core.task_models import TaskType
 
     lower = (message or "").lower()
+    if any(
+        tok in lower
+        for tok in (
+            "compare ", "research ", "internship", "openings", "newsletters",
+            "summarise ", "summarize ",
+        )
+    ) and "cart" not in lower and "unsubscribe" not in lower:
+        return TaskType.RESEARCH
     if re.search(r"https?://", lower) or any(
         tok in lower
         for tok in (
             "browser", "website", "webpage", "url", "wikipedia", "hacker news",
             "screenshot", "ocr", "window", "windows", "process", "processes",
-            "notepad", "calculator", "click", "form",
+            "notepad", "calculator", "click", "form", "application", "listings",
+            "cart", "email", "emails", "inbox", "calendar", "unsubscribe",
         )
     ):
         return TaskType.AUTOMATION

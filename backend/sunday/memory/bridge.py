@@ -394,6 +394,12 @@ class CognitiveMemoryBridge:
         """Assemble bounded personal intelligence context before streaming a response."""
         t0 = time.perf_counter()
         acc, own = str(account_id), str(owner_id)
+        await self._apply_explicit_turn_memory_directives(
+            account_id=acc,
+            owner_id=own,
+            message=message,
+            history=history,
+        )
         raw_profile, prior_emotion = await self.profile_service.get_profile(acc, own)
         profile, _ = sanitize_profile(raw_profile)
         memory_intent = classify_memory_query_intent(message)
@@ -1123,6 +1129,18 @@ class CognitiveMemoryBridge:
         act = (action or "core_append").strip().lower()
         clean_text = sanitize_memory_text(content or "").strip()
 
+        if act in {"forget", "delete", "remove", "archival_delete", "core_delete"}:
+            target_q = (old_content or clean_text or "").strip()
+            if not target_q:
+                raise ValueError("Memory target cannot be empty for forget/delete")
+            res_forget = await self.forget_memories_matching(
+                account_id=acc,
+                owner_id=own,
+                query=target_q,
+            )
+            self.metrics["self_edits_applied"] = int(self.metrics.get("self_edits_applied", 0)) + 1
+            return {"action": "forget", **res_forget}
+
         if act in {"core_append", "core_replace", "core_overwrite", "append", "replace", "overwrite"}:
             if act in {"append", "replace", "overwrite"}:
                 mode_act = act
@@ -1137,8 +1155,10 @@ class CognitiveMemoryBridge:
                 content=clean_text,
                 old_content=old_content,
             )
+            if mode_act in {"replace", "overwrite"} and old_content:
+                await self.forget_memories_matching(account_id=acc, owner_id=own, query=old_content, update_profile=False)
             mirrored_id: Optional[str] = None
-            if mode_act == "append" and clean_text and block_name in {"human", "active_goals"} and not detect_sensitive_content(content):
+            if mode_act in {"append", "replace"} and clean_text and block_name in {"human", "active_goals"} and not detect_sensitive_content(content):
                 mapped_type = MemoryType.WORKING if block_name == "active_goals" else MemoryType.SEMANTIC
                 item = await self.repo.store(
                     account_id=acc,
@@ -1379,3 +1399,195 @@ class CognitiveMemoryBridge:
 
         cleaned = _INLINE_MEMORY_EDIT_RE.sub("", text)
         return cleaned, applied
+
+    @staticmethod
+    def _memory_subject_tokens(text: str) -> List[str]:
+        stop = {
+            "forget", "remember", "where", "what", "when", "which", "who", "is", "are", "was", "were",
+            "my", "the", "a", "an", "it", "this", "that", "in", "at", "on", "to", "from", "of", "for",
+            "memory", "memories", "about", "location", "path", "folder", "please", "now", "still",
+        }
+        tokens = [t.lower() for t in re.findall(r"[A-Za-z0-9_]+", text or "") if len(t) >= 2]
+        filtered = [t for t in tokens if t not in stop]
+        return filtered or tokens
+
+    @staticmethod
+    def _text_matches_subject(candidate_text: str, query: str, tokens: List[str]) -> bool:
+        low = (candidate_text or "").lower()
+        if not low:
+            return False
+        q_clean = (query or "").strip().lower()
+        if q_clean and len(q_clean) >= 4 and q_clean in low:
+            return True
+        if not tokens:
+            return False
+        matched = sum(1 for tok in tokens if tok in low)
+        return matched == len(tokens) or (len(tokens) >= 2 and matched >= max(2, len(tokens) - 1))
+
+    async def forget_memories_matching(
+        self,
+        *,
+        account_id: Union[UUID, str],
+        owner_id: Union[UUID, str],
+        query: str,
+        update_profile: bool = True,
+    ) -> Dict[str, Any]:
+        """Hard-delete matching active MemoryItems and scrub matching facts/core-block lines from PersonalProfile."""
+        acc, own = str(account_id), str(owner_id)
+        tokens = self._memory_subject_tokens(query)
+        deleted_ids: List[str] = []
+        items = await self.repo.list_by_scope(acc, own, limit=200)
+        for item in items:
+            if self._text_matches_subject(item.content or "", query, tokens):
+                await self.repo.delete(account_id=acc, owner_id=own, memory_id=item.id)
+                deleted_ids.append(str(item.id))
+
+        profile_updated = False
+        if update_profile:
+            profile, _ = await self.profile_service.get_profile(acc, own)
+            for bname, btext in list((getattr(profile, "core_memory_blocks", None) or {}).items()):
+                if not btext:
+                    continue
+                kept_lines = [
+                    ln for ln in btext.splitlines()
+                    if not self._text_matches_subject(ln, query, tokens)
+                ]
+                new_btext = "\n".join(kept_lines).strip()
+                if new_btext != btext.strip():
+                    profile.core_memory_blocks[bname] = new_btext
+                    profile_updated = True
+            for attr in ("explicit_facts", "active_projects", "explicit_interests", "preferred_workflows"):
+                vals = getattr(profile, attr, None)
+                if isinstance(vals, list) and vals:
+                    kept = [v for v in vals if not self._text_matches_subject(str(v), query, tokens)]
+                    if len(kept) != len(vals):
+                        setattr(profile, attr, kept)
+                        profile_updated = True
+            if profile_updated:
+                await self.profile_service.save_profile(acc, own, profile)
+
+        return {
+            "deleted_ids": deleted_ids,
+            "deleted_count": len(deleted_ids),
+            "profile_updated": profile_updated,
+        }
+
+    async def update_memory_fact(
+        self,
+        *,
+        account_id: Union[UUID, str],
+        owner_id: Union[UUID, str],
+        subject_query: str,
+        new_content: str,
+    ) -> Dict[str, Any]:
+        """Supersede any matching prior memory and persist the updated fact to SQL + profile."""
+        acc, own = str(account_id), str(owner_id)
+        clean_new = sanitize_memory_text(new_content or "").strip()
+        if not clean_new or detect_sensitive_content(clean_new):
+            return {"updated": False}
+        forget_res = await self.forget_memories_matching(
+            account_id=acc,
+            owner_id=own,
+            query=subject_query,
+            update_profile=True,
+        )
+        item = await self.repo.store(
+            account_id=acc,
+            owner_id=own,
+            memory_type=MemoryType.SEMANTIC,
+            content=clean_new,
+            confidence=0.95,
+            importance=0.9,
+            sensitivity="internal",
+            source_type="explicit_user_memory",
+        )
+        await self._best_effort_embed_memory(account_id=acc, owner_id=own, memory_id=str(item.id), content=clean_new)
+        await self.profile_service.update_core_block(
+            acc,
+            own,
+            block="human",
+            action="append",
+            content=clean_new,
+        )
+        return {
+            "updated": True,
+            "memory_id": str(item.id),
+            "superseded_count": forget_res["deleted_count"],
+        }
+
+    async def _apply_explicit_turn_memory_directives(
+        self,
+        *,
+        account_id: str,
+        owner_id: str,
+        message: str,
+        history: Optional[List[Dict[str, Any]]] = None,
+    ) -> None:
+        """Synchronously apply explicit remember/move/forget user directives before recall."""
+        msg = (message or "").strip()
+        if not msg:
+            return
+
+        # 1. Explicit forget
+        m_forget = re.search(
+            r"\bforget\s+(?:where\s+|what\s+|that\s+|about\s+)?([^.?!\n]{2,120})",
+            msg,
+            re.IGNORECASE,
+        )
+        if m_forget:
+            subj = m_forget.group(1).strip()
+            subj_low = subj.lower()
+            if subj_low in {"it", "it is", "that", "that is", "this", "where it is"} and history:
+                for turn in reversed(history[-6:]):
+                    if turn.get("role") == "user" and "forget" not in str(turn.get("content", "")).lower():
+                        subj = str(turn.get("content", ""))[:120]
+                        break
+            await self.forget_memories_matching(account_id=account_id, owner_id=owner_id, query=subj)
+            return
+
+        # 2. Explicit move/update ("I moved it to X" or "I moved my demo project to X")
+        m_move = re.search(
+            r"\b(?:i\s+moved|moved|relocated|changed|updated)\s+(it|that|my\s+[\w\s-]{2,40}?)\s+to\s+([^\n.!?]{2,180})",
+            msg,
+            re.IGNORECASE,
+        )
+        if m_move:
+            subj_raw = m_move.group(1).strip()
+            new_val = m_move.group(2).strip()
+            subject = subj_raw
+            if subj_raw.lower() in {"it", "that"}:
+                resolved_subject = None
+                for turn in reversed(history or []):
+                    t_txt = str(turn.get("content") or "")
+                    m_prev = re.search(r"\b(my\s+[\w\s-]{2,40}?)\s+(?:is\s+in|is\s+at|lives\s+at)\b", t_txt, re.IGNORECASE)
+                    if m_prev:
+                        resolved_subject = m_prev.group(1).strip()
+                        break
+                if resolved_subject is None:
+                    existing = await self.repo.list_by_scope(account_id, owner_id, limit=20)
+                    for it in existing:
+                        m_ex = re.search(r"\b(my\s+[\w\s-]{2,40}?)\s+(?:is\s+in|is\s+at)\b", it.content or "", re.IGNORECASE)
+                        if m_ex:
+                            resolved_subject = m_ex.group(1).strip()
+                            break
+                subject = resolved_subject or "demo project"
+            await self.update_memory_fact(
+                account_id=account_id,
+                owner_id=owner_id,
+                subject_query=subject,
+                new_content=f"{subject} is in {new_val}",
+            )
+            return
+
+        # 3. Explicit remember ("Remember my demo project is in X")
+        m_rem = re.match(r"^\s*(?:please\s+)?remember\s+(?:that\s+)?(.+?)[.!?]*$", msg, re.IGNORECASE)
+        if m_rem:
+            fact = m_rem.group(1).strip()
+            m_loc = re.match(r"^(my\s+[\w\s-]{2,40}?)\s+(?:is\s+in|is\s+at)\s+(.+)$", fact, re.IGNORECASE)
+            subj = m_loc.group(1).strip() if m_loc else fact[:60]
+            await self.update_memory_fact(
+                account_id=account_id,
+                owner_id=owner_id,
+                subject_query=subj,
+                new_content=fact,
+            )

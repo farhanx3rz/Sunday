@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 import uuid
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
@@ -52,6 +52,19 @@ class ProfileSettingsUpdateRequest(BaseModel):
 class FeedbackRequest(BaseModel):
     message: str
     conversation_id: Optional[str] = None
+    rating: Optional[Literal["positive", "negative", "correction"]] = None
+    capability_id: Optional[str] = None
+    tool_id: Optional[str] = None
+    task_id: Optional[str] = None
+
+
+class IntelligenceFeedbackRequest(BaseModel):
+    rating: Literal["positive", "negative", "correction"]
+    feedback_text: str = Field(..., min_length=2, max_length=2000)
+    capability_id: str = Field(default="conversation.core", min_length=2, max_length=160)
+    tool_id: Optional[str] = Field(default=None, max_length=160)
+    task_id: Optional[str] = Field(default=None, max_length=160)
+    user_request: str = Field(default="", max_length=1000)
 
 
 class MemoryCreateRequest(BaseModel):
@@ -306,7 +319,34 @@ async def submit_feedback(
         user_message=payload.message,
         assistant_message="",
     )
-    return {"recorded": True, **result}
+    lesson_id: Optional[str] = None
+    msg_low = (payload.message or "").lower()
+    inferred_rating = payload.rating
+    if inferred_rating is None and any(
+        cue in msg_low
+        for cue in ("that was wrong", "wrong answer", "incorrect", "don't do that", "redo")
+    ):
+        inferred_rating = "correction"
+    if inferred_rating is not None:
+        try:
+            from sunday.cognition.experience_learner import get_experience_learning_store
+
+            lesson = get_experience_learning_store().record_user_feedback(
+                account_id=str(acc),
+                rating=inferred_rating,
+                feedback_text=payload.message,
+                capability_id=payload.capability_id or "conversation.core",
+                tool_id=payload.tool_id,
+                task_id=payload.task_id,
+            )
+            if lesson is not None:
+                lesson_id = lesson.lesson_id
+        except Exception as exc:
+            logger.debug("Feedback experience recording skipped: %s", exc)
+    out: Dict[str, Any] = {"recorded": True, **result}
+    if lesson_id is not None:
+        out["experience_lesson_id"] = lesson_id
+    return out
 
 
 class TaskConfidenceRequest(BaseModel):
@@ -452,6 +492,68 @@ async def introspect_system(
         competence_model=get_competence_model(),
         autonomy_ledger=get_autonomy_ledger(),
         event_repo=get_execution_event_repository(),
+    )
+
+
+@router.post("/system/intelligence/feedback")
+async def record_intelligence_feedback(
+    payload: IntelligenceFeedbackRequest,
+    auth: Any = Depends(require_auth),
+) -> Dict[str, Any]:
+    acct_id = str(runtime._account_id(auth))
+    from sunday.cognition.experience_learner import get_experience_learning_store
+
+    lesson = get_experience_learning_store().record_user_feedback(
+        account_id=acct_id,
+        rating=payload.rating,
+        feedback_text=payload.feedback_text,
+        capability_id=payload.capability_id,
+        tool_id=payload.tool_id,
+        task_id=payload.task_id,
+        user_request=payload.user_request,
+    )
+    return {
+        "recorded": True,
+        "lesson": lesson.model_dump(mode="json") if lesson else None,
+    }
+
+
+@router.post("/system/intelligence/canary")
+async def run_system_canary_checks(
+    auth: Any = Depends(require_auth),
+) -> Dict[str, Any]:
+    from sunday.cognition.capability_registry import get_capability_registry
+    from sunday.core.config import settings
+    from sunday.core.execution_events import get_outcome_publisher
+    from sunday.core.health_monitor import get_system_health_monitor
+
+    reg = get_capability_registry()
+    if not reg.list_all():
+        reg.discover_builtin_capabilities(tool_registry=runtime.get_tool_executor().registry)
+
+    session_factory = None
+    if settings.database_url:
+        try:
+            from sunday.db.connection import get_session_factory
+
+            session_factory = get_session_factory()
+        except Exception:
+            session_factory = None
+
+    device_repo = None
+    if session_factory is not None:
+        try:
+            device_repo = runtime.get_device_repository()
+        except Exception:
+            device_repo = None
+
+    return await get_system_health_monitor().run_canary_checks(
+        model_gateway=runtime.get_model_gateway(),
+        session_factory=session_factory,
+        device_repo=device_repo,
+        account_id=runtime._account_id(auth),
+        capability_registry=reg,
+        event_publisher=get_outcome_publisher(),
     )
 
 

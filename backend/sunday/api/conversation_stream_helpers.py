@@ -14,9 +14,10 @@ from fastapi import Request
 from fastapi.responses import StreamingResponse
 
 from sunday.api import runtime
-from sunday.api.conversation_intent import _infer_chat_task_type
+from sunday.api.conversation_intent import _infer_chat_task_type, is_verifiable_pushback_followup
 from sunday.api.conversation_prompt import (
     ConversationRequest,
+    _is_personal_or_project_query,
     _resolve_chat_followup_query,
     _routing_classification_text,
     _sse,
@@ -27,6 +28,20 @@ from sunday.api.conversation_routing import (
 )
 
 logger = logging.getLogger("sunday.api.conversation_stream_helpers")
+
+
+_SYSTEM_AWARENESS_RE = re.compile(
+    r"\b(?:gpu|cpu|ram|memory|vram|disk|storage|os|windows|specs?|hardware|"
+    r"model|models|provider|providers|ollama|deepseek|grok|gemini|anthropic|openai|"
+    r"feature|features|capabilit(?:y|ies)|can\s+you|what\s+can\s+you\s+do|"
+    r"status|health|diagnostics?|autonomy|offline\s+lock|local\s+mode|online\s+mode)\b",
+    re.IGNORECASE,
+)
+
+
+def _needs_system_awareness(message: str) -> bool:
+    """Return True only when the user asks about hardware, runtime, models, or Sunday's capabilities."""
+    return _is_personal_or_project_query(message) or bool(_SYSTEM_AWARENESS_RE.search(message or ""))
 
 
 _TASK_STAGE_FALLBACK_MAP: Dict[str, str] = {
@@ -59,9 +74,9 @@ def _format_chat_task_execution_reply(task: Any, team_info: Optional[Dict[str, A
         local_model = team_info.get("local_model") or "local Ollama"
         if team_info.get("frontier_routed"):
             frontier_prov = team_info.get("frontier_provider") or "Frontier API"
-            parts.append(f"*Team Mode: Local analysis (`{local_model}`) -> Frontier API (`{frontier_prov}`)*")
+            parts.append(f"*Team Mode: Local analysis — `{local_model}` → Frontier API — `{frontier_prov}`*")
         elif team_info.get("local_scout_report"):
-            parts.append(f"*Team Mode: Local analysis (`{local_model}`) completed*")
+            parts.append(f"*Team Mode: Local analysis — `{local_model}` completed*")
     parts.append(f"Task executed in Full Autonomy mode (status: {status_val}).")
     parts.append(summary)
     combined_err = f"{res_text}\n{err_text}".lower()
@@ -201,18 +216,39 @@ def _stream_autonomous_task(
         dev_uuid = await runtime._ensure_local_worker_bound_to_account(acc_uuid)
         device_env = runtime.get_device_environment(dev_uuid)
         approved_roots = get_all_system_roots(os.getcwd(), device_environment=device_env)
+        async with runtime._device_connections_lock:
+            paired_online = bool(dev_uuid and dev_uuid in runtime._device_connections)
         meta = {
             "account_id": str(acc_uuid),
             "owner_id": str(acc_uuid),
             "device_id": str(dev_uuid) if dev_uuid else None,
+            "paired_device_online": paired_online,
             "device_environment": device_env,
             "approved_roots": approved_roots,
             "allowed_roots": approved_roots,
             "autonomy_mode": "full_autonomy",
+            "protect_destructive": True,
+            "conversation_id": conversation_id,
             "operating_mode": str(getattr(runtime.settings, "operating_mode", "local") or "local").lower(),
             "offline_lock": system_modes._get_effective_offline_lock(),
+            "conversation_history": [
+                {"role": h.role, "content": h.content[:1200]}
+                for h in (payload.history or [])[-6:]
+                if h.content and h.content.strip()
+            ],
         }
         oc = runtime.get_orchestrator()
+        mem_bridge_pre = runtime.get_memory_bridge()
+        if mem_bridge_pre is not None and payload.message.strip():
+            try:
+                await mem_bridge_pre._apply_explicit_turn_memory_directives(
+                    account_id=str(acc_uuid),
+                    owner_id=str(acc_uuid),
+                    message=payload.message,
+                    history=meta["conversation_history"],
+                )
+            except Exception as exc:
+                logger.debug("Pre-task explicit memory directive skipped: %s", exc)
         inferred_task_type = _infer_chat_task_type(payload.message)
         try:
             from sunday.memory.standing_context import get_companion_context_bridge
@@ -258,7 +294,21 @@ def _stream_autonomous_task(
         subscriptions: List[tuple[Any, Any]] = []
         try:
             resolved_task_msg = _resolve_chat_followup_query(payload.message, payload.history)
-            if resolved_task_msg != payload.message.strip():
+            if is_verifiable_pushback_followup(payload.message, payload.history):
+                prior_user = next(
+                    (
+                        h.content.strip()
+                        for h in reversed(payload.history or [])
+                        if h.role == "user" and h.content and h.content.strip() and h.content.strip() != payload.message.strip()
+                    ),
+                    resolved_task_msg,
+                )
+                resolved_task_msg = (
+                    f"{payload.message.strip()} — User is challenging the previous verified answer to: '{prior_user}'. "
+                    "Re-verify directly using real tools (including checking hidden files with include_hidden=True if counting files), "
+                    "report the exact verified count/evidence, and politely hold your ground if the user's claim does not match reality."
+                )
+            elif resolved_task_msg != payload.message.strip():
                 resolved_task_msg = f"{payload.message.strip()} ({resolved_task_msg})"
             task = await oc.submit(
                 TaskCreate(user_request=resolved_task_msg, task_type=inferred_task_type, metadata=meta)
@@ -400,6 +450,17 @@ def _stream_autonomous_task(
             final_raw_status = getattr(final_task, "status", "unknown")
             final_status_val = str(getattr(final_raw_status, "value", final_raw_status))
             final_meta = getattr(final_task, "metadata", None) or {}
+            approval_key = (str(acc_uuid), conversation_id)
+            if final_status_val == "waiting_approval":
+                runtime._pending_chat_approvals[approval_key] = {
+                    "task_id": str(t_uuid),
+                    "created_at": time.monotonic(),
+                }
+            else:
+                cur_entry = runtime._pending_chat_approvals.get(approval_key)
+                cur_tid = cur_entry.get("task_id") if isinstance(cur_entry, dict) else cur_entry
+                if cur_tid == str(t_uuid):
+                    runtime._pending_chat_approvals.pop(approval_key, None)
             yield _sse({
                 "type": "task_completed",
                 "task_id": str(t_uuid),
@@ -412,6 +473,8 @@ def _stream_autonomous_task(
 
             team_info = (final_meta.get("verification_evidence") or {}).get("team_collaboration")
             reply_text = _format_chat_task_execution_reply(final_task, team_info=team_info)
+            yield _sse({"type": "delta", "text": reply_text})
+            yield _sse({"type": "done"})
             runtime._emit_ws_raw(
                 acc_uuid,
                 "conversation.turn",
@@ -427,8 +490,6 @@ def _stream_autonomous_task(
                     "provider": "sunday-orchestrator",
                 },
             )
-            yield _sse({"type": "delta", "text": reply_text})
-            yield _sse({"type": "done"})
             mem_bridge = runtime.get_memory_bridge()
             if mem_bridge is not None and payload.message.strip():
                 asyncio.create_task(
@@ -450,6 +511,382 @@ def _stream_autonomous_task(
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+_APPROVAL_PAUSE_OR_REJECT_RE = re.compile(
+    r"\b(?:wait|hold\s+on|hold|pause|hang\s+on|one\s+sec|stop|cancel|abort|never\s*mind|nope|nah|no|don'?t|do\s+not|reject|skip)\b",
+    re.IGNORECASE,
+)
+_APPROVAL_MODIFY_RE = re.compile(
+    r"\b(?:but|except|keep|leave|spare|save|only|just|instead|unless|however|minus|without|not|change|modify|exclude)\b",
+    re.IGNORECASE,
+)
+_APPROVAL_STRICT_ACCEPT_RE = re.compile(
+    r"^(?:"
+    r"yes|yeah|yep|yup|approve|approved|confirm|confirmed|proceed|go\s+ahead|do\s+it"
+    r"|(?:yes|yeah|yep|sure|ok|okay),?\s*(?:please\s+)?(?:proceed|go\s+ahead|confirm|do\s+it|delete\s+(?:them|those|all\s+of\s+them|the\s+listed(?:\s+(?:files|items))?|what\s+you\s+listed))"
+    r"|(?:please\s+)?(?:proceed\s+with\s+deleting(?:\s+(?:them|those|what\s+you\s+listed|the\s+listed(?:\s+(?:files|items))?))?|delete\s+(?:what\s+you\s+listed|those\s+listed(?:\s+(?:files|items))?))"
+    r")$",
+    re.IGNORECASE,
+)
+_APPROVAL_PROMPT_MARKERS = (
+    "waiting_approval",
+    "approval required",
+    "reply **yes**",
+    "reply yes",
+    "paused and asked for your input",
+    "confirm",
+)
+
+
+def _classify_approval_reply(message: str) -> Optional[str]:
+    raw = (message or "").strip()
+    if not raw or len(raw) > 180 or "?" in raw:
+        return None
+    txt = re.sub(r"\s+", " ", raw.lower()).rstrip(".! ")
+    if not txt:
+        return None
+    if _APPROVAL_PAUSE_OR_REJECT_RE.search(txt):
+        return "reject"
+    if _APPROVAL_MODIFY_RE.search(txt):
+        return "modify"
+    if _APPROVAL_STRICT_ACCEPT_RE.fullmatch(txt):
+        return "approve"
+    return None
+
+
+async def _invalidate_pending_chat_approval(
+    acc_uuid: uuid.UUID,
+    conversation_id: str,
+    pending_task: Optional[Any],
+    oc: Any,
+    reason: str,
+) -> None:
+    from sunday.core.task_models import TaskStatus
+
+    runtime._pending_chat_approvals.pop((str(acc_uuid), conversation_id), None)
+    if pending_task is None:
+        return
+    t_uuid = uuid.UUID(str(pending_task.id))
+    if getattr(oc, "approval_store", None) is not None:
+        try:
+            for rec in oc.approval_store.list_for_task(t_uuid):
+                if rec.status.value in {"pending", "approved"}:
+                    oc.approval_store.reject(rec.approval_id, task_id=t_uuid, actor="user", reason=reason)
+        except Exception as exc:
+            logger.debug("Approval store invalidate skipped: %s", exc)
+    try:
+        await oc.task_manager.update(t_uuid, {"error": reason, "result": reason})
+        await oc.task_manager.update_status(t_uuid, TaskStatus.CANCELLED)
+    except Exception as exc:
+        logger.debug("Waiting task invalidate skipped: %s", exc)
+
+
+async def _resolve_pending_chat_approval_task(
+    acc_uuid: uuid.UUID,
+    conversation_id: str,
+    oc: Any,
+) -> Optional[Any]:
+    from sunday.core.task_models import TaskStatus
+
+    key = (str(acc_uuid), conversation_id)
+    entry = runtime._pending_chat_approvals.get(key)
+    tid_str = entry.get("task_id") if isinstance(entry, dict) else entry
+    if tid_str:
+        try:
+            task = await oc.get(uuid.UUID(tid_str))
+            if task is not None and task.status == TaskStatus.WAITING_APPROVAL:
+                return task
+        except Exception as exc:
+            logger.debug("Pending chat approval lookup skipped for %s: %s", tid_str, exc)
+        runtime._pending_chat_approvals.pop(key, None)
+
+    try:
+        all_tasks = await oc.list()
+    except Exception as exc:
+        logger.debug("Orchestrator task list failed during pending approval lookup: %s", exc)
+        return None
+    matching = [
+        t
+        for t in (all_tasks or [])
+        if getattr(t, "status", None) == TaskStatus.WAITING_APPROVAL
+        and isinstance(getattr(t, "metadata", None), dict)
+        and t.metadata.get("conversation_id") == conversation_id
+        and str(t.metadata.get("account_id") or "") == str(acc_uuid)
+    ]
+    if not matching:
+        return None
+    matching.sort(key=lambda t: getattr(t, "updated_at", None) or getattr(t, "created_at", None) or datetime.min, reverse=True)
+    chosen = matching[0]
+    runtime._pending_chat_approvals[key] = {"task_id": str(chosen.id), "created_at": time.monotonic()}
+    return chosen
+
+
+def _history_last_assistant_is_approval_prompt(history: Sequence[Any]) -> bool:
+    for turn in reversed(list(history or [])):
+        role = str(getattr(turn, "role", None) or (turn.get("role") if isinstance(turn, dict) else "")).lower()
+        if role != "assistant":
+            continue
+        content = str(getattr(turn, "content", None) or (turn.get("content") if isinstance(turn, dict) else "")).lower()
+        return any(marker in content for marker in _APPROVAL_PROMPT_MARKERS)
+    return True
+
+
+async def _maybe_handle_pending_chat_approval(
+    request: Request,
+    payload: ConversationRequest,
+    auth: Any,
+    conversation_id: str,
+) -> Optional[StreamingResponse]:
+    """Handle conversational yes/no responses to a pending WAITING_APPROVAL task in this conversation."""
+    from sunday.core.task_models import TaskStatus
+    from sunday.intelligence.modes import get_all_system_roots
+
+    acc_uuid = runtime._account_id(auth)
+    oc = runtime.get_orchestrator()
+    pending_task = await _resolve_pending_chat_approval_task(acc_uuid, conversation_id, oc)
+    if pending_task is None:
+        return None
+
+    # Expire stale pending approval immediately if an unrelated assistant turn occurred since the prompt
+    if payload.history and not _history_last_assistant_is_approval_prompt(payload.history):
+        await _invalidate_pending_chat_approval(
+            acc_uuid, conversation_id, pending_task, oc, "Superseded by newer conversation turn"
+        )
+        return None
+
+    decision = _classify_approval_reply(payload.message)
+    if decision is None:
+        await _invalidate_pending_chat_approval(
+            acc_uuid, conversation_id, pending_task, oc, "Superseded by unrelated user message"
+        )
+        return None
+
+    t_uuid = uuid.UUID(str(pending_task.id))
+    approval_key = (str(acc_uuid), conversation_id)
+
+    if decision == "modify":
+        await _invalidate_pending_chat_approval(
+            acc_uuid, conversation_id, pending_task, oc, "User requested modification instead of approving original batch"
+        )
+        modify_msg = (
+            "Got it — I did **not** delete anything from the original list. "
+            "Please tell me the exact updated file(s) or action you want, and I'll confirm before deleting."
+        )
+
+        async def _modify_events() -> AsyncIterator[bytes]:
+            yield _sse({
+                "type": "route",
+                "provider": "sunday-policy",
+                "model": "approval-modified",
+                "is_local": True,
+                "autonomy_mode": "full_autonomy",
+                "reason": "User qualified approval; original batch cancelled without deletion",
+                "conversation_id": conversation_id,
+                "has_images": False,
+            })
+            yield _sse({"type": "delta", "text": modify_msg})
+            yield _sse({"type": "done"})
+
+        return StreamingResponse(
+            _modify_events(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    if decision == "reject":
+        await _invalidate_pending_chat_approval(
+            acc_uuid, conversation_id, pending_task, oc, "Cancelled by user in chat"
+        )
+        cancel_msg = "Understood — cancelled. Nothing was deleted or modified."
+
+        async def _cancel_events() -> AsyncIterator[bytes]:
+            yield _sse({
+                "type": "route",
+                "provider": "sunday-policy",
+                "model": "approval-cancelled",
+                "is_local": True,
+                "autonomy_mode": "full_autonomy",
+                "reason": "User rejected pending destructive/approval-gated action in chat",
+                "conversation_id": conversation_id,
+                "has_images": False,
+            })
+            yield _sse({"type": "delta", "text": cancel_msg})
+            yield _sse({"type": "done"})
+
+        return StreamingResponse(
+            _cancel_events(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    # decision == "approve"
+    meta = dict(pending_task.metadata or {})
+    ve = meta.get("verification_evidence") or {}
+    pending_pa = ve.get("pending_approval") if isinstance(ve, dict) else None
+    pending_q = ve.get("pending_question") if isinstance(ve, dict) else None
+
+    if isinstance(pending_pa, dict) and getattr(oc, "approval_store", None) is not None:
+        batch_items = list(pending_pa.get("batch_approvals") or [])
+        if not batch_items and pending_pa.get("approval_id"):
+            batch_items = [{"approval_id": pending_pa["approval_id"], "step_id": "1"}]
+
+        step_approvals: Dict[str, Dict[str, str]] = {}
+        approved_rec = None
+        for b_item in batch_items:
+            aid_raw = b_item.get("approval_id")
+            sid_raw = str(b_item.get("step_id") or "")
+            if not aid_raw:
+                continue
+            try:
+                rec = oc.approval_store.approve(
+                    uuid.UUID(str(aid_raw)),
+                    task_id=t_uuid,
+                    actor="user",
+                    client_id="chat_stream",
+                )
+                approved_rec = rec
+                step_approvals[sid_raw or str(rec.step_id)] = {
+                    "approval_id": str(rec.approval_id),
+                    "approval_receipt": str(rec.approval_receipt or ""),
+                }
+            except Exception as exc:
+                logger.debug("Batch approval item %s skipped: %s", aid_raw, exc)
+
+        dev_uuid = await runtime._ensure_local_worker_bound_to_account(acc_uuid)
+        device_env = runtime.get_device_environment(dev_uuid)
+        approved_roots = get_all_system_roots(os.getcwd(), device_environment=device_env)
+        meta["device_id"] = str(dev_uuid) if dev_uuid else meta.get("device_id")
+        meta["device_environment"] = device_env or meta.get("device_environment")
+        meta["approved_roots"] = approved_roots
+        meta["allowed_roots"] = approved_roots
+        if step_approvals:
+            meta["step_approvals"] = step_approvals
+        if approved_rec is not None:
+            meta["approval_id"] = str(approved_rec.approval_id)
+            meta["approval_receipt"] = approved_rec.approval_receipt
+        if pending_pa.get("listed_paths"):
+            meta["approved_delete_paths"] = list(pending_pa["listed_paths"])
+        await oc.task_manager.update(t_uuid, {"metadata": meta})
+        await oc.approve(t_uuid)
+        runtime._pending_chat_approvals.pop(approval_key, None)
+
+        async def _resume_events() -> AsyncIterator[bytes]:
+            yield _sse({
+                "type": "route",
+                "provider": "sunday-orchestrator",
+                "model": f"full_autonomy ({meta.get('operating_mode', 'auto')})",
+                "is_local": str(meta.get("operating_mode", "local")).lower() == "local",
+                "autonomy_mode": "full_autonomy",
+                "reason": "Resuming approved checkpoint in Full Autonomy",
+                "conversation_id": conversation_id,
+                "has_images": False,
+            })
+            started_mono = time.monotonic()
+            yield _sse({
+                "type": "task_started",
+                "task_id": str(t_uuid),
+                "task_type": str(getattr(getattr(pending_task, "task_type", None), "value", "system")),
+                "status": "queued",
+                "request": str(getattr(pending_task, "user_request", "") or payload.message)[:240],
+                "operating_mode": str(meta.get("operating_mode", "auto")),
+                "autonomy_mode": "full_autonomy",
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            })
+            await oc.execute(t_uuid)
+            for _ in range(300):
+                cur = await oc.get(t_uuid)
+                cur_raw = getattr(cur, "status", "") if cur is not None else ""
+                cur_status = str(getattr(cur_raw, "value", cur_raw)).lower()
+                if cur and cur_status in {
+                    TaskStatus.COMPLETED.value,
+                    TaskStatus.FAILED.value,
+                    TaskStatus.CANCELLED.value,
+                    TaskStatus.WAITING_APPROVAL.value,
+                    TaskStatus.INTERRUPTED.value,
+                }:
+                    break
+                await asyncio.sleep(0.05)
+
+            final_task = await oc.get(t_uuid) or pending_task
+            final_raw_status = getattr(final_task, "status", "unknown")
+            final_status_val = str(getattr(final_raw_status, "value", final_raw_status))
+            if final_status_val == "waiting_approval":
+                runtime._pending_chat_approvals[approval_key] = {
+                    "task_id": str(t_uuid),
+                    "created_at": time.monotonic(),
+                }
+            yield _sse({
+                "type": "task_completed",
+                "task_id": str(t_uuid),
+                "status": final_status_val,
+                "elapsed_seconds": round(time.monotonic() - started_mono, 1),
+                "steps_count": len((getattr(final_task, "metadata", None) or {}).get("plan_steps") or []),
+                "error": getattr(final_task, "error", None),
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            })
+            reply_text = _format_chat_task_execution_reply(final_task)
+            yield _sse({"type": "delta", "text": reply_text})
+            yield _sse({"type": "done"})
+
+        return StreamingResponse(
+            _resume_events(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    if isinstance(pending_q, dict):
+        listed_items: List[str] = [str(x) for x in (pending_q.get("items") or []) if str(x).strip()]
+        if listed_items:
+            runtime._pending_chat_approvals.pop(approval_key, None)
+            try:
+                await oc.task_manager.update(t_uuid, {"result": "User approved listed items."})
+                await oc.task_manager.update_status(t_uuid, TaskStatus.COMPLETED)
+            except Exception as exc:
+                logger.debug("Pending question task completion update skipped: %s", exc)
+            scoped_prompt = (
+                "Proceed with the approved action ONLY on these exact listed paths (do NOT re-glob or touch any other files): "
+                + ", ".join(listed_items)
+            )
+            scoped_payload = payload.model_copy(update={"message": scoped_prompt})
+            return _stream_autonomous_task(request, scoped_payload, auth, conversation_id)
+
+    return None
+
+
+async def _maybe_dispatch_chat_autonomy(
+    request: Request,
+    payload: ConversationRequest,
+    auth: Any,
+    conversation_id: str,
+    autonomy_mode: str,
+) -> Optional[StreamingResponse]:
+    """Handle pending approvals or actionable Full Autonomy tasks in Sunday Chat."""
+    from sunday.api import conversation_intent
+
+    if autonomy_mode == "full_autonomy" and not payload.attachments:
+        approval_resp = await _maybe_handle_pending_chat_approval(request, payload, auth, conversation_id)
+        if approval_resp is not None:
+            return approval_resp
+
+    if _should_bypass_chat_action_classifier(payload):
+        is_actionable = False
+    else:
+        is_actionable = not payload.attachments and await conversation_intent._classify_actionable_task_request_in_chat(
+            payload.message,
+            history=payload.history,
+        )
+    if not is_actionable:
+        return None
+
+    msg_l = (payload.message or "").strip().lower()
+    is_soft_memory_plan = (
+        msg_l.startswith(("remember that ", "please remember that ", "keep in mind that "))
+        and not any(tok in msg_l for tok in ("delete ", "remove ", "run ", "open ", "browser", "terminal", "shutdown"))
+    )
+    if autonomy_mode != "full_autonomy":
+        return None if is_soft_memory_plan else _stream_restricted_refusal(conversation_id)
+    return _stream_autonomous_task(request, payload, auth, conversation_id)
 
 
 class _SubtitleChunker:
@@ -503,6 +940,8 @@ async def _stream_gateway_with_fallback(
     request: Request,
     payload: ConversationRequest,
     prompt: str,
+    messages: Optional[List[Dict[str, str]]] = None,
+    drawing_active: Optional[bool] = None,
     gateway: Any,
     account_uuid: uuid.UUID,
     conversation_id: str,
@@ -529,6 +968,9 @@ async def _stream_gateway_with_fallback(
     active_model = target_model
     active_is_local = is_local_model
     active_reason = route_reason
+    is_drawing_active = bool(payload.enable_drawing) if drawing_active is None else bool(drawing_active)
+    chat_temperature = 0.35 if (is_drawing_active or (payload.task_hint or "").strip().lower() == "coding") else 0.65
+    chat_max_tokens = (6144 if is_drawing_active else 4096) if not active_is_local else 2048
     is_scroll_cont = bool(payload.scroll_continuation)
     can_auto_fallback = (
         payload.model.lower() == "auto"
@@ -564,6 +1006,12 @@ async def _stream_gateway_with_fallback(
                 **({"collaboration": collaboration_meta} if collaboration_meta and attempt == 0 else {}),
                 **({"extracted_image_text": extracted_image_text} if extracted_image_text else {}),
             })
+            if active_provider == "my_gpu":
+                yield _sse({
+                    "type": "status",
+                    "provider": "my_gpu",
+                    "text": "Starting GPU\u2026",
+                })
             call_kwargs = _build_stream_kwargs(
                 gateway,
                 active_provider,
@@ -573,7 +1021,7 @@ async def _stream_gateway_with_fallback(
                 companion_screenshot_b64=companion_screenshot_b64,
             )
             tag_buffer = ""
-            directive_filter = StreamingDirectiveFilter() if (payload.enable_drawing or payload.voice_mode) else None
+            directive_filter = StreamingDirectiveFilter() if (is_drawing_active or payload.voice_mode) else None
             chunker = _SubtitleChunker()
             t_stream_start = time.perf_counter()
             first_token_ms: Optional[float] = None
@@ -659,12 +1107,14 @@ async def _stream_gateway_with_fallback(
                     "stream": True,
                     "classification_text": _routing_classification_text(payload.message, payload.attachments),
                 }
+                if messages:
+                    call_kwargs["messages"] = messages
                 async for chunk in gateway.stream(
                     prompt=prompt,
                     provider=active_provider,
                     model=active_model,
-                    temperature=0.35,
-                    max_tokens=(6144 if payload.enable_drawing else 2048) if not active_is_local else (2048 if payload.enable_drawing else 1536),
+                    temperature=chat_temperature,
+                    max_tokens=chat_max_tokens,
                     hints=stream_hints,
                     **call_kwargs,
                 ):
@@ -801,9 +1251,13 @@ async def _stream_gateway_with_fallback(
                 active_model = alt_entry.name
                 active_is_local = bool(alt_entry.is_local or is_local_provider(alt_entry.provider))
                 active_reason = f"Fallback after {prev_model} error"
-        yield _sse({"type": "done"})
-
         assistant_full = "".join(assistant_chunks).strip()
+        if not assistant_full:
+            logger.warning("Conversation stream produced empty output for %s/%s", active_provider, active_model)
+            yield _sse({"type": "error", "detail": "The model returned no response. Please try again."})
+            return
+
+        yield _sse({"type": "done"})
         try:
             from sunday.memory.standing_context import get_companion_context_bridge
 
@@ -888,16 +1342,57 @@ async def _prepare_conversation_context(
         from sunday.cognition.capability_registry import get_capability_registry
         from sunday.cognition.introspection import IntrospectionEngine
 
-        cap_reg = get_capability_registry()
-        sm = await runtime.build_live_self_model(auth=auth, force_refresh=False)
-        system_awareness_summary = sm.compact_awareness_block()
-        if IntrospectionEngine.is_introspection_query(payload.message):
+        is_introspection = IntrospectionEngine.is_introspection_query(payload.message)
+        if is_introspection or _needs_system_awareness(payload.message):
+            cap_reg = get_capability_registry()
+            sm = await runtime.build_live_self_model(auth=auth, force_refresh=False)
+            system_awareness_summary = sm.compact_awareness_block()
+        else:
+            cap_reg = None
+            sm = None
+        if is_introspection and cap_reg is not None and sm is not None:
             hist = await cap_reg.load_persisted_history(limit=15)
+            exp_store = None
+            try:
+                from sunday.cognition.experience_learner import get_experience_learning_store
+
+                exp_store = get_experience_learning_store()
+            except Exception as exc:
+                logger.debug("Introspection experience_store unavailable: %s", exc)
+
+            comp_model = None
+            try:
+                from sunday.autonomy.calibration import get_competence_model
+
+                comp_model = get_competence_model()
+            except Exception as exc:
+                logger.debug("Introspection competence_model unavailable: %s", exc)
+
+            aut_ledger = None
+            try:
+                from sunday.autonomy.trust_ledger import get_autonomy_ledger
+
+                aut_ledger = get_autonomy_ledger()
+            except Exception as exc:
+                logger.debug("Introspection autonomy_ledger unavailable: %s", exc)
+
+            event_repo = None
+            try:
+                from sunday.core.execution_events import get_execution_event_repository
+
+                event_repo = get_execution_event_repository()
+            except Exception as exc:
+                logger.debug("Introspection event_repo unavailable: %s", exc)
+
             introspection_answer = IntrospectionEngine(cap_reg).answer(
                 payload.message,
                 self_model=sm,
                 history=hist,
                 account_id=str(account_uuid),
+                experience_store=exp_store,
+                competence_model=comp_model,
+                autonomy_ledger=aut_ledger,
+                event_repo=event_repo,
             ).get("answer")
     except Exception as exc:
         logger.debug("Introspection grounding skipped: %s", exc)

@@ -224,44 +224,45 @@ export const TasksScreen: React.FC<TasksScreenProps> = ({ onOpenApprovals }) => 
             type="button"
             onClick={() => void reconcile()}
             aria-label="Refresh tasks"
-            className="size-10 rounded-lg border border-border bg-card flex items-center justify-center text-muted-foreground hover:text-foreground transition-colors"
+            className="size-11 rounded-xl border border-border bg-card flex items-center justify-center text-muted-foreground hover:text-foreground transition-colors sunday-press shrink-0"
           >
-            <RefreshCw size={15} strokeWidth={1.5} className={loading ? 'animate-spin' : ''} />
+            <RefreshCw size={16} strokeWidth={1.5} className={loading ? 'animate-spin motion-reduce:animate-none' : ''} />
           </button>
         </div>
       </div>
 
       {pendingApprovals.length > 0 && (
-        <button
-          type="button"
-          onClick={onOpenApprovals}
-          className="w-full rounded-xl border border-[#f5a623]/30 bg-[#f5a623]/10 px-4 py-3 flex items-center justify-between text-[13px] text-[#f5a623] font-medium"
-        >
-          <span className="flex items-center gap-2">
-            <ShieldAlert size={16} strokeWidth={1.5} />
-            {pendingApprovals.length} pending approval{pendingApprovals.length > 1 ? 's' : ''} waiting
-          </span>
-          <span className="font-mono text-[11.5px]">Review</span>
-        </button>
+          <button
+            type="button"
+            onClick={onOpenApprovals}
+            className="w-full rounded-xl border border-[#f5a623]/30 bg-[#f5a623]/10 px-4 py-3 flex items-center justify-between gap-2 text-[13px] text-[#f5a623] font-medium"
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              <ShieldAlert size={16} strokeWidth={1.5} className="shrink-0" />
+              <span className="truncate">{pendingApprovals.length} pending approval{pendingApprovals.length > 1 ? 's' : ''} waiting</span>
+            </span>
+            <span className="font-mono text-[11.5px] shrink-0 whitespace-nowrap">Review</span>
+          </button>
       )}
 
       {/* New Workflow / Task Composer */}
       <form onSubmit={handleSubmit} className="flex gap-2">
-        <div className="border border-border bg-card flex-1 flex items-center rounded-xl px-3 h-11 focus-within:border-white/[0.25] transition-colors">
+        <div className="border border-border bg-card flex-1 min-w-0 flex items-center rounded-xl px-3 min-h-[44px] focus-within:border-white/[0.25] transition-colors">
           <span className="font-mono text-[12px] text-accent mr-2 select-none">›_</span>
           <input
             type="text"
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
             placeholder="Dispatch task to Sunday Core or PC..."
-            className="flex-1 bg-transparent text-[13.5px] text-foreground placeholder:text-muted-foreground focus:outline-none"
+            aria-label="Dispatch task"
+            className="flex-1 min-w-0 min-h-[44px] bg-transparent text-[16px] text-foreground placeholder:text-muted-foreground focus:outline-none"
           />
         </div>
         <button
           type="submit"
           disabled={submitting || !prompt.trim()}
           aria-label="Create task"
-          className="sunday-btn-primary h-11 px-4 rounded-xl text-[13px] flex items-center gap-1.5 disabled:opacity-40"
+          className="sunday-btn-primary min-h-[44px] px-4 rounded-xl text-[13px] flex items-center gap-1.5 disabled:opacity-40 shrink-0"
         >
           <Plus size={15} strokeWidth={1.75} />
           <span>Run</span>
@@ -271,7 +272,7 @@ export const TasksScreen: React.FC<TasksScreenProps> = ({ onOpenApprovals }) => 
       {error && <div className="text-xs text-destructive">{error}</div>}
 
       {/* Filter Pills Bar */}
-      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+      <div className="grid grid-cols-3 gap-1.5 py-0.5">
         {(
           [
             ['active', `Active (${activeCount})`],
@@ -283,14 +284,14 @@ export const TasksScreen: React.FC<TasksScreenProps> = ({ onOpenApprovals }) => 
             key={key}
             type="button"
             onClick={() => setFilter(key)}
-            className={`shrink-0 min-h-[44px] px-3 py-1.5 rounded-lg font-mono text-[11.5px] tabular-nums transition-colors flex items-center gap-1.5 border ${
+            className={`min-h-[44px] px-2 py-1.5 rounded-xl font-mono text-[11px] tabular-nums transition-colors flex items-center justify-center gap-1 border truncate sunday-press ${
               filter === key
                 ? 'bg-secondary border-white/[0.18] text-accent font-medium'
                 : 'bg-card border-border text-muted-foreground hover:text-foreground'
             }`}
           >
-            {key === 'active' && <span className="size-1.5 rounded-full bg-accent" />}
-            <span>{label}</span>
+            {key === 'active' && <span className="size-1.5 rounded-full bg-accent shrink-0" />}
+            <span className="truncate">{label}</span>
           </button>
         ))}
       </div>
@@ -376,7 +377,7 @@ export const TasksScreen: React.FC<TasksScreenProps> = ({ onOpenApprovals }) => 
               <button
                 type="button"
                 onClick={onOpenApprovals}
-                className="py-2 rounded-lg bg-[#f5a623]/12 border border-[#f5a623]/30 hover:bg-[#f5a623]/20 text-[#f5a623] font-mono text-[11.5px] flex items-center justify-center gap-1 active:scale-[0.98] transition-colors"
+                className="min-h-[44px] py-2 rounded-xl bg-accent/12 border border-accent/30 hover:bg-accent/20 text-accent font-mono text-[11.5px] flex items-center justify-center gap-1 sunday-press transition-colors"
               >
                 <ShieldAlert size={14} strokeWidth={1.5} /> Review
               </button>
@@ -385,7 +386,7 @@ export const TasksScreen: React.FC<TasksScreenProps> = ({ onOpenApprovals }) => 
                 type="button"
                 disabled={busyActionId === activeTask.id}
                 onClick={() => void handleAction(activeTask.id, 'resume')}
-                className="py-2 rounded-lg bg-secondary hover:bg-[#2a2a2d] border border-border text-sky-400 font-mono text-[11.5px] flex items-center justify-center gap-1 active:scale-[0.98] transition-colors disabled:opacity-40"
+                className="min-h-[44px] py-2 rounded-xl bg-secondary hover:bg-[#2a2a2d] border border-border text-online font-mono text-[11.5px] flex items-center justify-center gap-1 sunday-press transition-colors disabled:opacity-40"
               >
                 <Play size={14} strokeWidth={1.5} /> Resume
               </button>
@@ -395,7 +396,7 @@ export const TasksScreen: React.FC<TasksScreenProps> = ({ onOpenApprovals }) => 
                 disabled={activeTask.status.toLowerCase() !== 'running' || busyActionId === activeTask.id}
                 title={activeTask.status.toLowerCase() === 'running' ? 'Pause running task' : 'Only running tasks can be paused'}
                 onClick={() => void handleAction(activeTask.id, 'pause')}
-                className="py-2 rounded-lg bg-secondary hover:bg-[#2a2a2d] border border-border text-foreground font-mono text-[11.5px] flex items-center justify-center gap-1 active:scale-[0.98] transition-colors disabled:opacity-40 disabled:pointer-events-none"
+                className="min-h-[44px] py-2 rounded-xl bg-secondary hover:bg-[#2a2a2d] border border-border text-foreground font-mono text-[11.5px] flex items-center justify-center gap-1 sunday-press transition-colors disabled:opacity-40 disabled:pointer-events-none"
               >
                 <Pause size={14} strokeWidth={1.5} /> Pause
               </button>
@@ -404,9 +405,9 @@ export const TasksScreen: React.FC<TasksScreenProps> = ({ onOpenApprovals }) => 
               type="button"
               onClick={() => void toggleInspect(activeTask.id)}
               aria-expanded={expandedTaskId === activeTask.id}
-              className={`py-2 rounded-lg font-mono text-[11.5px] border flex items-center justify-center gap-1 active:scale-[0.98] transition-colors ${
+              className={`min-h-[44px] py-2 rounded-xl font-mono text-[11.5px] border flex items-center justify-center gap-1 sunday-press transition-colors ${
                 expandedTaskId === activeTask.id
-                  ? 'bg-secondary text-[#f5a623] border-[#f5a623]/35'
+                  ? 'bg-secondary text-accent border-accent/35'
                   : 'bg-secondary hover:bg-[#2a2a2d] border-border text-foreground'
               }`}
             >
@@ -416,7 +417,7 @@ export const TasksScreen: React.FC<TasksScreenProps> = ({ onOpenApprovals }) => 
               type="button"
               disabled={busyActionId === activeTask.id}
               onClick={() => void handleAction(activeTask.id, 'cancel')}
-              className="py-2 rounded-lg bg-[#e5484d]/15 border border-[#e5484d]/30 hover:bg-[#e5484d]/25 text-[#f28b8f] font-mono text-[11.5px] flex items-center justify-center gap-1 active:scale-[0.98] transition-colors disabled:opacity-40"
+              className="min-h-[44px] py-2 rounded-xl bg-destructive/15 border border-destructive/30 hover:bg-destructive/25 text-destructive-foreground font-mono text-[11.5px] flex items-center justify-center gap-1 sunday-press transition-colors disabled:opacity-40"
             >
               <XCircle size={14} strokeWidth={1.5} /> Stop
             </button>
@@ -466,15 +467,15 @@ export const TasksScreen: React.FC<TasksScreenProps> = ({ onOpenApprovals }) => 
       )}
 
       {/* Automation Sandbox Safety Banner */}
-      <div className="flex items-center gap-3 p-3 rounded-xl bg-[#1b1c1e] border border-[#292d33] shadow-sm">
-        <div className="w-9 h-9 rounded-xl bg-[#292a2c] flex items-center justify-center shrink-0 text-[#ffb77f]">
+      <div className="flex items-center gap-3 p-3.5 rounded-2xl bg-card border border-border">
+        <div className="w-9 h-9 rounded-xl bg-secondary border border-border flex items-center justify-center shrink-0 text-accent">
           <ShieldCheck size={18} />
         </div>
         <div className="flex flex-col min-w-0">
-          <span className="text-[12px] text-[#e3e2e5] font-medium truncate">
+          <span className="text-[12.5px] text-foreground font-medium truncate">
             {offlineLocked ? 'Offline Safety Shield Active' : 'Permission Broker Guardrails Active'}
           </span>
-          <span className="font-mono text-[10px] text-[#94a3b8] truncate">
+          <span className="font-mono text-[10px] text-muted-foreground truncate">
             {autonomy === 'full_autonomy'
               ? 'Autonomous execution policy active across paired PC workspace'
               : 'Restricted mode: sensitive host actions require cryptographic approval'}
@@ -484,12 +485,12 @@ export const TasksScreen: React.FC<TasksScreenProps> = ({ onOpenApprovals }) => 
 
       {/* Task Queue & History Section */}
       <div className="flex flex-col gap-2 pt-1">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <span className="font-display text-[17px] text-[#e3e2e5] font-semibold tracking-tight">
+            <span className="font-display text-[17px] text-foreground font-medium tracking-tight">
               {filter === 'past_logs' ? 'Past Logs' : filter === 'waiting_approval' ? 'Pending Approvals' : 'Active Queue'}
             </span>
-            <span className="px-2 py-0.5 rounded-full bg-[#343537] text-[#c1c7d2] font-mono text-[10px]">
+            <span className="px-2 py-0.5 rounded-full bg-secondary border border-border text-secondary-foreground font-mono text-[10px] tabular-nums">
               {filter === 'past_logs' ? `${completedCount} Done` : `${filteredTasks.length} Shown`}
             </span>
           </div>
@@ -498,15 +499,15 @@ export const TasksScreen: React.FC<TasksScreenProps> = ({ onOpenApprovals }) => 
               type="button"
               disabled={clearingLogs}
               onClick={() => void handleClearPastLogs()}
-              className="px-2.5 py-1 rounded-lg border border-[#292d33] bg-[#1f2022] hover:bg-[#93000a]/50 text-[#ffb4ab] font-mono text-[10.5px] inline-flex items-center gap-1 transition-colors disabled:opacity-45"
+              className="min-h-[44px] px-3 rounded-xl border border-border bg-card hover:bg-destructive/20 text-destructive-foreground font-mono text-[11px] inline-flex items-center gap-1.5 transition-colors disabled:opacity-45 sunday-press"
             >
-              <Trash2 size={12} /> {clearingLogs ? 'Clearing…' : 'Clear Logs'}
+              <Trash2 size={13} /> {clearingLogs ? 'Clearing…' : 'Clear Logs'}
             </button>
           )}
         </div>
 
         {!showActiveCard && listTasks.length === 0 ? (
-          <div className="rounded-xl border border-[#292d33] bg-[#1f2022] p-6 text-center text-xs text-[#94a3b8]">
+          <div className="rounded-2xl border border-border bg-card p-6 text-center text-xs text-muted-foreground">
             No tasks matching this filter.
           </div>
         ) : listTasks.length === 0 ? null : (
@@ -525,7 +526,7 @@ export const TasksScreen: React.FC<TasksScreenProps> = ({ onOpenApprovals }) => 
               return (
                 <div
                   key={t.id}
-                  className="flex flex-col p-3.5 rounded-xl bg-[#1f2022] border border-[#292d33] space-y-2.5"
+                  className="flex flex-col p-3.5 rounded-2xl bg-card border border-border space-y-2.5"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
@@ -569,7 +570,7 @@ export const TasksScreen: React.FC<TasksScreenProps> = ({ onOpenApprovals }) => 
                       <button
                         type="button"
                         onClick={() => void handleAction(t.id, 'pause')}
-                        className="min-h-[34px] px-2.5 rounded-lg border border-[#292d33] bg-[#292a2c] text-[11px] font-mono text-[#e3e2e5] inline-flex items-center gap-1"
+                        className="min-h-[44px] px-3 rounded-xl border border-border bg-secondary text-[11px] font-mono text-foreground inline-flex items-center gap-1 sunday-press"
                       >
                         <Pause size={12} /> Pause
                       </button>
@@ -578,7 +579,7 @@ export const TasksScreen: React.FC<TasksScreenProps> = ({ onOpenApprovals }) => 
                       <button
                         type="button"
                         onClick={() => void handleAction(t.id, 'resume')}
-                        className="min-h-[34px] px-2.5 rounded-lg border border-[#87ceff]/40 bg-[#099ad8]/15 text-[11px] font-mono text-[#87ceff] inline-flex items-center gap-1"
+                        className="min-h-[44px] px-3 rounded-xl border border-online/40 bg-online/15 text-[11px] font-mono text-online inline-flex items-center gap-1 sunday-press"
                       >
                         <Play size={12} /> Resume
                       </button>
@@ -587,7 +588,7 @@ export const TasksScreen: React.FC<TasksScreenProps> = ({ onOpenApprovals }) => 
                       <button
                         type="button"
                         onClick={() => void handleAction(t.id, 'cancel')}
-                        className="min-h-[34px] px-2.5 rounded-lg bg-[#93000a]/70 text-[11px] font-mono text-[#ffdad6] inline-flex items-center gap-1"
+                        className="min-h-[44px] px-3 rounded-xl bg-destructive/20 border border-destructive/35 text-[11px] font-mono text-destructive-foreground inline-flex items-center gap-1 sunday-press"
                       >
                         <Square size={12} /> Cancel
                       </button>
@@ -595,7 +596,7 @@ export const TasksScreen: React.FC<TasksScreenProps> = ({ onOpenApprovals }) => 
                     <button
                       type="button"
                       onClick={() => void toggleInspect(t.id)}
-                      className="ml-auto min-h-[34px] px-2.5 rounded-lg border border-[#292d33] bg-[#292a2c] text-[11px] font-mono text-[#c1c7d2] inline-flex items-center gap-1"
+                      className="ml-auto min-h-[44px] px-3 rounded-xl border border-border bg-secondary text-[11px] font-mono text-secondary-foreground inline-flex items-center gap-1 sunday-press"
                     >
                       <span>Plan &amp; Steps</span>
                       {isExpanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
@@ -605,7 +606,7 @@ export const TasksScreen: React.FC<TasksScreenProps> = ({ onOpenApprovals }) => 
                         type="button"
                         onClick={() => void handleDeleteTask(t.id)}
                         aria-label="Delete task log"
-                        className="min-h-[34px] px-2.5 rounded-lg border border-[#292d33] bg-[#1f2022] hover:bg-[#93000a]/50 text-[11px] font-mono text-[#ffb4ab] inline-flex items-center gap-1"
+                        className="min-h-[44px] px-3 rounded-xl border border-border bg-background hover:bg-destructive/20 text-[11px] font-mono text-destructive-foreground inline-flex items-center gap-1 sunday-press"
                       >
                         <Trash2 size={12} /> Delete
                       </button>
@@ -659,7 +660,7 @@ export const TasksScreen: React.FC<TasksScreenProps> = ({ onOpenApprovals }) => 
               <button
                 type="button"
                 onClick={() => setVisibleLimit((n) => n + 40)}
-                className="w-full py-2.5 rounded-xl border border-[#292d33] bg-[#1f2022] hover:bg-[#292a2c] text-xs font-mono text-[#c1c7d2]"
+                className="w-full min-h-[44px] py-2.5 rounded-xl border border-border bg-card hover:bg-secondary text-xs font-mono text-secondary-foreground sunday-press"
               >
                 Show more ({remainingTasks} remaining)
               </button>

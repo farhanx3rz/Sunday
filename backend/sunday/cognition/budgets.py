@@ -32,6 +32,7 @@ class ExecutionBudget(BaseModel):
     time_budget_seconds: float = Field(default=60.0, description="Overall wall-clock timeout in seconds")
     max_model_calls: int = Field(default=20, description="Maximum model invocations allowed")
     max_replans: int = Field(default=5, description="Maximum replanning attempts")
+    max_steps: int = Field(default=25, description="Hard ceiling on total tool/action executions per task")
     step_timeout_seconds: float = Field(default=30.0, description="Per-step timeout in seconds")
     loop_action_threshold: int = Field(default=3, description="Identical consecutive actions threshold")
     loop_error_threshold: int = Field(default=3, description="Identical consecutive errors threshold")
@@ -48,6 +49,7 @@ class ExecutionBudgetGuard:
         time_budget_seconds: Optional[float] = None,
         max_model_calls: Optional[int] = None,
         max_replans: Optional[int] = None,
+        max_steps: Optional[int] = None,
         cancellation_event: Optional[asyncio.Event] = None,
     ) -> None:
         b = budget or ExecutionBudget()
@@ -55,6 +57,7 @@ class ExecutionBudgetGuard:
         self.time_budget_seconds = time_budget_seconds if time_budget_seconds is not None else b.time_budget_seconds
         self.max_model_calls = max_model_calls if max_model_calls is not None else b.max_model_calls
         self.max_replans = max_replans if max_replans is not None else b.max_replans
+        self.max_steps = max_steps if max_steps is not None else getattr(b, "max_steps", 25)
         self.step_timeout_seconds = max(0.05, float(getattr(b, "step_timeout_seconds", 30.0) or 30.0))
         self.loop_action_threshold = max(2, int(getattr(b, "loop_action_threshold", 3) or 3))
         self.loop_error_threshold = max(2, int(getattr(b, "loop_error_threshold", 3) or 3))
@@ -65,6 +68,7 @@ class ExecutionBudgetGuard:
         self.completion_tokens_used: int = 0
         self.model_calls: int = 0
         self.replan_count: int = 0
+        self.steps_executed_count: int = 0
         self.start_time: datetime = datetime.now(timezone.utc)
         self.action_history: List[str] = []
         self.error_history: List[str] = []
@@ -102,11 +106,23 @@ class ExecutionBudgetGuard:
             )
 
     def record_action(self, action_signature: str) -> None:
-        """Track action history and trip loop breaker on consecutive identical actions."""
+        """Track action history and trip loop breaker on hard step ceiling, consecutive identical actions, or 2-step cycles."""
+        self.steps_executed_count += 1
+        if self.max_steps is not None and self.steps_executed_count > self.max_steps:
+            raise ActionLoopDetectedError(
+                f"Hard step limit exceeded: {self.steps_executed_count} > {self.max_steps}"
+            )
         self.action_history.append(action_signature)
         n = self.loop_action_threshold
         if len(self.action_history) >= n and len(set(self.action_history[-n:])) == 1:
             raise ActionLoopDetectedError(f"Identical action loop detected: {action_signature}")
+        if len(self.action_history) >= 2 * n:
+            tail = self.action_history[-(2 * n) :]
+            pairs = [(tail[2 * i], tail[2 * i + 1]) for i in range(n)]
+            if len(set(pairs)) == 1 and pairs[0][0] != pairs[0][1]:
+                raise ActionLoopDetectedError(
+                    f"Alternating action loop detected: {pairs[0][0]} <-> {pairs[0][1]}"
+                )
 
     def record_error(self, error_signature: str) -> None:
         """Track error history and trip loop breaker on consecutive identical errors."""
@@ -148,6 +164,8 @@ class ExecutionBudgetGuard:
             "elapsed_seconds": round(elapsed, 3),
             "time_budget_seconds": self.time_budget_seconds,
             "replan_count": self.replan_count,
+            "steps_executed": self.steps_executed_count,
+            "max_steps": self.max_steps,
             "max_replans": self.max_replans,
         }
 

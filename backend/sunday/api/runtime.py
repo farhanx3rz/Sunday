@@ -53,6 +53,9 @@ _device_environments: dict[uuid.UUID, Dict[str, Any]] = {}
 _device_connections_lock = asyncio.Lock()
 _pending_device_dispatches: dict[uuid.UUID, asyncio.Future[DeviceTaskResult]] = {}
 _pending_device_dispatch_owners: dict[uuid.UUID, uuid.UUID] = {}
+_pending_stream_signals: dict[str, asyncio.Future[Dict[str, Any]]] = {}
+_pending_stream_signal_owners: dict[str, uuid.UUID] = {}
+_pending_chat_approvals: dict[tuple[str, str], str] = {}
 _dispatch_task_map: dict[str, str] = {}
 _MAIN_EVENT_LOOP: Optional[asyncio.AbstractEventLoop] = None
 _host_live_mic_lock = threading.Lock()
@@ -598,6 +601,38 @@ async def build_live_self_model(*, auth: Any = None, force_refresh: bool = False
         kokoro_service=get_kokoro_service(),
         capability_registry=reg,
     )
+    event_repo = None
+    try:
+        from sunday.core.execution_events import get_execution_event_repository
+
+        event_repo = get_execution_event_repository()
+    except Exception as exc:
+        logger.debug("Self-model event_repo unavailable: %s", exc)
+
+    experience_store = None
+    try:
+        from sunday.cognition.experience_learner import get_experience_learning_store
+
+        experience_store = get_experience_learning_store()
+    except Exception as exc:
+        logger.debug("Self-model experience_store unavailable: %s", exc)
+
+    competence_model = None
+    try:
+        from sunday.autonomy.calibration import get_competence_model
+
+        competence_model = get_competence_model()
+    except Exception as exc:
+        logger.debug("Self-model competence_model unavailable: %s", exc)
+
+    autonomy_ledger = None
+    try:
+        from sunday.autonomy.trust_ledger import get_autonomy_ledger
+
+        autonomy_ledger = get_autonomy_ledger()
+    except Exception as exc:
+        logger.debug("Self-model autonomy_ledger unavailable: %s", exc)
+
     return SelfModelGenerator(reg, hm).generate(
         model_gateway=gw,
         operating_mode=mode.value,
@@ -605,6 +640,10 @@ async def build_live_self_model(*, auth: Any = None, force_refresh: bool = False
         autonomy_mode=str(getattr(settings, "autonomy_mode", "restricted") or "restricted").lower(),
         device_environments={str(k): v for k, v in _device_environments.items()},
         account_id=str(acc_id) if acc_id is not None else None,
+        event_repo=event_repo,
+        experience_store=experience_store,
+        competence_model=competence_model,
+        autonomy_ledger=autonomy_ledger,
     )
 
 
@@ -729,8 +768,10 @@ def _save_runtime_routing_state(gw: Any = None) -> None:
                 disabled.append(str(item))
         disabled = sorted(set(disabled))
     ds_selected = None
+    mg_selected = None
     if hasattr(gateway, "_provider_selected_models"):
         ds_selected = gateway._provider_selected_models.get("deepseek")
+        mg_selected = gateway._provider_selected_models.get("my_gpu")
     runtime_routing_store.save(
         RuntimeRoutingState(
             operating_mode=str(getattr(settings, "operating_mode", "local") or "local").lower(),
@@ -742,6 +783,7 @@ def _save_runtime_routing_state(gw: Any = None) -> None:
             disabled_models=disabled,
             provider_priority=list(getattr(prefs, "provider_priority", []) or []),
             deepseek_selected_model=ds_selected,
+            my_gpu_selected_model=mg_selected,
             local_preferred_provider=getattr(prefs, "local_preferred_provider", None) or "ollama",
             local_preferred_model=getattr(prefs, "local_preferred_model", None),
             online_preferred_provider=getattr(prefs, "online_preferred_provider", None),

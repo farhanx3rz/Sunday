@@ -32,6 +32,10 @@ _OPPOSING_PAIRS: List[Tuple[set[str], set[str]]] = [
     ({"concise", "direct", "brief", "short"}, {"detailed", "verbose", "long", "exhaustive"}),
     ({"local", "offline"}, {"online", "cloud"}),
     ({"step", "steps"}, {"summary", "high-level"}),
+    ({"dark", "night"}, {"light", "day"}),
+    ({"enable", "enabled", "allow", "on"}, {"disable", "disabled", "block", "off"}),
+    ({"auto", "automatic", "autonomous"}, {"manual", "restricted"}),
+    ({"always", "every"}, {"never", "none"}),
 ]
 
 
@@ -77,6 +81,9 @@ def _is_contradictory(new_text: str, old_text: str) -> bool:
             if (new_left and old_right) or (new_right and old_left):
                 return True
     if ("don't" in new_text.lower() or "never" in new_text.lower() or "stop" in new_text.lower()) and _jaccard(list(nt), list(ot)) >= 0.35:
+        return True
+    new_low = new_text.lower()
+    if any(cue in new_low for cue in ("switched to", "changed to", "instead of", "no longer")) and _jaccard(list(nt), list(ot)) >= 0.25:
         return True
     return False
 
@@ -412,4 +419,84 @@ class MemoryConsolidator:
         return {
             "project_summaries": summaries,
             "unfinished_goals": unfinished_goals[:5],
+        }
+
+    async def prune_redundant_and_stale(
+        self,
+        *,
+        account_id: Union[UUID, str],
+        owner_id: Union[UUID, str],
+        similarity_threshold: float = 0.80,
+        dry_run: bool = False,
+    ) -> Dict[str, int]:
+        """Archive expired memories and redundant near-duplicates while keeping highest-confidence items."""
+        acc, own = str(account_id), str(owner_id)
+        now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
+        expired_archived = 0
+        duplicates_archived = 0
+        active_remaining = 0
+
+        async with self.session_factory() as session:
+            stmt = (
+                select(MemoryItem)
+                .where(
+                    MemoryItem.account_id == acc,
+                    MemoryItem.owner_id == own,
+                    MemoryItem.status == MemoryStatus.ACTIVE.value,
+                )
+            )
+            items = list((await session.execute(stmt)).scalars().all())
+
+            non_expired: List[MemoryItem] = []
+            for item in items:
+                if item.expires_at is not None and item.expires_at <= now_naive:
+                    expired_archived += 1
+                    if not dry_run:
+                        item.status = MemoryStatus.ARCHIVED.value
+                        item.updated_at = now_naive
+                else:
+                    non_expired.append(item)
+
+            by_type: Dict[str, List[MemoryItem]] = {}
+            for item in non_expired:
+                by_type.setdefault(str(item.memory_type), []).append(item)
+
+            for group in by_type.values():
+                group.sort(
+                    key=lambda x: (
+                        float(x.confidence or 0.0),
+                        float(x.importance or 0.0),
+                        x.updated_at or now_naive,
+                    ),
+                    reverse=True,
+                )
+                kept: List[Tuple[Optional[str], List[str], str]] = []
+                for item in group:
+                    pfx = _extract_title_prefix(item.content)
+                    toks = tokenize(item.content)
+                    is_dup = False
+                    for k_pfx, k_toks, k_content in kept:
+                        if pfx and k_pfx and pfx != k_pfx:
+                            continue
+                        if _jaccard(toks, k_toks) >= similarity_threshold and not _is_contradictory(
+                            item.content, k_content
+                        ):
+                            is_dup = True
+                            break
+                    if is_dup:
+                        duplicates_archived += 1
+                        if not dry_run:
+                            item.status = MemoryStatus.ARCHIVED.value
+                            item.updated_at = now_naive
+                    else:
+                        kept.append((pfx, toks, item.content))
+                        active_remaining += 1
+
+            if not dry_run and (expired_archived > 0 or duplicates_archived > 0):
+                await session.commit()
+
+        return {
+            "expired_archived": expired_archived,
+            "duplicates_archived": duplicates_archived,
+            "active_remaining": active_remaining,
         }

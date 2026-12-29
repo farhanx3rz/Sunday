@@ -61,6 +61,8 @@ class FileEntryInfo(BaseModel):
     extension: str = ""
     sha256: Optional[str] = None
     modified_at: Optional[str] = None
+    is_symlink: bool = False
+    is_junction: bool = False
 
 
 class RollbackRecord(BaseModel):
@@ -296,6 +298,7 @@ class DeleteFileInput(BaseModel):
     path: str = Field(..., min_length=1, max_length=1024)
     expected_sha256: Optional[str] = Field(default=None, min_length=64, max_length=64)
     preserve_backup: bool = True
+    use_recycle_bin: bool = False
 
 
 class DeleteFileOutput(BaseModel):
@@ -304,7 +307,25 @@ class DeleteFileOutput(BaseModel):
     path: str
     deleted: bool
     verified: bool
+    moved_to_recycle_bin: bool = False
     rollback: Optional[RollbackRecord] = None
+    changed_resources: List[str] = Field(default_factory=list)
+
+
+class TrashFileInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    path: str = Field(..., min_length=1, max_length=1024)
+    expected_sha256: Optional[str] = Field(default=None, min_length=64, max_length=64)
+
+
+class TrashFileOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    path: str
+    trashed: bool
+    moved_to_recycle_bin: bool
+    verified: bool
     changed_resources: List[str] = Field(default_factory=list)
 
 

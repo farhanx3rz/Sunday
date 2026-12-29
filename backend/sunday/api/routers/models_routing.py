@@ -25,6 +25,7 @@ router = APIRouter(tags=["models"])
 class ProviderConfigConnectRequest(BaseModel):
     provider: str = "grok"
     api_key: str
+    base_url: Optional[str] = None
     activate_online: bool = True
     preferred_model: Optional[str] = None
     append_key: bool = False
@@ -187,7 +188,14 @@ async def connect_online_provider(
     from sunday.intelligence.credentials import CredentialResolver
     from sunday.intelligence.health import HealthCheckRecord
     from sunday.intelligence.model_catalog import HealthStatus
-    from sunday.intelligence.providers.openai_compatible import DeepSeekProvider, GeminiProvider, GrokProvider, NvidiaProvider
+    from sunday.intelligence.providers.openai_compatible import (
+        DeepSeekProvider,
+        GeminiProvider,
+        GrokProvider,
+        MyGpuProvider,
+        NvidiaProvider,
+        validate_my_gpu_url,
+    )
 
     provider_id = payload.provider.strip().lower()
     if provider_id == "xai":
@@ -196,7 +204,9 @@ async def connect_online_provider(
         provider_id = "gemini"
     elif provider_id in {"nvidia_nim", "nim"}:
         provider_id = "nvidia"
-    if provider_id not in {"grok", "deepseek", "gemini", "nvidia"}:
+    elif provider_id in {"my-gpu", "mygpu"}:
+        provider_id = "my_gpu"
+    if provider_id not in {"grok", "deepseek", "gemini", "nvidia", "my_gpu"}:
         raise HTTPException(status_code=400, detail=f"Unsupported online provider: {provider_id}")
 
     api_key = payload.api_key.strip()
@@ -213,16 +223,27 @@ async def connect_online_provider(
     if blocked is not None:
         raise HTTPException(status_code=403, detail="Strict local-only profile blocks external provider activation.")
 
-    if provider_id == "deepseek":
+    normalized_my_gpu_url: Optional[str] = None
+    if provider_id == "my_gpu":
+        raw_url = (payload.base_url or "").strip() or (CredentialResolver.get_base_url("my_gpu") or "")
+        try:
+            normalized_my_gpu_url = validate_my_gpu_url(raw_url)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        probe = MyGpuProvider(base_url=normalized_my_gpu_url, api_key=api_key)
+        health_res, discovered_my_gpu = await probe.connect_probe()
+    elif provider_id == "deepseek":
         probe = DeepSeekProvider(api_key=api_key)
+        health_res = await probe.health()
     elif provider_id == "gemini":
         probe = GeminiProvider(api_key=api_key)
+        health_res = await probe.health()
     elif provider_id == "nvidia":
         probe = NvidiaProvider(api_key=api_key)
+        health_res = await probe.health()
     else:
         probe = GrokProvider(api_key=api_key)
-
-    health_res = await probe.health()
+        health_res = await probe.health()
     request_id = request.headers.get("x-request-id")
 
     if not health_res.healthy:
@@ -240,7 +261,23 @@ async def connect_online_provider(
     gw = runtime.get_model_gateway()
     CredentialResolver.set_api_key(provider_id, api_key, append=bool(payload.append_key))
 
-    if provider_id == "deepseek":
+    if provider_id == "my_gpu":
+        assert normalized_my_gpu_url is not None
+        CredentialResolver.set_base_url("my_gpu", normalized_my_gpu_url)
+        discovered = discovered_my_gpu
+        CredentialResolver.set_cached_models("my_gpu", [e.name for e in discovered])
+        entries = gw.sync_my_gpu_models(discovered if discovered else None, selected_model=payload.preferred_model)
+        available_names = [e.name for e in entries]
+        if payload.preferred_model and payload.preferred_model.strip() in available_names:
+            primary_model = payload.preferred_model.strip()
+        elif available_names:
+            primary_model = available_names[0]
+        else:
+            primary_model = MyGpuProvider.DEFAULT_MODELS[0]
+        if hasattr(gw, "_provider_selected_models"):
+            gw._provider_selected_models["my_gpu"] = primary_model
+        default_msg = "Connected to My GPU"
+    elif provider_id == "deepseek":
         primary_model = DeepSeekProvider.normalize_selected_model(payload.preferred_model)
         gw.sync_deepseek_models(selected_model=primary_model)
         default_msg = "Connected to DeepSeek"
@@ -290,6 +327,10 @@ async def connect_online_provider(
 
     gw.preferences.preferred_provider = provider_id
     gw.preferences.preferred_model = primary_model
+    gw.preferences.online_preferred_provider = provider_id
+    gw.preferences.online_preferred_model = primary_model
+    if hasattr(gw, "_provider_selected_models"):
+        gw._provider_selected_models[provider_id] = primary_model
     existing_priority = [p for p in (gw.preferences.provider_priority or []) if p != provider_id]
     gw.preferences.provider_priority = [provider_id] + existing_priority
 
@@ -333,7 +374,9 @@ async def remove_online_provider(
         norm = "gemini"
     elif norm in {"nvidia_nim", "nim"}:
         norm = "nvidia"
-    if norm not in {"grok", "openai", "anthropic", "deepseek", "gemini", "nvidia"}:
+    elif norm in {"my-gpu", "mygpu"}:
+        norm = "my_gpu"
+    if norm not in {"grok", "openai", "anthropic", "deepseek", "gemini", "nvidia", "my_gpu"}:
         raise HTTPException(status_code=400, detail=f"Unsupported provider: {provider_name}")
 
     CredentialResolver.delete_api_key(norm, key_id=key_id)
@@ -346,11 +389,20 @@ async def remove_online_provider(
         if gw.preferences.preferred_provider == norm:
             gw.preferences.preferred_provider = None
             gw.preferences.preferred_model = None
+        if getattr(gw.preferences, "online_preferred_provider", None) == norm:
+            gw.preferences.online_preferred_provider = None
+            gw.preferences.online_preferred_model = None
+        if getattr(gw.preferences, "auto_preferred_provider", None) == norm:
+            gw.preferences.auto_preferred_provider = None
+            gw.preferences.auto_preferred_model = None
 
     cfg = _build_providers_config_status()
     if gw.preferences.preferred_provider is None and cfg.get("active_provider"):
         gw.preferences.preferred_provider = cfg["active_provider"]
         gw.preferences.preferred_model = cfg.get("active_model")
+    if getattr(gw.preferences, "online_preferred_provider", None) is None and cfg.get("active_provider"):
+        gw.preferences.online_preferred_provider = cfg["active_provider"]
+        gw.preferences.online_preferred_model = cfg.get("active_model")
     if runtime.settings.operating_mode == "online" and not cfg["online_ready"]:
         runtime.settings.operating_mode = "local"
         gw.preferences.prefer_local = True
@@ -388,9 +440,11 @@ async def set_primary_online_provider(
         norm = "gemini"
     elif norm in {"nvidia_nim", "nim"}:
         norm = "nvidia"
-    if norm not in {"grok", "deepseek", "gemini", "nvidia"}:
+    elif norm in {"my-gpu", "mygpu"}:
+        norm = "my_gpu"
+    if norm not in {"grok", "deepseek", "gemini", "nvidia", "my_gpu"}:
         raise HTTPException(status_code=400, detail=f"Unsupported online provider: {provider_name}")
-    if not CredentialResolver.has_api_key(norm):
+    if not CredentialResolver.has_api_key(norm) or (norm == "my_gpu" and not CredentialResolver.get_base_url("my_gpu")):
         raise HTTPException(status_code=404, detail=f"Provider '{norm}' is not configured.")
 
     body = payload or {}
@@ -400,32 +454,58 @@ async def set_primary_online_provider(
 
     gw = runtime.get_model_gateway()
     gw.preferences.preferred_provider = norm
+    gw.preferences.online_preferred_provider = norm
     rest = [p for p in (gw.preferences.provider_priority or []) if p != norm]
     gw.preferences.provider_priority = [norm] + rest
 
     pref_model = body.get("preferred_model")
-    if isinstance(pref_model, str) and pref_model.strip():
+    raw_model = pref_model.strip() if isinstance(pref_model, str) else ""
+    if raw_model.lower().startswith(f"{norm}:"):
+        raw_model = raw_model.split(":", 1)[1].strip()
+
+    chosen: Optional[str] = None
+    if raw_model:
         if norm == "deepseek":
-            chosen = DeepSeekProvider.normalize_selected_model(pref_model.strip())
-            gw.preferences.preferred_model = chosen
+            chosen = DeepSeekProvider.normalize_selected_model(raw_model)
             gw.sync_deepseek_models(selected_model=chosen)
         elif norm == "gemini":
-            chosen = GeminiProvider.normalize_selected_model(pref_model.strip())
-            gw.preferences.preferred_model = chosen
-            if hasattr(gw, "_provider_selected_models"):
-                gw._provider_selected_models["gemini"] = chosen
+            chosen = GeminiProvider.normalize_selected_model(raw_model)
+        elif norm == "my_gpu":
+            chosen = raw_model
+            gw.sync_my_gpu_models(selected_model=chosen)
         else:
-            gw.preferences.preferred_model = pref_model.strip()
+            chosen = raw_model
     else:
         entries = gw.catalog.list_by_provider(norm)
         if entries:
-            gw.preferences.preferred_model = entries[0].name
+            chosen = entries[0].name
+        elif norm == "deepseek":
+            chosen = "deepseek-chat"
+        elif norm == "gemini":
+            chosen = "gemini-2.5-flash"
+
+    if chosen:
+        gw.preferences.preferred_model = chosen
+        gw.preferences.online_preferred_model = chosen
+        if hasattr(gw, "_provider_selected_models"):
+            gw._provider_selected_models[norm] = chosen
+
+    online_providers = {"grok", "deepseek", "gemini", "nvidia", "my_gpu"}
+    auto_prov = getattr(gw.preferences, "auto_preferred_provider", None)
+    if auto_prov in online_providers or str(getattr(runtime.settings, "operating_mode", "") or "").lower() == "auto":
+        gw.preferences.auto_preferred_provider = norm
+        if chosen:
+            gw.preferences.auto_preferred_model = chosen
 
     if body.get("activate_online"):
         runtime.settings.operating_mode = "online"
         gw.preferences.prefer_local = False
         gw.preferences.allow_cloud_fallback = True
-        _emit_mode_changed_event(mode="online", provider=norm, model=gw.preferences.preferred_model)
+    _emit_mode_changed_event(
+        mode=runtime.settings.operating_mode,
+        provider=norm,
+        model=gw.preferences.preferred_model,
+    )
 
     runtime._save_runtime_routing_state(gw)
     cfg = _build_providers_config_status()
@@ -545,6 +625,8 @@ async def update_routing_preferences(
         pref.preferred_provider = payload["preferred_provider"] or None
     if "preferred_model" in payload:
         raw_pm = str(payload["preferred_model"] or "").strip()
+        if raw_pm and pref.preferred_provider and raw_pm.lower().startswith(f"{pref.preferred_provider}:"):
+            raw_pm = raw_pm.split(":", 1)[1].strip()
         pref.preferred_model = raw_pm if raw_pm and "embed" not in raw_pm.lower() else None
     if "local_preferred_provider" in payload:
         pref.local_preferred_provider = (
@@ -565,11 +647,10 @@ async def update_routing_preferences(
             else None
         )
     if "online_preferred_model" in payload:
-        pref.online_preferred_model = (
-            str(payload["online_preferred_model"]).strip() or None
-            if payload["online_preferred_model"]
-            else None
-        )
+        raw_om = str(payload["online_preferred_model"] or "").strip()
+        if raw_om and pref.online_preferred_provider and raw_om.lower().startswith(f"{pref.online_preferred_provider}:"):
+            raw_om = raw_om.split(":", 1)[1].strip()
+        pref.online_preferred_model = raw_om or None
     if "auto_preferred_provider" in payload:
         pref.auto_preferred_provider = (
             str(payload["auto_preferred_provider"]).strip().lower() or None
@@ -577,11 +658,10 @@ async def update_routing_preferences(
             else None
         )
     if "auto_preferred_model" in payload:
-        pref.auto_preferred_model = (
-            str(payload["auto_preferred_model"]).strip() or None
-            if payload["auto_preferred_model"]
-            else None
-        )
+        raw_am = str(payload["auto_preferred_model"] or "").strip()
+        if raw_am and pref.auto_preferred_provider and raw_am.lower().startswith(f"{pref.auto_preferred_provider}:"):
+            raw_am = raw_am.split(":", 1)[1].strip()
+        pref.auto_preferred_model = raw_am or None
     if "provider_priority" in payload and isinstance(payload["provider_priority"], list):
         pref.provider_priority = [str(p).strip().lower() for p in payload["provider_priority"] if str(p).strip()]
     if "allow_cloud_fallback" in payload and isinstance(payload["allow_cloud_fallback"], bool):
@@ -614,7 +694,7 @@ async def update_routing_preferences(
                 pref.local_preferred_provider = pref.preferred_provider or "ollama"
                 pref.local_preferred_model = pref.preferred_model
         elif mode == "online" and "online_preferred_provider" not in payload and "online_preferred_model" not in payload:
-            if not pref.preferred_provider or pref.preferred_provider in {"grok", "deepseek", "gemini", "nvidia"}:
+            if not pref.preferred_provider or pref.preferred_provider in {"grok", "deepseek", "gemini", "nvidia", "my_gpu"}:
                 pref.online_preferred_provider = pref.preferred_provider
                 pref.online_preferred_model = pref.preferred_model
         elif mode == "auto" and "auto_preferred_provider" not in payload and "auto_preferred_model" not in payload:
@@ -650,12 +730,36 @@ async def update_routing_preferences(
                 if p_attr in {"preferred_provider", "online_preferred_provider"} and hasattr(gw, "_provider_selected_models"):
                     gw._provider_selected_models["gemini"] = norm_gem
 
+    if gw.credential_resolver.has_api_key("my_gpu") and gw.credential_resolver.get_base_url("my_gpu"):
+        for p_attr, m_attr in (
+            ("preferred_provider", "preferred_model"),
+            ("online_preferred_provider", "online_preferred_model"),
+            ("auto_preferred_provider", "auto_preferred_model"),
+        ):
+            raw_mg_model = getattr(pref, m_attr, None)
+            if getattr(pref, p_attr, None) == "my_gpu" and raw_mg_model:
+                if p_attr in {"preferred_provider", "online_preferred_provider"} and hasattr(gw, "_provider_selected_models"):
+                    gw._provider_selected_models["my_gpu"] = raw_mg_model
+                    gw.sync_my_gpu_models(selected_model=raw_mg_model)
+
+    for prov_id in ("grok", "nvidia"):
+        if gw.credential_resolver.has_api_key(prov_id):
+            for p_attr, m_attr in (
+                ("preferred_provider", "preferred_model"),
+                ("online_preferred_provider", "online_preferred_model"),
+                ("auto_preferred_provider", "auto_preferred_model"),
+            ):
+                raw_m = getattr(pref, m_attr, None)
+                if getattr(pref, p_attr, None) == prov_id and raw_m:
+                    if p_attr in {"preferred_provider", "online_preferred_provider"} and hasattr(gw, "_provider_selected_models"):
+                        gw._provider_selected_models[prov_id] = raw_m
+
     priority_candidate = pref.online_preferred_provider or pref.preferred_provider
-    if "online_preferred_provider" in payload and pref.online_preferred_provider in {"grok", "deepseek", "gemini", "nvidia"}:
+    if "online_preferred_provider" in payload and pref.online_preferred_provider in {"grok", "deepseek", "gemini", "nvidia", "my_gpu"}:
         priority_candidate = pref.online_preferred_provider
-    elif "preferred_provider" in payload and pref.preferred_provider in {"grok", "deepseek", "gemini", "nvidia"}:
+    elif "preferred_provider" in payload and pref.preferred_provider in {"grok", "deepseek", "gemini", "nvidia", "my_gpu"}:
         priority_candidate = pref.preferred_provider
-    if priority_candidate in {"grok", "deepseek", "gemini", "nvidia"}:
+    if priority_candidate in {"grok", "deepseek", "gemini", "nvidia", "my_gpu"}:
         rest = [p for p in (pref.provider_priority or []) if p != priority_candidate]
         pref.provider_priority = [priority_candidate] + rest
 

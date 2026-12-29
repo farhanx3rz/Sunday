@@ -264,9 +264,10 @@ class OllamaProvider(ProviderAdapter):
         max_tokens: Optional[int] = None,
         kwargs: Dict[str, Any],
     ) -> Dict[str, Any]:
-        """Build an Ollama /api/generate payload with isolated model-specific profile & workarounds."""
+        """Build an Ollama /api/chat or /api/generate payload with model-specific profile & workarounds."""
         profile = self.get_model_profile(model)
         images = _clean_ollama_images(kwargs.pop("images", None))
+        raw_messages = kwargs.pop("messages", None)
         kwargs.pop("hints", None)
         kwargs.pop("task_id", None)
 
@@ -293,14 +294,40 @@ class OllamaProvider(ProviderAdapter):
         if effective_max_tokens is not None:
             options["num_predict"] = effective_max_tokens
 
-        payload: Dict[str, Any] = {
-            "model": model,
-            "prompt": prompt,
-            "stream": stream,
-            "options": options,
-        }
-        if images:
-            payload["images"] = images
+        ollama_msgs: list[dict[str, Any]] = []
+        if isinstance(raw_messages, list) and raw_messages:
+            for m in raw_messages:
+                if not isinstance(m, dict):
+                    continue
+                role = str(m.get("role") or "").strip().lower()
+                content = m.get("content")
+                if role in {"system", "user", "assistant"} and isinstance(content, str):
+                    ollama_msgs.append({"role": role, "content": content})
+
+        use_chat = bool(ollama_msgs)
+        if use_chat:
+            if images:
+                last_user = next((m for m in reversed(ollama_msgs) if m["role"] == "user"), None)
+                if last_user is not None:
+                    last_user["images"] = images
+                else:
+                    ollama_msgs.append({"role": "user", "content": prompt, "images": images})
+            payload: Dict[str, Any] = {
+                "model": model,
+                "messages": ollama_msgs,
+                "stream": stream,
+                "options": options,
+            }
+        else:
+            payload = {
+                "model": model,
+                "prompt": prompt,
+                "stream": stream,
+                "options": options,
+            }
+            if images:
+                payload["images"] = images
+
         if not profile.supports_structured_output and kwargs.get("format") == "json":
             kwargs.pop("format", None)
         payload.update(kwargs)
@@ -390,12 +417,14 @@ class OllamaProvider(ProviderAdapter):
                 max_tokens=max_tokens,
                 kwargs=kwargs,
             )
+            use_chat = isinstance(payload.get("messages"), list)
+            endpoint = "/api/chat" if use_chat else "/api/generate"
             async with httpx.AsyncClient(timeout=self.timeout) as client:
                 await self._maybe_unload_previous_model(client, model)
                 max_attempts = 2
                 response: Optional[httpx.Response] = None
                 for attempt in range(max_attempts):
-                    response = await client.post(f"{self.base_url}/api/generate", json=payload)
+                    response = await client.post(f"{self.base_url}{endpoint}", json=payload)
                     if response.status_code < 400:
                         break
                     err = _build_ollama_http_error(response.status_code, response.text, model)
@@ -429,8 +458,13 @@ class OllamaProvider(ProviderAdapter):
                 prompt_tokens = int(data.get("prompt_eval_count") or 0)
                 completion_tokens = int(data.get("eval_count") or 0)
                 total_tokens = prompt_tokens + completion_tokens
+                out_text = (
+                    (data.get("message") or {}).get("content", "")
+                    if use_chat
+                    else data.get("response", "")
+                )
                 return GenerationResult(
-                    text=data.get("response", ""),
+                    text=out_text,
                     model=model,
                     provider="ollama",
                     usage={
@@ -471,11 +505,13 @@ class OllamaProvider(ProviderAdapter):
             max_tokens=max_tokens,
             kwargs=kwargs,
         )
+        use_chat = isinstance(payload.get("messages"), list)
+        endpoint = "/api/chat" if use_chat else "/api/generate"
 
         try:
             async with httpx.AsyncClient(timeout=self.timeout) as client:
                 await self._maybe_unload_previous_model(client, model)
-                async with client.stream("POST", f"{self.base_url}/api/generate", json=payload) as response:
+                async with client.stream("POST", f"{self.base_url}{endpoint}", json=payload) as response:
                     if response.status_code >= 400:
                         body_text = (await response.aread()).decode("utf-8", errors="replace")
                         raise _build_ollama_http_error(response.status_code, body_text, model)
@@ -485,8 +521,13 @@ class OllamaProvider(ProviderAdapter):
                         if not line or not line.strip():
                             continue
                         chunk_data = json.loads(line)
+                        chunk_text = (
+                            (chunk_data.get("message") or {}).get("content", "")
+                            if use_chat
+                            else chunk_data.get("response", "")
+                        )
                         yield StreamChunk(
-                            text=chunk_data.get("response", ""),
+                            text=chunk_text,
                             done=chunk_data.get("done", False),
                             metadata={"model": chunk_data.get("model", model)},
                         )

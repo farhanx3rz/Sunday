@@ -31,6 +31,7 @@ interface CoreAnchor {
 export interface NeuralCoreFallbackProps {
   state: CoreState
   intelligenceMode?: IntelligenceMode
+  abliterated?: boolean
   eventSignal?: HoloActivityEvent | null
   variant?: 'hero' | 'ambient' | 'compact'
   anchors?: CoreAnchor[]
@@ -678,9 +679,23 @@ const BIN_BLUE: V3[] = [
   [220, 246, 255],
 ]
 
+const BIN_RED: V3[] = [
+  [132, 10, 16],
+  [196, 18, 26],
+  [238, 34, 44],
+  [255, 68, 76],
+  [255, 134, 138],
+  [255, 218, 220],
+]
+
+function blendV3(a: V3, b: V3, t: number): V3 {
+  return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+}
+
 export function NeuralCoreFallback({
   state,
   intelligenceMode = 'local',
+  abliterated = false,
   eventSignal = null,
   variant = 'hero',
   anchors,
@@ -707,6 +722,7 @@ export function NeuralCoreFallback({
   const live = useRef({
     state,
     intelligenceMode,
+    abliterated,
     highlight,
     paused,
     zoom,
@@ -715,6 +731,7 @@ export function NeuralCoreFallback({
   })
   live.current.state = state
   live.current.intelligenceMode = intelligenceMode
+  live.current.abliterated = abliterated
   live.current.highlight = highlight
   live.current.paused = paused
   live.current.zoom = zoom
@@ -788,6 +805,22 @@ export function NeuralCoreFallback({
       [0.5, 'rgba(28,138,255,0.22)'],
       [1, 'rgba(10,72,190,0)'],
     ])
+    const glowRed = makeSprite(64, [
+      [0, 'rgba(255,228,230,1)'],
+      [0.16, 'rgba(255,78,86,0.88)'],
+      [0.44, 'rgba(220,24,38,0.32)'],
+      [1, 'rgba(130,8,18,0)'],
+    ])
+    const dotRed = makeSprite(16, [
+      [0, 'rgba(255,234,236,1)'],
+      [0.45, 'rgba(255,82,92,0.9)'],
+      [1, 'rgba(215,24,36,0)'],
+    ])
+    const bokehRed = makeSprite(32, [
+      [0, 'rgba(255,88,96,0.45)'],
+      [0.5, 'rgba(220,28,42,0.22)'],
+      [1, 'rgba(135,10,20,0)'],
+    ])
 
     let w = 0
     let h = 0
@@ -826,6 +859,7 @@ export function NeuralCoreFallback({
       hl: [0, 0, 0, 0, 0, 0],
     }
     let animTheme = live.current.intelligenceMode === 'online' ? 1 : 0
+    let animAbliterated = live.current.abliterated ? 1 : 0
     const pulses: Pulse[] = []
     let t0 = performance.now()
     let time = 0
@@ -874,15 +908,19 @@ export function NeuralCoreFallback({
       const ctrl = ctrlRef.current!
       ctrl.setBaseState(live.current.state)
       ctrl.setIntelligenceMode(live.current.intelligenceMode)
+      ctrl.setAbliterated(live.current.abliterated)
       ctrl.step(dt, now / 1000, live.current.paused, reduced)
       const life = ctrl.life
 
       const targetTheme = live.current.intelligenceMode === 'online' ? 1 : 0
       animTheme += (targetTheme - animTheme) * (1 - Math.exp(-dt * 3.2))
       if (Math.abs(targetTheme - animTheme) < 0.0005) animTheme = targetTheme
-      const glow = animTheme >= 0.5 ? glowBlue : glowAmber
-      const dot = animTheme >= 0.5 ? dotBlue : dotAmber
-      const bokeh = animTheme >= 0.5 ? bokehBlue : bokehAmber
+      const targetAbliterated = live.current.abliterated ? 1 : 0
+      animAbliterated += (targetAbliterated - animAbliterated) * (1 - Math.exp(-dt * 3.2))
+      if (Math.abs(targetAbliterated - animAbliterated) < 0.0005) animAbliterated = targetAbliterated
+      const glow = animAbliterated >= 0.5 ? glowRed : animTheme >= 0.5 ? glowBlue : glowAmber
+      const dot = animAbliterated >= 0.5 ? dotRed : animTheme >= 0.5 ? dotBlue : dotAmber
+      const bokeh = animAbliterated >= 0.5 ? bokehRed : animTheme >= 0.5 ? bokehBlue : bokehAmber
 
       const effectiveState = ctrl.effectiveState
       const target = TARGETS[effectiveState] ?? TARGETS[live.current.state]
@@ -950,9 +988,22 @@ export function NeuralCoreFallback({
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
       ctx.clearRect(0, 0, w, h)
 
-      const warmBase = mixColor(anim.warmth, anim.danger, [255, 162, 42], animTheme, [32, 168, 255])
-      const goldBright = mixColor(anim.warmth, anim.danger, [255, 224, 152], animTheme, [196, 244, 255])
-      const deepAmber = mixColor(anim.warmth, anim.danger, [215, 96, 16], animTheme, [12, 72, 214])
+      const ablitMix70 = animAbliterated * 0.70
+      const warmBase = blendV3(
+        mixColor(anim.warmth, anim.danger, [255, 162, 42], animTheme, [32, 168, 255]),
+        mixColor(anim.warmth, anim.danger, [242, 44, 54]),
+        ablitMix70,
+      )
+      const goldBright = blendV3(
+        mixColor(anim.warmth, anim.danger, [255, 224, 152], animTheme, [196, 244, 255]),
+        mixColor(anim.warmth, anim.danger, [255, 162, 168]),
+        ablitMix70,
+      )
+      const deepAmber = blendV3(
+        mixColor(anim.warmth, anim.danger, [215, 96, 16], animTheme, [12, 72, 214]),
+        mixColor(anim.warmth, anim.danger, [175, 18, 28]),
+        ablitMix70,
+      )
 
       // Background atmospheric radial depth behind sphere (controlled, never washes out lattice).
       const bgGlow = ctx.createRadialGradient(cx, ccy, 0, cx, ccy, unit * 1.9)
@@ -1172,7 +1223,11 @@ export function NeuralCoreFallback({
       for (let bi = 0; bi < BINS; bi++) {
         const n = binLen[bi]
         if (!n) continue
-        const col = mixColor(anim.warmth, anim.danger, BIN_BASE[bi], animTheme, BIN_BLUE[bi])
+        const baseCol = mixColor(anim.warmth, anim.danger, BIN_BASE[bi], animTheme, BIN_BLUE[bi])
+        const flowWeight = animAbliterated > 0.01
+          ? animAbliterated * Math.min(1, Math.max(0, 0.70 + 0.30 * Math.sin(time * 0.9 + bi * 1.15)))
+          : 0
+        const col = flowWeight > 0 ? blendV3(baseCol, mixColor(anim.warmth, anim.danger, BIN_RED[bi]), flowWeight) : baseCol
         const alpha = 0.26 + (bi / (BINS - 1)) * 0.56
         ctx.strokeStyle = `rgba(${col[0] | 0},${col[1] | 0},${col[2] | 0},${alpha})`
         ctx.lineWidth = lw * (0.68 + bi * 0.13)
@@ -1202,14 +1257,24 @@ export function NeuralCoreFallback({
       // =========================================================================
       // LAYER 3B: Independently Rotating Concentric 3D Orbital Rings
       // =========================================================================
-      const ringColBase = mixColor(anim.warmth, anim.danger, [255, 198, 92], animTheme, [82, 212, 255])
+      const ringColBase = blendV3(
+        mixColor(anim.warmth, anim.danger, [255, 198, 92], animTheme, [82, 212, 255]),
+        mixColor(anim.warmth, anim.danger, [248, 56, 66]),
+        ablitMix70,
+      )
       for (let ri = 0; ri < geo.rings.length; ri++) {
         const ring = geo.rings[ri]
         const rotAngle = ring.phase + time * ring.omega
         const rAlpha = ring.alpha * (ring.layer === 'gimbal' ? anim.core : anim.energy)
+        const ringFlow = animAbliterated > 0.01
+          ? animAbliterated * Math.min(1, Math.max(0, 0.70 + 0.30 * Math.sin(time * 0.85 + ri * 0.9)))
+          : 0
+        const ringCol = ringFlow > 0
+          ? blendV3(mixColor(anim.warmth, anim.danger, [255, 198, 92], animTheme, [82, 212, 255]), mixColor(anim.warmth, anim.danger, [248, 56, 66]), ringFlow)
+          : ringColBase
 
         // Subtle continuous wireframe ring
-        ctx.strokeStyle = `rgba(${ringColBase[0] | 0},${ringColBase[1] | 0},${ringColBase[2] | 0},${rAlpha * 0.42})`
+        ctx.strokeStyle = `rgba(${ringCol[0] | 0},${ringCol[1] | 0},${ringCol[2] | 0},${rAlpha * 0.42})`
         ctx.lineWidth = Math.max(0.65, lw * ring.lineWidth * 0.72)
         ctx.beginPath()
         const segs = 48
@@ -1581,6 +1646,10 @@ export function NeuralCoreFallback({
   useEffect(() => {
     ctrlRef.current?.setIntelligenceMode(intelligenceMode)
   }, [intelligenceMode])
+
+  useEffect(() => {
+    ctrlRef.current?.setAbliterated(abliterated)
+  }, [abliterated])
 
   useEffect(() => {
     if (eventSignal) ctrlRef.current?.dispatch(eventSignal)

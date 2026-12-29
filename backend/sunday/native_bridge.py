@@ -109,6 +109,24 @@ def _get_lib() -> Any:
                 lib.sunday_index_start_apps_json.argtypes = []
                 lib.sunday_index_start_apps_json.restype = ctypes.c_void_p
 
+                if hasattr(lib, "sunday_capture_dxgi_raw"):
+                    lib.sunday_capture_dxgi_raw.argtypes = [
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.c_uint32,
+                        ctypes.c_void_p,
+                        ctypes.c_size_t,
+                        ctypes.c_void_p,
+                        ctypes.c_size_t,
+                    ]
+                    lib.sunday_capture_dxgi_raw.restype = ctypes.c_int32
+
+                if hasattr(lib, "sunday_probe_text_focus_json"):
+                    lib.sunday_probe_text_focus_json.argtypes = [ctypes.c_uint32]
+                    lib.sunday_probe_text_focus_json.restype = ctypes.c_void_p
+
                 _LIB = lib
                 return _LIB
             except Exception as exc:
@@ -292,6 +310,61 @@ def index_windows_start_apps() -> Optional[List[Dict[str, str]]]:
         if data and data.get("ok") is True:
             apps = data.get("apps")
             return apps if isinstance(apps, list) else None
+        return None
+    except Exception:
+        return None
+
+
+def capture_region_bgra(
+    left: int,
+    top: int,
+    width: int,
+    height: int,
+    *,
+    timeout_ms: int = 0,
+) -> Optional[Tuple[bytes, str]]:
+    """Capture raw top-down BGRA bytes via DXGI Desktop Duplication (or native GDI fallback)."""
+    lib = _get_lib()
+    if lib is None or not hasattr(lib, "sunday_capture_dxgi_raw"):
+        return None
+    if width <= 0 or height <= 0:
+        return None
+    needed = int(width) * int(height) * 4
+    try:
+        buf = ctypes.create_string_buffer(needed)
+        backend_buf = ctypes.create_string_buffer(16)
+        n = int(
+            lib.sunday_capture_dxgi_raw(
+                int(left),
+                int(top),
+                int(width),
+                int(height),
+                max(0, int(timeout_ms)),
+                ctypes.cast(buf, ctypes.c_void_p),
+                needed,
+                ctypes.cast(backend_buf, ctypes.c_void_p),
+                16,
+            )
+        )
+        if n <= 0:
+            return None
+        backend_raw = backend_buf.value.decode("ascii", errors="ignore").strip()
+        backend = "dxgi" if backend_raw == "dxgi" else "gdi_native"
+        return buf.raw[:n], backend
+    except Exception:
+        return None
+
+
+def probe_text_focus(*, timeout_ms: int = 80) -> Optional[Dict[str, Any]]:
+    """Timeout-bounded CUIAutomation8 probe of the currently focused control."""
+    lib = _get_lib()
+    if lib is None or not hasattr(lib, "sunday_probe_text_focus_json"):
+        return None
+    try:
+        ptr = lib.sunday_probe_text_focus_json(max(20, min(500, int(timeout_ms))))
+        data = _take_json(lib, ptr)
+        if data and data.get("ok") is True:
+            return data
         return None
     except Exception:
         return None

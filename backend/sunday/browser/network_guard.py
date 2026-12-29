@@ -5,6 +5,7 @@ from __future__ import annotations
 import ipaddress
 import os
 from pathlib import Path
+import re
 import socket
 from typing import Callable, Iterable, List, Optional, Sequence, Set, Tuple
 from urllib.parse import urlparse
@@ -89,6 +90,9 @@ def _host_matches_domain_allowlist(hostname: str, allowed_domains: Sequence[str]
     return False
 
 
+_PLACEHOLDER_URL_RE = re.compile(r"<[^>]{1,80}>|%3C[^%]{1,80}%3E|\{\{[^}]+\}\}", re.IGNORECASE)
+
+
 class BrowserNetworkError(ToolError):
     """Structured error raised when a browser navigation/request violates SSRF or OFFLINE LOCK policy."""
 
@@ -156,6 +160,12 @@ class BrowserNetworkGuard:
         raw = (url or "").strip()
         if not raw:
             raise BrowserNetworkError("validation_error", "Browser URL cannot be empty")
+        if _PLACEHOLDER_URL_RE.search(raw):
+            raise BrowserNetworkError(
+                "validation_error",
+                f"URL contains unexpanded placeholder token: '{raw[:200]}'",
+                details={"url": raw[:256]},
+            )
         if any(ord(ch) < 32 for ch in raw):
             raise BrowserNetworkError("validation_error", "Browser URL contains control characters")
         if raw.lower() == "about:blank":

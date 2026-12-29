@@ -12,9 +12,10 @@ from sunday.browser.contracts import (
     ObservedPageState,
     ScrollDirection,
 )
+from sunday.browser.site_adapters import detect_auth_or_challenge_gate, resolve_site_adapter
 from sunday.tools.contracts import ToolError
 
-from .dom import inspect_dom_snapshot
+from .dom import inspect_dom_snapshot, wait_for_page_settle
 from .sessions import BrowserSessionManager, BrowserSessionRecord
 
 
@@ -193,44 +194,114 @@ def click_element(sessions: BrowserSessionManager, args: Dict[str, Any]) -> Dict
 
     loc_model = BrowserLocator.model_validate(args["locator"])
     timeout_ms = int(args.get("timeout_ms") or 10000)
+    recovered_via: Optional[str] = None
+
+    def _perform_click(pw_locator: Any, click_timeout: int) -> tuple[str, Any]:
+        is_popup_trigger = False
+        try:
+            tgt = pw_locator.get_attribute("target", timeout=min(click_timeout, 250))
+            is_popup_trigger = (tgt or "").strip().lower() == "_blank"
+        except Exception:
+            is_popup_trigger = False
+        if is_popup_trigger:
+            with session.context.expect_page(timeout=min(click_timeout, 4000)) as page_info:
+                pw_locator.click(timeout=click_timeout)
+            popup_page = page_info.value
+            try:
+                popup_page.wait_for_load_state("domcontentloaded", timeout=min(click_timeout, 3000))
+            except Exception:
+                pass
+            new_tab_id = sessions._register_page(session, popup_page, make_active=True)
+            return new_tab_id, popup_page
+        pw_locator.click(timeout=click_timeout)
+        return tab_id, page
+
+    def _try_dismiss_cookie_banner(target_page: Any) -> bool:
+        """Click one safe dismissal button inside visible cookie/consent/modal overlays."""
+        container_sel = (
+            '[id*="cookie" i], [class*="cookie" i], [id*="consent" i], [class*="consent" i], '
+            '[role="dialog"], [aria-modal="true"]'
+        )
+        dismiss_phrases = ("reject all", "accept all", "accept cookies", "got it", "dismiss", "close")
+        try:
+            containers = target_page.locator(container_sel)
+            c_count = min(int(containers.count()), 6)
+            for idx in range(c_count):
+                box = containers.nth(idx)
+                try:
+                    if not box.is_visible():
+                        continue
+                except Exception:
+                    continue
+                btns = box.locator('button, [role="button"], a')
+                b_count = min(int(btns.count()), 12)
+                for b_idx in range(b_count):
+                    btn = btns.nth(b_idx)
+                    try:
+                        if not btn.is_visible():
+                            continue
+                        label = (btn.inner_text() or btn.get_attribute("aria-label") or "").strip().lower()
+                        if any(phrase in label for phrase in dismiss_phrases):
+                            btn.click(timeout=1200)
+                            return True
+                    except Exception:
+                        continue
+        except Exception:
+            return False
+        return False
 
     if loc_model.strategy == LocatorStrategy.COORDINATES:
         page.mouse.click(float(loc_model.x), float(loc_model.y))
         strat_used = "coordinates"
     else:
         pw_loc, strat_used = resolve_playwright_locator(page, loc_model)
-        is_popup_trigger = False
         try:
-            tgt = pw_loc.get_attribute("target", timeout=min(timeout_ms, 250))
-            is_popup_trigger = (tgt or "").strip().lower() == "_blank"
-        except Exception:
-            is_popup_trigger = False
-        try:
-            if is_popup_trigger:
-                with session.context.expect_page(timeout=min(timeout_ms, 4000)) as page_info:
-                    pw_loc.click(timeout=timeout_ms)
-                popup_page = page_info.value
-                try:
-                    popup_page.wait_for_load_state("domcontentloaded", timeout=min(timeout_ms, 3000))
-                except Exception:
-                    pass
-                tab_id = sessions._register_page(session, popup_page, make_active=True)
-                page = popup_page
-            else:
-                pw_loc.click(timeout=timeout_ms)
+            tab_id, page = _perform_click(pw_loc, timeout_ms)
         except Exception as exc:
-            raise ToolError(
-                "element_action_failed",
-                f"Click via {strat_used} failed: {exc}",
-                retryable=True,
-                details={"strategy": strat_used},
-            ) from exc
+            err_low = str(exc).lower()
+            is_intercepted = (
+                "intercepts pointer events" in err_low
+                or "obscured" in err_low
+                or "timeout" in err_low
+            )
+            recovered = False
+            if is_intercepted and _try_dismiss_cookie_banner(page):
+                try:
+                    wait_for_page_settle(page, timeout_ms=min(timeout_ms, 500), quiet_ms=120)
+                    tab_id, page = _perform_click(pw_loc, min(timeout_ms, 3000))
+                    recovered_via = "dismiss_banner_and_retry"
+                    recovered = True
+                except Exception:
+                    recovered = False
+            if not recovered:
+                try:
+                    if loc_model.strategy != LocatorStrategy.ARIA_REF:
+                        wait_for_page_settle(page, timeout_ms=min(timeout_ms, 800), quiet_ms=150)
+                        pw_loc.scroll_into_view_if_needed(timeout=min(timeout_ms, 1500))
+                        tab_id, page = _perform_click(pw_loc, min(timeout_ms, 3000))
+                        recovered_via = "settle_and_scroll_retry"
+                        recovered = True
+                    else:
+                        pw_loc.scroll_into_view_if_needed(timeout=min(timeout_ms, 1500))
+                        tab_id, page = _perform_click(pw_loc, min(timeout_ms, 2500))
+                        recovered_via = "scroll_into_view_retry"
+                        recovered = True
+                except Exception:
+                    recovered = False
+            if not recovered:
+                if loc_model.x is not None and loc_model.y is not None:
+                    page.mouse.click(float(loc_model.x), float(loc_model.y))
+                    recovered_via = "visual_coordinate_fallback"
+                else:
+                    raise ToolError(
+                        "element_action_failed",
+                        f"Click via {strat_used} failed: {exc}",
+                        retryable=True,
+                        details={"strategy": strat_used},
+                    ) from exc
 
     sessions.sync_pages(session)
-    try:
-        page.wait_for_load_state("domcontentloaded", timeout=min(timeout_ms, 2000))
-    except Exception:
-        pass
+    wait_for_page_settle(page, timeout_ms=min(timeout_ms, 1200))
 
     guard = sessions.build_network_guard(session)
     if page.url and page.url != "about:blank":
@@ -241,6 +312,8 @@ def click_element(sessions: BrowserSessionManager, args: Dict[str, Any]) -> Dict
     expected = ExpectedBrowserState.model_validate(args["expected_state"]) if args.get("expected_state") else None
     verified, details = _verify_expected_browser_state(page, post_state, vis_text, expected)
     tabs = [t.model_dump(mode="json") for t in sessions.list_tabs(session)]
+    adapter = resolve_site_adapter(str(post_state.url or ""))
+    handoff = detect_auth_or_challenge_gate(str(post_state.url or ""), str(post_state.title or ""), str(vis_text or ""))
     return {
         "clicked": True,
         "strategy_used": strat_used,
@@ -249,6 +322,9 @@ def click_element(sessions: BrowserSessionManager, args: Dict[str, Any]) -> Dict
         "verified": verified,
         "verification_details": details,
         "tabs": tabs,
+        "recovered_via": recovered_via,
+        "site_adapter": adapter.to_dict(),
+        "handoff": handoff,
     }
 
 
@@ -275,16 +351,14 @@ def fill_element(sessions: BrowserSessionManager, args: Dict[str, Any]) -> Dict[
         actual = pw_loc.input_value(timeout=timeout_ms)
         if args.get("submit", False):
             pw_loc.press("Enter", timeout=timeout_ms)
-            try:
-                page.wait_for_load_state("domcontentloaded", timeout=2000)
-            except Exception:
-                pass
+            wait_for_page_settle(page, timeout_ms=min(timeout_ms, 1200))
     except Exception as exc:
         raise ToolError("element_action_failed", f"Fill via {strat_used} failed: {exc}", retryable=True) from exc
 
     post_state, _vis, _hd, _els, _warn = inspect_dom_snapshot(page, session_id=session.session_id, tab_id=tab_id)
     session.last_states[tab_id] = post_state
     matches = actual == value
+    handoff = detect_auth_or_challenge_gate(str(post_state.url or ""), str(post_state.title or ""), str(_vis or ""))
     return {
         "filled": True,
         "strategy_used": strat_used,
@@ -294,6 +368,7 @@ def fill_element(sessions: BrowserSessionManager, args: Dict[str, Any]) -> Dict[
         "redacted_value": "***" if is_sensitive else actual[:256],
         "state": post_state.model_dump(mode="json"),
         "verified": matches,
+        "handoff": handoff,
     }
 
 

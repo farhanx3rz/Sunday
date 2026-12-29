@@ -141,16 +141,23 @@ async def github_search(query: str, *, kind: str = "repositories", limit: int = 
 
     for item in raw_items[:bounded_limit]:
         if clean_kind == "repositories":
+            lic_obj = item.get("license") or {}
+            lic_name = (lic_obj.get("spdx_id") or lic_obj.get("name") or "Unknown") if isinstance(lic_obj, dict) else "Unknown"
             entry = {
                 "full_name": item.get("full_name") or "",
                 "url": item.get("html_url") or "",
                 "description": (item.get("description") or "").strip(),
                 "stars": int(item.get("stargazers_count") or 0),
+                "open_issues": int(item.get("open_issues_count") or 0),
+                "license": lic_name,
                 "language": item.get("language") or "",
+                "pushed_at": item.get("pushed_at") or "",
                 "updated_at": item.get("updated_at") or "",
             }
             lines.append(
-                f"- **{entry['full_name']}** ({entry['stars']} stars, {entry['language'] or 'n/a'}) — {entry['url']}\n"
+                f"- **{entry['full_name']}** ({entry['stars']} stars, {entry['open_issues']} open issues, "
+                f"license: {entry['license']}, pushed: {entry['pushed_at'] or entry['updated_at']}, "
+                f"{entry['language'] or 'n/a'}) — {entry['url']}\n"
                 f"  {entry['description'][:220]}"
             )
         else:
@@ -285,13 +292,18 @@ async def github_read(target: str, *, path: Optional[str] = None, max_chars: int
     except Exception:
         readme_text = ""
 
+    lic_obj = meta.get("license") or {}
+    lic_name = (lic_obj.get("spdx_id") or lic_obj.get("name") or "Unknown") if isinstance(lic_obj, dict) else "Unknown"
+    open_issues_val = int(meta.get("open_issues_count") or 0)
+    pushed_at_val = meta.get("pushed_at") or meta.get("updated_at") or ""
+
     header_md = "\n".join(
         [
             f"### GitHub Repository `{meta.get('full_name', f'{owner}/{repo}')}`",
             f"- URL: {meta.get('html_url', f'https://github.com/{owner}/{repo}')}",
-            f"- Stars: {meta.get('stargazers_count', 0)} | Forks: {meta.get('forks_count', 0)} | Language: {meta.get('language') or 'n/a'}",
+            f"- Stars: {meta.get('stargazers_count', 0)} | Forks: {meta.get('forks_count', 0)} | Open Issues: {open_issues_val} | License: {lic_name} | Language: {meta.get('language') or 'n/a'}",
             f"- Description: {(meta.get('description') or '').strip()}",
-            f"- Updated: {meta.get('updated_at', '')}",
+            f"- Last Commit (pushed_at): {pushed_at_val}",
         ]
     )
     remaining = max(400, bounded_chars - len(header_md) - 32)
@@ -306,6 +318,9 @@ async def github_read(target: str, *, path: Optional[str] = None, max_chars: int
         "description": (meta.get("description") or "").strip(),
         "stars": int(meta.get("stargazers_count") or 0),
         "forks": int(meta.get("forks_count") or 0),
+        "open_issues": open_issues_val,
+        "license": lic_name,
+        "pushed_at": pushed_at_val,
         "language": meta.get("language") or "",
         "markdown": md[:bounded_chars],
     }

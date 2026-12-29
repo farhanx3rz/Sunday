@@ -8,6 +8,7 @@ import {
   LayoutDashboard,
   ListChecks,
   LogOut,
+  Monitor,
   Radio,
   Search,
   Share2,
@@ -20,7 +21,7 @@ import { Sidebar, SundayBrandMark } from './components/Sidebar'
 import { CommandPalette } from './components/CommandPalette'
 import { NeuralBrainVisualizer } from './components/NeuralBrainVisualizer'
 import { NeuralBrainVisualizerV2 } from './components/NeuralBrainVisualizerV2'
-import type { HoloActivityEvent, IntelligenceMode } from './components/holocore/HoloCoreController'
+import { isAbliteratedModel, type HoloActivityEvent, type IntelligenceMode } from './components/holocore/HoloCoreController'
 import { TasksWorkspace } from './components/TasksWorkspace'
 import { ConversationPanel, type ConversationAttachment, type ConversationTurn, type LiveExecutionStep } from './components/ConversationPanel'
 import { takeSpeechChunk } from './voiceChunking'
@@ -29,6 +30,7 @@ import { ModelsRoutingPanel } from './components/ModelsRoutingPanel'
 import { OnlineProviderModal } from './components/OnlineProviderModal'
 import { OrbSettingsPanel } from './components/OrbSettingsPanel'
 import { SystemSecurityPanel } from './components/SystemSecurityPanel'
+import { RemoteStreamPanel } from './components/RemoteStreamPanel'
 import { cn } from './lib/utils'
 import {
   AlertDialog,
@@ -143,11 +145,15 @@ async function cancelTaskData(taskId: string, token: string | null, backendUrl: 
       return
     } catch {}
   }
-  await apiClient.request(`/tasks/${taskId}/cancel`, {
+  const res = await apiClient.request(`/tasks/${taskId}/cancel`, {
     baseUrl: backendUrl,
     token,
     method: 'POST',
   })
+  if (!res.ok) {
+    const errData = await res.json().catch(() => null)
+    throw new Error(errData?.error || errData?.detail || `Failed to cancel task (${res.status})`)
+  }
 }
 
 const CLOUD_BACKEND_URL = ((import.meta as unknown as { env?: Record<string, string> }).env?.VITE_CLOUD_BACKEND_URL || '').trim()
@@ -218,6 +224,9 @@ export function App() {
   const [voiceAvailable, setVoiceAvailable] = useState(false)
   const [ttsAvailable, setTtsAvailable] = useState(false)
   const [conversation, setConversation] = useState<ConversationTurn[]>([])
+  const [conversationId, setConversationId] = useState<string | null>(null)
+  const conversationIdRef = useRef<string | null>(null)
+  conversationIdRef.current = conversationId
   const [conversationStreaming, setConversationStreaming] = useState(false)
   const [assistantSpeaking, setAssistantSpeaking] = useState(false)
   const [conversationModel, setConversationModel] = useState('auto')
@@ -312,6 +321,60 @@ export function App() {
       : isOnlineIntelligenceActive || isOnlinePoweredDown
       ? 'online'
       : 'local'
+
+  const activeVisualModel = useMemo(() => {
+    const activeMode = modes?.mode ?? 'local'
+    const convModel = conversationModel !== 'auto' ? conversationModel : null
+    if (modes?.offline_lock === 'locked') {
+      if (activeMode === 'online') return null
+      return (
+        convModel ||
+        (modelInfo?.eligible && modelInfo.is_local ? modelInfo.model : null) ||
+        status?.mode_routing?.local?.model ||
+        status?.active_model ||
+        null
+      )
+    }
+    if (activeMode === 'local') {
+      return (
+        convModel ||
+        (modelInfo?.eligible && modelInfo.is_local ? modelInfo.model : null) ||
+        status?.mode_routing?.local?.model ||
+        status?.active_model ||
+        null
+      )
+    }
+    if (activeMode === 'online') {
+      return (
+        convModel ||
+        (modelInfo?.eligible && !modelInfo.is_local ? modelInfo.model : null) ||
+        status?.mode_routing?.online?.model ||
+        status?.active_model ||
+        providerConfig?.active_model ||
+        null
+      )
+    }
+    return (
+      convModel ||
+      (modelInfo?.eligible && modelInfo.model ? modelInfo.model : null) ||
+      status?.mode_routing?.auto?.model ||
+      status?.active_model ||
+      (!routingPrefs.prefer_local && providerConfig?.online_ready ? providerConfig?.active_model : null) ||
+      null
+    )
+  }, [
+    modes?.mode,
+    modes?.offline_lock,
+    conversationModel,
+    modelInfo,
+    status?.mode_routing,
+    status?.active_model,
+    providerConfig?.online_ready,
+    providerConfig?.active_model,
+    routingPrefs.prefer_local,
+  ])
+
+  const isAbliteratedActive = !isOnlinePoweredDown && isAbliteratedModel(activeVisualModel)
 
   // Compute honest visualizer state from actual running tasks + active dispatch/WS state
   const effectiveVisualizer: VisualizerState = useMemo(() => {
@@ -681,6 +744,7 @@ export function App() {
         setConnected(true)
         setAuthenticated(true)
         authenticatedRef.current = true
+        setLastError(null)
       }
 
       ws.onclose = () => {
@@ -1482,8 +1546,22 @@ export function App() {
   }
 
   const onlineModels = useMemo(() => {
-    if (!isOnlineIntelligenceActive) return []
-    return providerConfig?.providers.find((p) => p.id === 'grok')?.models ?? []
+    if (!isOnlineIntelligenceActive || !providerConfig?.providers) return []
+    const grokFirst = [...providerConfig.providers].sort((a, b) =>
+      a.id === 'grok' ? -1 : b.id === 'grok' ? 1 : 0,
+    )
+    const seen = new Set<string>()
+    const out: string[] = []
+    for (const p of grokFirst) {
+      if (p.id === 'ollama' || !p.models?.length) continue
+      for (const m of p.models) {
+        if (m && !seen.has(m)) {
+          seen.add(m)
+          out.push(m)
+        }
+      }
+    }
+    return out
   }, [isOnlineIntelligenceActive, providerConfig])
 
   const localConversationModels = useMemo(
@@ -1536,7 +1614,7 @@ export function App() {
   ): Promise<void> => {
     stopConversation()
     const run = conversationRunRef.current
-    const history = conversation.slice(-12).map((turn) => ({
+    const history = conversation.slice(-20).map((turn) => ({
       role: turn.role,
       content: turn.extractedText
         ? `${turn.content}\n\n[Extracted Text from Attached Image]\n${turn.extractedText}`
@@ -1566,10 +1644,14 @@ export function App() {
         ...(att.base64 ? { data_base64: att.base64 } : {}),
         ...(att.textContent ? { text_content: att.textContent } : {}),
       }))
-      const useGrok =
-        conversationModel !== 'auto' &&
-        isOnlineIntelligenceActive &&
-        onlineModels.includes(conversationModel)
+      const selectedOnlineProvider =
+        conversationModel !== 'auto' && isOnlineIntelligenceActive
+          ? (
+              providerConfig?.providers.find(
+                (p) => p.id !== 'ollama' && (p.models || []).includes(conversationModel),
+              )?.id ?? (onlineModels.includes(conversationModel) ? 'grok' : undefined)
+            )
+          : undefined
       const response = await apiClient.stream('/conversation/stream', {
         baseUrl: authStatus.backendUrl,
         method: 'POST',
@@ -1579,7 +1661,8 @@ export function App() {
           message,
           model: conversationModel,
           voice_mode: speak,
-          ...(useGrok ? { provider: 'grok' } : {}),
+          ...(conversationIdRef.current ? { conversation_id: conversationIdRef.current } : {}),
+          ...(selectedOnlineProvider ? { provider: selectedOnlineProvider } : {}),
           ...(taskHint && taskHint !== 'auto' ? { task_hint: taskHint } : {}),
           ...(payloadAttachments.length > 0 ? { attachments: payloadAttachments } : {}),
           history,
@@ -1596,6 +1679,10 @@ export function App() {
           const event = JSON.parse(raw.slice(6))
           if (event.type === 'error') throw new Error(event.detail)
           if (event.type === 'route') {
+            if (typeof event.conversation_id === 'string' && event.conversation_id.trim()) {
+              conversationIdRef.current = event.conversation_id
+              setConversationId(event.conversation_id)
+            }
             const extractedText = event.extracted_image_text ? String(event.extracted_image_text) : ''
             setConversation((prior) =>
               prior.map((turn, index) => {
@@ -1608,10 +1695,22 @@ export function App() {
                     routedModel: String(event.model || ''),
                     routedProvider: String(event.provider || ''),
                     routeReason: String(event.reason || ''),
+                    ...(event.provider === 'my_gpu' ? { statusText: 'Starting GPU…' } : {}),
                   }
                 }
                 return turn
               }),
+            )
+            continue
+          }
+          if (event.type === 'status') {
+            const statusText = String(event.text || '')
+            setConversation((prior) =>
+              prior.map((turn, index) =>
+                index === prior.length - 1 && turn.role === 'assistant'
+                  ? { ...turn, statusText }
+                  : turn,
+              ),
             )
             continue
           }
@@ -1767,7 +1866,7 @@ export function App() {
           }
           if (event.type !== 'delta') continue
           const delta = String(event.text || '')
-          setConversation((prior) => prior.map((turn, index) => index === prior.length - 1 && turn.role === 'assistant' ? { ...turn, content: turn.content + delta } : turn))
+          setConversation((prior) => prior.map((turn, index) => index === prior.length - 1 && turn.role === 'assistant' ? { ...turn, content: turn.content + delta, statusText: undefined } : turn))
           const now = performance.now()
           if (now - lastDeltaEmitRef.current > 90) {
             lastDeltaEmitRef.current = now
@@ -1859,13 +1958,22 @@ export function App() {
     }))
     setStatus((prev) => (prev ? { ...prev, mode } : prev))
     if (mode === 'local') {
-      setModelInfo((prev) => (prev ? { ...prev, is_local: true, provider: 'ollama' } : prev))
+      setModelInfo((prev) =>
+        prev
+          ? {
+              ...prev,
+              is_local: true,
+              provider: status?.mode_routing?.local?.provider || 'ollama',
+              model: status?.mode_routing?.local?.model || (prev.is_local ? prev.model : ''),
+            }
+          : prev,
+      )
     } else if (mode === 'online' && !isLocked && providerConfig?.online_ready) {
       setModelInfo((prev) => ({
         eligible: true,
         provider: providerConfig.active_provider || 'grok',
         selected_provider: providerConfig.active_provider || 'grok',
-        model: providerConfig.active_model || 'grok-3-mini',
+        model: status?.mode_routing?.online?.model || providerConfig.active_model || 'grok-3-mini',
         is_local: false,
         reason: prev?.reason || 'Cloud execution prioritized in ONLINE mode',
       }))
@@ -1874,7 +1982,7 @@ export function App() {
         eligible: true,
         provider: providerConfig.active_provider || 'grok',
         selected_provider: providerConfig.active_provider || 'grok',
-        model: providerConfig.active_model || 'grok-3-mini',
+        model: status?.mode_routing?.auto?.model || providerConfig.active_model || 'grok-3-mini',
         is_local: false,
         reason: prev?.reason || 'Balanced cloud route',
       }))
@@ -1941,6 +2049,7 @@ export function App() {
     apiKey: string,
     preferredModel?: string,
     appendKey = false,
+    baseUrl?: string,
   ) => {
     setOnlineConnecting(true)
     setOnlineModalError(null)
@@ -1954,6 +2063,7 @@ export function App() {
         body: JSON.stringify({
           provider: providerId,
           api_key: apiKey,
+          ...(baseUrl ? { base_url: baseUrl } : {}),
           activate_online: true,
           preferred_model: preferredModel || null,
           append_key: appendKey,
@@ -2008,6 +2118,33 @@ export function App() {
       const primaryData = await primaryResp.json().catch(() => ({}))
       if (primaryResp.ok) {
         setProviderConfig(primaryData)
+        if (primaryData.mode) {
+          setModes((prev) => ({
+            mode: primaryData.mode,
+            offline_lock: primaryData.offline_lock || prev?.offline_lock || 'unlocked',
+            autonomy_mode: primaryData.autonomy_mode ?? prev?.autonomy_mode ?? 'restricted',
+          }))
+        }
+        if (primaryData.active_provider && primaryData.active_model) {
+          setModelInfo({
+            eligible: true,
+            provider: primaryData.active_provider,
+            selected_provider: primaryData.active_provider,
+            model: primaryData.active_model,
+            is_local: false,
+            reason: `Primary provider ${primaryData.active_provider} active`,
+          })
+          setStatus((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  mode: primaryData.mode || prev.mode,
+                  active_provider: primaryData.active_provider,
+                  active_model: primaryData.active_model,
+                }
+              : prev,
+          )
+        }
       } else {
         await apiClient.request('/models/routing/preferences', {
           baseUrl: authStatus.backendUrl,
@@ -2273,6 +2410,7 @@ export function App() {
 
   const handleCancelTask = async (id: string) => {
     if (!authenticated) return
+    setLastError(null)
     setTasks((prev) => prev.map((t) => (t.id === id ? { ...t, status: 'cancelled', cancelled: true } : t)))
     try {
       const token = await getStoredToken()
@@ -2325,6 +2463,7 @@ export function App() {
 
   const handlePauseTask = async (id: string) => {
     if (!authenticated) return
+    setLastError(null)
     try {
       await apiClient.request(`/tasks/${id}/pause`, {
         baseUrl: authStatus.backendUrl,
@@ -2337,6 +2476,7 @@ export function App() {
 
   const handleResumeTask = async (id: string) => {
     if (!authenticated) return
+    setLastError(null)
     try {
       await apiClient.request(`/tasks/${id}/resume`, {
         baseUrl: authStatus.backendUrl,
@@ -2447,20 +2587,22 @@ export function App() {
     ? 'Attention needed — inspect recent task or system status'
     : modes?.offline_lock === 'locked'
     ? 'Offline Lock active — local-only mode enforced'
-    : `Core ready in ${(modes?.mode || 'local').toUpperCase()} mode`
+    : `Core ready in ${modes?.mode || 'local'} mode`
 
   const sectionTitle =
     activeSection === 'dashboard'
       ? 'Dashboard'
       : activeSection === 'tasks'
         ? 'Tasks'
-        : activeSection === 'memory'
-          ? 'Memory'
-          : activeSection === 'models'
-            ? 'Models & Routing'
-            : activeSection === 'orb'
-              ? 'Voice & Orb'
-              : 'System & Security'
+        : activeSection === 'live'
+          ? 'Live View'
+          : activeSection === 'memory'
+            ? 'Memory'
+            : activeSection === 'models'
+              ? 'Models & Routing'
+              : activeSection === 'orb'
+                ? 'Voice & Orb'
+                  : 'System & Security'
 
   return (
     <div
@@ -2569,17 +2711,22 @@ export function App() {
                     <h1 className="text-[16px] font-medium text-foreground truncate">
                       {sectionTitle}
                     </h1>
-                    <span className="hidden md:inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-2 py-0.5 text-[11.5px] font-mono text-muted-foreground">
+                    <span className="hidden md:inline-flex h-6 items-center gap-1.5 whitespace-nowrap rounded-md border border-border bg-card px-2 text-[11.5px] font-mono text-muted-foreground">
                       <span
                         className={cn(
                           'size-1.5 rounded-full',
-                          visualizerIntelligenceMode === 'online' ? 'bg-online' : 'bg-accent',
+                          isAbliteratedActive
+                            ? 'bg-red-500'
+                            : visualizerIntelligenceMode === 'online'
+                              ? 'bg-online'
+                              : 'bg-accent',
                         )}
                       />
                       <span>
                         {`${(modes?.mode || 'local').charAt(0).toUpperCase()}${(modes?.mode || 'local').slice(1)}`}
                       </span>
                     </span>
+                    <span className="hidden lg:inline text-white/20" aria-hidden="true">·</span>
                     <span className="hidden lg:inline text-[12px] text-muted-foreground truncate">
                       {userDisplayName}
                     </span>
@@ -2763,6 +2910,7 @@ export function App() {
               {[
                 { id: 'dashboard' as const, label: 'Dashboard', icon: LayoutDashboard },
                 { id: 'tasks' as const, label: 'Tasks', icon: ListChecks },
+                { id: 'live' as const, label: 'Live View', icon: Monitor },
                 { id: 'memory' as const, label: 'Memory', icon: Share2 },
                 { id: 'models' as const, label: 'Models', icon: Cpu },
                 { id: 'orb' as const, label: 'Orb', icon: Radio },
@@ -2803,6 +2951,7 @@ export function App() {
                   active={activeSection === 'dashboard'}
                   visualizer={effectiveVisualizer}
                   intelligenceMode={coreIntelligenceMode}
+                  abliterated={isAbliteratedActive}
                   providerConfig={providerConfig}
                   coreEvent={coreEvent}
                   connected={connected}
@@ -2845,6 +2994,7 @@ export function App() {
                   active={activeSection === 'dashboard'}
                   visualizer={effectiveVisualizer}
                   intelligenceMode={coreIntelligenceMode}
+                  abliterated={isAbliteratedActive}
                   providerConfig={providerConfig}
                   coreEvent={coreEvent}
                   connected={connected}
@@ -2899,7 +3049,11 @@ export function App() {
                 selectedTaskId={selectedTaskId}
                 onAutonomyModeChange={handleAutonomyModeChange}
                 onModeChange={handleModeChange}
-                onClearConversation={() => setConversation([])}
+                onClearConversation={() => {
+                  setConversation([])
+                  conversationIdRef.current = null
+                  setConversationId(null)
+                }}
                 onClearEvents={() => setWsEvents([])}
                 onToggleEvents={() => setEventsOpen((o) => !o)}
                 onNavigate={handleSelectSection}
@@ -3053,6 +3207,11 @@ export function App() {
                 setOnlineModalError(null)
                 setOnlineModalOpen(true)
               }}
+              onConnectOnlineProvider={handleConnectOnlineProvider}
+              onActivateOnlineProvider={handleActivateExistingOnline}
+              onRemoveOnlineProvider={handleRemoveOnlineProvider}
+              onlineBusy={onlineConnecting || onlineRemoving}
+              onlineError={onlineModalError}
             />
           )}
 
@@ -3066,6 +3225,15 @@ export function App() {
               holdToTalk={holdToTalk}
               holdToTalkBusy={holdToTalkBusy}
               onToggleHoldToTalk={(next) => void handleToggleHoldToTalk(next)}
+            />
+          )}
+
+          {activeSection === 'live' && (
+            <RemoteStreamPanel
+              authenticated={authenticated}
+              backendUrl={authStatus.backendUrl}
+              pairedDevices={pairedDevices}
+              onRefreshDevices={refreshSecurityStatus}
             />
           )}
 

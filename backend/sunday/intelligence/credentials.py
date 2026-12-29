@@ -34,6 +34,8 @@ def _normalize_provider(provider_name: str) -> str:
         return "grok"
     if p in {"gemini", "google", "google_gemini"}:
         return "gemini"
+    if p in {"my_gpu", "mygpu"}:
+        return "my_gpu"
     return p
 
 
@@ -410,12 +412,21 @@ class EncryptedCredentialStore:
             active_idx = 0
         if active_idx < 0 or active_idx >= len(normalized_keys):
             active_idx = 0
-        return {
+        out: Dict[str, Any] = {
             "api_key": normalized_keys[active_idx]["api_key"],
             "active_index": active_idx,
             "keys": normalized_keys,
             "updated_at": normalized_keys[active_idx]["updated_at"],
         }
+        raw_url = entry.get("base_url")
+        if isinstance(raw_url, str) and raw_url.strip():
+            out["base_url"] = raw_url.strip()
+        raw_models = entry.get("models")
+        if isinstance(raw_models, list):
+            models = [str(m).strip() for m in raw_models if isinstance(m, str) and m.strip()]
+            if models:
+                out["models"] = models
+        return out
 
     @classmethod
     def get_key(cls, provider_name: str) -> Optional[str]:
@@ -468,7 +479,18 @@ class EncryptedCredentialStore:
         with cls._lock:
             data = cls._load_unlocked()
             providers = data.setdefault("providers", {})
-            existing = cls._normalize_entry(providers.get(provider)) if append else None
+            raw_existing = providers.get(provider)
+            existing_base_url = (
+                raw_existing.get("base_url").strip()
+                if isinstance(raw_existing, dict) and isinstance(raw_existing.get("base_url"), str) and raw_existing.get("base_url").strip()
+                else None
+            )
+            existing_models = (
+                [str(m).strip() for m in raw_existing.get("models") if isinstance(m, str) and m.strip()]
+                if isinstance(raw_existing, dict) and isinstance(raw_existing.get("models"), list)
+                else []
+            )
+            existing = cls._normalize_entry(raw_existing) if append else None
             if existing is not None:
                 keys = list(existing["keys"])
                 match_idx = next((i for i, item in enumerate(keys) if item["api_key"] == cleaned), None)
@@ -484,32 +506,89 @@ class EncryptedCredentialStore:
                         new_id = f"key-{seq}"
                     keys.append({"id": new_id, "api_key": cleaned, "updated_at": now_iso})
                     active_idx = existing["active_index"]
-                providers[provider] = {
+                new_entry: Dict[str, Any] = {
                     "api_key": keys[active_idx]["api_key"],
                     "active_index": active_idx,
                     "keys": keys,
                     "updated_at": now_iso,
                 }
             else:
-                prev_norm = cls._normalize_entry(providers.get(provider))
+                prev_norm = cls._normalize_entry(raw_existing)
                 if prev_norm and len(prev_norm["keys"]) > 1:
                     keys = list(prev_norm["keys"])
                     active_idx = prev_norm["active_index"]
                     keys[active_idx]["api_key"] = cleaned
                     keys[active_idx]["updated_at"] = now_iso
-                    providers[provider] = {
+                    new_entry = {
                         "api_key": cleaned,
                         "active_index": active_idx,
                         "keys": keys,
                         "updated_at": now_iso,
                     }
                 else:
-                    providers[provider] = {
+                    new_entry = {
                         "api_key": cleaned,
                         "active_index": 0,
                         "keys": [{"id": "key-1", "api_key": cleaned, "updated_at": now_iso}],
                         "updated_at": now_iso,
                     }
+            if existing_base_url:
+                new_entry["base_url"] = existing_base_url
+            if existing_models:
+                new_entry["models"] = existing_models
+            providers[provider] = new_entry
+            cls._save_unlocked(data)
+
+    @classmethod
+    def get_base_url(cls, provider_name: str) -> Optional[str]:
+        provider = _normalize_provider(provider_name)
+        with cls._lock:
+            data = cls._load_unlocked()
+            raw = data.get("providers", {}).get(provider)
+            if isinstance(raw, dict) and isinstance(raw.get("base_url"), str) and raw["base_url"].strip():
+                return raw["base_url"].strip()
+        return None
+
+    @classmethod
+    def set_base_url(cls, provider_name: str, base_url: str) -> None:
+        provider = _normalize_provider(provider_name)
+        cleaned = base_url.strip()
+        if not cleaned:
+            raise ValueError("Base URL must not be empty")
+        with cls._lock:
+            data = cls._load_unlocked()
+            providers = data.setdefault("providers", {})
+            entry = providers.get(provider)
+            if not isinstance(entry, dict):
+                entry = {}
+            entry["base_url"] = cleaned
+            entry["updated_at"] = datetime.now(timezone.utc).isoformat()
+            providers[provider] = entry
+            cls._save_unlocked(data)
+
+    @classmethod
+    def get_models(cls, provider_name: str) -> List[str]:
+        provider = _normalize_provider(provider_name)
+        with cls._lock:
+            data = cls._load_unlocked()
+            raw = data.get("providers", {}).get(provider)
+            if isinstance(raw, dict) and isinstance(raw.get("models"), list):
+                return [str(m).strip() for m in raw["models"] if isinstance(m, str) and m.strip()]
+        return []
+
+    @classmethod
+    def set_models(cls, provider_name: str, models: List[str]) -> None:
+        provider = _normalize_provider(provider_name)
+        cleaned = [str(m).strip() for m in models if isinstance(m, str) and m.strip()]
+        with cls._lock:
+            data = cls._load_unlocked()
+            providers = data.setdefault("providers", {})
+            entry = providers.get(provider)
+            if not isinstance(entry, dict):
+                entry = {}
+            entry["models"] = cleaned
+            entry["updated_at"] = datetime.now(timezone.utc).isoformat()
+            providers[provider] = entry
             cls._save_unlocked(data)
 
     @classmethod
@@ -598,6 +677,7 @@ class CredentialResolver:
         "omniroute": ("SUNDAY_OMNIROUTE_API_KEY", "OMNIROUTE_API_KEY"),
         "gemini": ("SUNDAY_GEMINI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"),
         "nvidia": ("SUNDAY_NVIDIA_API_KEY", "NVIDIA_API_KEY", "NVAPI_KEY"),
+        "my_gpu": ("SUNDAY_MY_GPU_API_KEY", "MY_GPU_API_KEY"),
     }
 
     @classmethod
@@ -630,6 +710,8 @@ class CredentialResolver:
             return secrets.gemini_api_key or None
         if p == "nvidia" and getattr(secrets, "nvidia_api_key", ""):
             return secrets.nvidia_api_key or None
+        if p == "my_gpu" and getattr(secrets, "my_gpu_api_key", ""):
+            return secrets.my_gpu_api_key or None
 
         for env_name in cls.PROVIDER_ENV_MAP.get(p, ()):
             val = os.environ.get(env_name)
@@ -695,5 +777,44 @@ class CredentialResolver:
         if not key:
             return None
         return _mask_raw_key(key)
+
+    @classmethod
+    def get_base_url(cls, provider_name: str) -> Optional[str]:
+        """Resolve provider base URL from the encrypted store, SecretSettings, or env vars."""
+        stored = EncryptedCredentialStore.get_base_url(provider_name)
+        if stored:
+            return stored
+        p = _normalize_provider(provider_name)
+        secrets = config.secret_settings
+        if p == "my_gpu" and getattr(secrets, "my_gpu_base_url", ""):
+            val = (secrets.my_gpu_base_url or "").strip()
+            if val:
+                return val
+        for env_name in (f"SUNDAY_{p.upper()}_BASE_URL", f"{p.upper()}_BASE_URL"):
+            val = os.environ.get(env_name)
+            if val and val.strip():
+                return val.strip()
+        return None
+
+    @classmethod
+    def set_base_url(cls, provider_name: str, base_url: str) -> None:
+        """Persist a provider base URL in the encrypted credential store."""
+        EncryptedCredentialStore.set_base_url(provider_name, base_url)
+
+    @classmethod
+    def has_provider_url(cls, provider_name: str) -> bool:
+        """Check if a base URL is configured for the given provider."""
+        url = cls.get_base_url(provider_name)
+        return bool(url and url.strip())
+
+    @classmethod
+    def get_cached_models(cls, provider_name: str) -> List[str]:
+        """Return cached model IDs persisted in the encrypted credential store."""
+        return EncryptedCredentialStore.get_models(provider_name)
+
+    @classmethod
+    def set_cached_models(cls, provider_name: str, models: List[str]) -> None:
+        """Persist discovered model IDs in the encrypted credential store."""
+        EncryptedCredentialStore.set_models(provider_name, models)
 
 

@@ -224,7 +224,7 @@ class ModelRouter:
         # populate baseline entries for any registered provider not yet represented in the catalog.
         candidates = self.catalog.list()
         if not candidates or (
-            not self.catalog.list_local() and all(m.provider in {"grok", "deepseek", "gemini"} for m in candidates)
+            not self.catalog.list_local() and all(m.provider in {"grok", "deepseek", "gemini", "nvidia", "my_gpu"} for m in candidates)
         ):
             existing_providers = {m.provider for m in candidates}
             for p in self.registry.list_providers():

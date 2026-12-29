@@ -181,6 +181,30 @@ class DeviceCapabilityReport(ProtocolMessage):
     capabilities: list[CapabilityStatus] = Field(default_factory=list, max_length=128)
 
 
+class DeviceStreamSignal(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    message_type: Literal["device.stream_signal"] = "device.stream_signal"
+    protocol_version: Literal["1.0"] = PROTOCOL_VERSION
+    request_id: str = Field(..., min_length=1, max_length=128)
+    device_id: UUID
+    action: Literal["status", "offer", "session_diag", "session_update", "session_close", "control_state", "stop"]
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class DeviceStreamSignalReply(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    message_type: Literal["device.stream_signal_reply"] = "device.stream_signal_reply"
+    protocol_version: Literal["1.0"] = PROTOCOL_VERSION
+    request_id: str = Field(..., min_length=1, max_length=128)
+    device_id: UUID
+    ok: bool = True
+    status_code: int = Field(default=200, ge=100, le=599)
+    data: dict[str, Any] = Field(default_factory=dict)
+    error: str | None = Field(default=None, max_length=1024)
+
+
 DeviceInboundMessage = (
     DeviceHello
     | DeviceHeartbeat
@@ -189,6 +213,7 @@ DeviceInboundMessage = (
     | DeviceTaskResult
     | DeviceTaskReject
     | DeviceCapabilityReport
+    | DeviceStreamSignalReply
 )
 
 _INBOUND_PARSERS: dict[str, type[ProtocolMessage]] = {
@@ -202,9 +227,11 @@ _INBOUND_PARSERS: dict[str, type[ProtocolMessage]] = {
 }
 
 
-def parse_inbound_device_message(payload: dict[str, Any]) -> ProtocolMessage:
+def parse_inbound_device_message(payload: dict[str, Any]) -> ProtocolMessage | DeviceStreamSignalReply:
     """Validate an untrusted worker-to-cloud message against closed protocol contracts."""
     kind = payload.get("message_type")
+    if kind == "device.stream_signal_reply":
+        return DeviceStreamSignalReply.model_validate(payload)
     model = _INBOUND_PARSERS.get(str(kind))
     if model is None:
         raise ValueError(f"unsupported device message: {kind!r}")
@@ -225,5 +252,7 @@ def export_protocol_schemas() -> dict[str, dict[str, Any]]:
         DeviceTaskReject,
         DeviceCancel,
         DeviceCapabilityReport,
+        DeviceStreamSignal,
+        DeviceStreamSignalReply,
     )
     return {model.__name__: model.model_json_schema() for model in models}

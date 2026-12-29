@@ -68,6 +68,28 @@ class ResearchSynthesis:
             "confidence_summary": self.confidence_summary,
         }
 
+    def compact_brief(self, *, max_chars: int = 1800) -> str:
+        """Render a concise, citation-grounded brief tailored for flash-tier models."""
+        lines: List[str] = [
+            f"Research: {self.research_question} | Confidence: {self.confidence_summary}",
+        ]
+        for f in self.findings[:10]:
+            tag = f.status.upper().replace("_", "-")
+            cites = ", ".join(f"[{c}]" for c in f.citation_labels)
+            caveat = f" (caveat: {f.caveats[0]})" if f.caveats else ""
+            lines.append(f"- [{tag}] {f.statement} {cites}{caveat}".strip())
+        if self.contradictions:
+            lines.append(
+                "Contradictions: "
+                + "; ".join(f"{c.reason}" for c in self.contradictions[:3])
+            )
+        if self.uncertainties:
+            lines.append("Uncertainties: " + "; ".join(self.uncertainties[:3]))
+        out = "\n".join(lines)
+        if len(out) <= max_chars:
+            return out
+        return out[: max(0, max_chars - 3)].rstrip() + "..."
+
 
 class ResearchSynthesizer:
     """Builds grounded findings without fabricating support or hiding conflicts."""

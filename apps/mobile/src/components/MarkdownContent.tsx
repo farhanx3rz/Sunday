@@ -3,8 +3,9 @@
  * Adapted from apps/desktop/src/components/MarkdownContent.tsx with mobile cyan accents.
  */
 
-import { Fragment, useState, type ReactNode } from 'react'
+import { Fragment, memo, useState, type ReactNode } from 'react'
 import { Check, Copy } from 'lucide-react'
+import { triggerHaptic } from '../lib/nativeBridge'
 
 interface MarkdownContentProps {
   content: string
@@ -55,7 +56,7 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
       nodes.push(
         <code
           key={key}
-          className="font-mono text-[12px] px-1.5 py-0.5 rounded bg-sidebar text-foreground border border-border"
+          className="font-mono text-[13.5px] px-1.5 py-0.5 rounded bg-sidebar text-foreground border border-border"
         >
           {match[1]}
         </code>,
@@ -143,6 +144,7 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
   const handleCopy = async () => {
     try {
       await navigator.clipboard?.writeText(code)
+      triggerHaptic('light')
       setCopied(true)
       window.setTimeout(() => setCopied(false), 1500)
     } catch {
@@ -152,19 +154,19 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
 
   return (
     <div className="my-2.5 rounded-xl border border-border bg-background overflow-hidden">
-      <div className="flex items-center justify-between px-3 py-1.5 bg-card border-b border-border text-[11.5px] text-muted-foreground">
+      <div className="flex items-center justify-between px-3 py-1 bg-card border-b border-border text-[11.5px] text-muted-foreground">
         <span className="font-mono">{language || 'text'}</span>
         <button
           type="button"
           onClick={() => void handleCopy()}
-          className="inline-flex items-center gap-1 px-2 py-0.5 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
+          className="inline-flex items-center gap-1.5 min-h-[44px] min-w-[44px] px-2.5 py-1 rounded-lg hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors sunday-press"
           aria-label="Copy code block"
         >
           {copied ? <Check size={12} className="text-positive" /> : <Copy size={12} />}
           <span>{copied ? 'Copied' : 'Copy'}</span>
         </button>
       </div>
-      <pre className="p-3 overflow-x-auto text-[12px] leading-relaxed font-mono text-foreground">
+      <pre className="p-3 overflow-x-auto text-[13px] leading-relaxed font-mono text-foreground">
         <code>{code}</code>
       </pre>
     </div>
@@ -353,25 +355,25 @@ function renderBlocks(lines: string[], keyPrefix: string): ReactNode[] {
       const hContent = renderInline(heading[2].trim(), bKey)
       if (level === 1) {
         blocks.push(
-          <h1 key={bKey} className="text-[16px] font-semibold text-[#F5F7FA] tracking-tight mt-3 first:mt-0">
+          <h1 key={bKey} className="text-[19px] font-semibold text-[#F5F7FA] tracking-tight mt-3.5 first:mt-0">
             {hContent}
           </h1>,
         )
       } else if (level === 2) {
         blocks.push(
-          <h2 key={bKey} className="text-[14.5px] font-semibold text-[#F5F7FA] tracking-tight mt-2.5 first:mt-0">
+          <h2 key={bKey} className="text-[17.5px] font-semibold text-[#F5F7FA] tracking-tight mt-3 first:mt-0">
             {hContent}
           </h2>,
         )
       } else if (level === 3) {
         blocks.push(
-          <h3 key={bKey} className="text-[13.5px] font-semibold text-[#F5F7FA]/95 mt-2 first:mt-0">
+          <h3 key={bKey} className="text-[16.5px] font-semibold text-[#F5F7FA]/95 mt-2.5 first:mt-0">
             {hContent}
           </h3>,
         )
       } else {
         blocks.push(
-          <h4 key={bKey} className="text-[13px] font-semibold text-[#F5F7FA]/90 mt-1.5 first:mt-0">
+          <h4 key={bKey} className="text-[15.5px] font-semibold text-[#F5F7FA]/90 mt-2 first:mt-0">
             {hContent}
           </h4>,
         )
@@ -395,22 +397,22 @@ function renderBlocks(lines: string[], keyPrefix: string): ReactNode[] {
         i += 1
       }
       blocks.push(
-        <div key={bKey} className="my-2 overflow-x-auto rounded-xl border border-[#282D33] bg-[#050607]">
-          <table className="w-full text-left border-collapse text-[12.5px]">
+        <div key={bKey} className="my-2 overflow-x-auto rounded-xl border border-border bg-card">
+          <table className="w-full text-left border-collapse text-[13.5px]">
             <thead>
-              <tr className="border-b border-[#282D33] bg-[#171A1E]">
+              <tr className="border-b border-border bg-sidebar">
                 {headers.map((h, ci) => (
-                  <th key={`${bKey}-th-${ci}`} className="px-3 py-2 font-semibold text-[#F5F7FA]">
+                  <th key={`${bKey}-th-${ci}`} className="px-3 py-2 font-semibold text-foreground">
                     {renderInline(h, `${bKey}-th-${ci}`)}
                   </th>
                 ))}
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#282D33]">
+            <tbody className="divide-y divide-border">
               {rows.map((row, ri) => (
                 <tr key={`${bKey}-tr-${ri}`} className="hover:bg-white/[0.02]">
                   {headers.map((_, ci) => (
-                    <td key={`${bKey}-td-${ri}-${ci}`} className="px-3 py-2 text-[#F5F7FA]/85 align-top">
+                    <td key={`${bKey}-td-${ri}-${ci}`} className="px-3 py-2 text-foreground/85 align-top">
                       {renderInline(row[ci] ?? '', `${bKey}-td-${ri}-${ci}`)}
                     </td>
                   ))}
@@ -432,7 +434,7 @@ function renderBlocks(lines: string[], keyPrefix: string): ReactNode[] {
       blocks.push(
         <blockquote
           key={bKey}
-          className="my-2 border-l-2 border-[#00BFFF]/55 pl-3.5 py-0.5 text-[#F5F7FA]/85 space-y-1.5 bg-[#171A1E]/40 rounded-r-lg"
+          className="my-2 border-l-2 border-online/55 pl-3.5 py-0.5 text-foreground/85 space-y-1.5 bg-card/60 rounded-r-lg"
         >
           {renderBlocks(quoteLines, `${bKey}-bq`)}
         </blockquote>,
@@ -460,7 +462,7 @@ function renderBlocks(lines: string[], keyPrefix: string): ReactNode[] {
         )
       } else {
         blocks.push(
-          <ul key={bKey} className="list-disc pl-5 space-y-1.5 text-[#F5F7FA]/90">
+          <ul key={bKey} className="list-disc pl-5 space-y-2 text-[#F5F7FA]/90">
             {items.map((item, idx) => (
               <li key={`${bKey}-li-${idx}`} className="leading-relaxed pl-0.5">
                 <div>{renderLinesWithBreaks(item.bodyLines, `${bKey}-li-${idx}`)}</div>
@@ -491,16 +493,19 @@ function renderBlocks(lines: string[], keyPrefix: string): ReactNode[] {
   return blocks
 }
 
-export function MarkdownContent({ content, className = '' }: MarkdownContentProps) {
+export const MarkdownContent = memo(function MarkdownContent({
+  content,
+  className = '',
+}: MarkdownContentProps) {
   const normalized = content.replace(/\r\n?/g, '\n')
   const lines = normalized.split('\n')
 
   return (
     <div
       data-testid="markdown-content"
-      className={`space-y-2.5 text-[14px] leading-relaxed text-[#F5F7FA]/95 break-words ${className}`.trim()}
+      className={`space-y-3 text-[16px] leading-[1.6] text-foreground/95 break-words ${className}`.trim()}
     >
       {renderBlocks(lines, 'md')}
     </div>
   )
-}
+})

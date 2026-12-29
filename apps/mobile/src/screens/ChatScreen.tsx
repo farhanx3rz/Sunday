@@ -1,60 +1,40 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import {
   AlertTriangle,
+  ArrowDown,
   ArrowUp,
-  Check,
-  CheckCircle2,
-  Copy,
-  FolderKanban,
-  Loader2,
+  ChevronDown,
+  FileText,
   Menu,
   Mic,
   Plus,
-  RotateCcw,
   Square,
   SquarePen,
-  Volume2,
   X,
 } from 'lucide-react'
 import { apiClient } from '../api/apiClient'
 import { useSession } from '../api/session'
 import { streamConversation, type ConversationAttachment, type SseFrame } from '../api/sse'
-import { parseUtcDate } from '../api/types'
-import { MarkdownContent } from '../components/MarkdownContent'
+import { ChatMessageRow, type ChatMessage } from '../components/ChatMessageRow'
+import { ChatModelSheet } from '../components/ChatModelSheet'
+import { ConversationDrawer, type ConversationSummary } from '../components/ConversationDrawer'
 import { SundayLogo } from '../components/SundayLogo'
+import { Skeleton } from '../components/ui/skeleton'
 import { InlineVoiceComposer, bargeInVoice, getVoicePreferences, speakText, stopSpeaking } from '../components/VoiceSheet'
+import { pushBackHandler } from '../lib/backStack'
+import { triggerHaptic } from '../lib/nativeBridge'
 import { useSundayStore } from '../state/store'
 
-export interface ConversationSummary {
-  id: string
-  title: string
-  created_at?: string | null
-  updated_at?: string | null
-}
-
-export interface ChatTaskProgress {
-  taskId: string
-  status: string
-  steps: string[]
-  elapsedSeconds?: number
-  error?: string | null
-}
-
-export interface ChatMessage {
-  id: string
-  role: 'user' | 'assistant'
-  content: string
-  timestamp: string
-  streaming?: boolean
-  routeLabel?: string
-  draft?: boolean
-  errorDetail?: string
-  attachments?: ConversationAttachment[]
-  taskProgress?: ChatTaskProgress
-}
+export type { ChatMessage, ChatTaskProgress } from '../components/ChatMessageRow'
+export type { ConversationSummary } from '../components/ConversationDrawer'
 
 const MAX_ATTACHMENTS = 6
 const MAX_FILE_BYTES = 5 * 1024 * 1024
+const EMPTY_SUGGESTIONS: Array<{ text: string; delayMs: number }> = [
+  { text: "Summarize what's running on my PC", delayMs: 0 },
+  { text: 'Draft a quick plan for today', delayMs: 45 },
+  { text: 'Help me debug a problem', delayMs: 80 },
+]
 
 function greetingForHour(): string {
   const hr = new Date().getHours()
@@ -62,14 +42,6 @@ function greetingForHour(): string {
   if (hr < 12) return 'Good morning'
   if (hr < 17) return 'Good afternoon'
   return 'Good evening'
-}
-
-function formatTime(iso: string): string {
-  try {
-    return parseUtcDate(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
-  } catch {
-    return ''
-  }
 }
 
 async function readFileAsAttachment(file: File): Promise<ConversationAttachment> {
@@ -170,10 +142,28 @@ export const ChatScreen: React.FC = () => {
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [conversations, setConversations] = useState<ConversationSummary[]>([])
   const [loadingConvs, setLoadingConvs] = useState(false)
+  const [convLoadError, setConvLoadError] = useState<string | null>(null)
+  const [convSearch, setConvSearch] = useState('')
+  const [editingConvId, setEditingConvId] = useState<string | null>(null)
+  const [editingConvTitle, setEditingConvTitle] = useState('')
+  const [confirmDeleteConvId, setConfirmDeleteConvId] = useState<string | null>(null)
+  const [convActionBusyId, setConvActionBusyId] = useState<string | null>(null)
+  const [convActionError, setConvActionError] = useState<string | null>(null)
   const [conversationId, setConversationId] = useState<string | undefined>(() => loadPersistedChatState().conversationId)
   const [messages, setMessages] = useState<ChatMessage[]>(() => loadPersistedChatState().messages)
   const [input, setInput] = useState('')
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+
+  useEffect(() => {
+    const el = textareaRef.current
+    if (!el) return
+    if (!input) {
+      el.style.height = ''
+      return
+    }
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, 140)}px`
+  }, [input])
 
   React.useEffect(() => {
     if (!conversationId && messages.length === 0) {
@@ -189,18 +179,75 @@ export const ChatScreen: React.FC = () => {
   const [attachments, setAttachments] = useState<ConversationAttachment[]>([])
   const [attachmentError, setAttachmentError] = useState<string | null>(null)
   const [streaming, setStreaming] = useState(false)
+  const [modelSheetOpen, setModelSheetOpen] = useState(false)
   const [voiceOpen, setVoiceOpen] = useState(false)
   const [speakingId, setSpeakingId] = useState<string | null>(null)
   const [copiedId, setCopiedId] = useState<string | null>(null)
+  const [loadingMessages, setLoadingMessages] = useState(false)
+  const [chatLoadError, setChatLoadError] = useState<{ conv: ConversationSummary; message: string } | null>(null)
+  const [showJumpToBottom, setShowJumpToBottom] = useState(false)
 
   const abortRef = useRef<AbortController | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null)
   const bottomRef = useRef<HTMLDivElement | null>(null)
+  const isNearBottomRef = useRef(true)
   const seenExternalTurnsRef = useRef<Set<string>>(new Set())
+  const freshUserMsgIdsRef = useRef<Set<string>>(new Set())
+
+  const scrollToBottom = useCallback((behavior: ScrollBehavior = 'smooth') => {
+    const el = scrollContainerRef.current
+    const reduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches
+    const resolvedBehavior: ScrollBehavior = reduced ? 'auto' : behavior
+    if (el && el.scrollHeight > el.clientHeight) {
+      if (resolvedBehavior === 'auto') {
+        el.scrollTop = el.scrollHeight
+      } else if (typeof el.scrollTo === 'function') {
+        el.scrollTo({ top: el.scrollHeight, behavior: resolvedBehavior })
+      } else {
+        el.scrollTop = el.scrollHeight
+      }
+    }
+    bottomRef.current?.scrollIntoView?.({ behavior: resolvedBehavior })
+    isNearBottomRef.current = true
+    setShowJumpToBottom(false)
+  }, [])
+
+  const handleMessageScroll = useCallback(() => {
+    const el = scrollContainerRef.current
+    if (!el) return
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
+    const nearBottom = distFromBottom < 72
+    isNearBottomRef.current = nearBottom
+    setShowJumpToBottom((prev) => (prev === !nearBottom ? prev : !nearBottom))
+  }, [])
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView?.({ behavior: 'smooth' })
-  }, [messages])
+    if (!isNearBottomRef.current) return
+    scrollToBottom(streaming ? 'auto' : 'smooth')
+  }, [messages, streaming, scrollToBottom])
+
+  useEffect(() => {
+    const vv = typeof window !== 'undefined' ? window.visualViewport : null
+    if (!vv) return
+    const onResize = () => {
+      if (isNearBottomRef.current) {
+        scrollToBottom('auto')
+      }
+    }
+    vv.addEventListener('resize', onResize)
+    return () => vv.removeEventListener('resize', onResize)
+  }, [scrollToBottom])
+
+  useEffect(() => {
+    if (!voiceOpen) return
+    return pushBackHandler(() => {
+      setVoiceOpen(false)
+      return true
+    })
+  }, [voiceOpen])
 
   useEffect(() => {
     const onOpenVoice = () => setVoiceOpen(true)
@@ -293,15 +340,17 @@ export const ChatScreen: React.FC = () => {
         if (existingIdx >= 0) {
           return prev.map((m, idx) =>
             idx === existingIdx
-              ? {
-                  ...m,
-                  streaming: false,
-                  content: m.content || asstMsg,
-                  taskProgress: {
-                    ...(m.taskProgress ?? { taskId, steps: [] }),
-                    status: taskStatus,
-                  },
-                }
+              ? m.streaming
+                ? m
+                : {
+                    ...m,
+                    streaming: false,
+                    content: m.content || asstMsg,
+                    taskProgress: {
+                      ...(m.taskProgress ?? { taskId, steps: [] }),
+                      status: taskStatus,
+                    },
+                  }
               : m,
           )
         }
@@ -337,11 +386,12 @@ export const ChatScreen: React.FC = () => {
 
   const loadConversations = async () => {
     setLoadingConvs(true)
+    setConvLoadError(null)
     try {
       const res = await apiClient.getJson<{ conversations: ConversationSummary[] }>('/conversations?limit=50')
       setConversations(res.conversations ?? [])
-    } catch {
-      // keep previous list if unreachable
+    } catch (err) {
+      setConvLoadError(err instanceof Error ? err.message : 'Unable to load conversations.')
     } finally {
       setLoadingConvs(false)
     }
@@ -349,6 +399,11 @@ export const ChatScreen: React.FC = () => {
 
   const openConversation = async (conv: ConversationSummary) => {
     setDrawerOpen(false)
+    setLoadingMessages(true)
+    setChatLoadError(null)
+    freshUserMsgIdsRef.current.clear()
+    isNearBottomRef.current = true
+    setShowJumpToBottom(false)
     try {
       const res = await apiClient.getJson<{
         conversation_id: string
@@ -363,8 +418,13 @@ export const ChatScreen: React.FC = () => {
           timestamp: m.created_at || new Date().toISOString(),
         })),
       )
-    } catch {
-      // ignore error
+    } catch (err) {
+      setChatLoadError({
+        conv,
+        message: err instanceof Error ? err.message : 'Unable to load conversation messages.',
+      })
+    } finally {
+      setLoadingMessages(false)
     }
   }
 
@@ -373,6 +433,7 @@ export const ChatScreen: React.FC = () => {
     setStreaming(false)
     setConversationId(undefined)
     setMessages([])
+    freshUserMsgIdsRef.current.clear()
     try {
       window.sessionStorage.removeItem(getChatStorageKey())
     } catch {
@@ -380,7 +441,63 @@ export const ChatScreen: React.FC = () => {
     }
     setAttachments([])
     setAttachmentError(null)
+    setEditingConvId(null)
+    setConfirmDeleteConvId(null)
+    setConvActionError(null)
     setDrawerOpen(false)
+  }
+
+  const handleRenameConversation = async (convId: string) => {
+    const trimmedTitle = editingConvTitle.trim()
+    if (!trimmedTitle) {
+      setConvActionError('Chat title cannot be empty.')
+      return
+    }
+    setConvActionBusyId(convId)
+    setConvActionError(null)
+    try {
+      const updated = await apiClient.patchJson<ConversationSummary>(`/conversations/${convId}`, {
+        title: trimmedTitle,
+      })
+      setConversations((prev) =>
+        prev.map((c) => (c.id === convId ? { ...c, title: updated.title || trimmedTitle } : c)),
+      )
+      setEditingConvId(null)
+      setEditingConvTitle('')
+    } catch (err) {
+      setConvActionError(err instanceof Error ? err.message : 'Failed to rename conversation.')
+    } finally {
+      setConvActionBusyId(null)
+    }
+  }
+
+  const handleDeleteConversation = async (convId: string) => {
+    setConvActionBusyId(convId)
+    setConvActionError(null)
+    try {
+      await apiClient.deleteJson(`/conversations/${convId}`)
+      setConversations((prev) => prev.filter((c) => c.id !== convId))
+      setConfirmDeleteConvId(null)
+      if (editingConvId === convId) {
+        setEditingConvId(null)
+        setEditingConvTitle('')
+      }
+      if (convId === conversationId) {
+        abortRef.current?.abort()
+        setStreaming(false)
+        setConversationId(undefined)
+        setMessages([])
+        try {
+          window.sessionStorage.removeItem(getChatStorageKey())
+        } catch {
+          // Ignore storage errors
+        }
+      }
+    } catch (err) {
+      setConvActionError(err instanceof Error ? err.message : 'Failed to delete conversation.')
+    } finally {
+      setConvActionBusyId(null)
+    }
   }
 
   const handleAttachFiles = async (files: FileList | null) => {
@@ -418,13 +535,21 @@ export const ChatScreen: React.FC = () => {
     textToSend: string,
     retryDraftId?: string,
     retryAttachments?: ConversationAttachment[],
+    baseMessagesOverride?: ChatMessage[],
   ) => {
     const trimmed = textToSend.trim()
     const msgAttachments = retryAttachments ?? attachments
     if ((!trimmed && msgAttachments.length === 0) || streaming) return
 
+    triggerHaptic('light')
+    isNearBottomRef.current = true
+    setShowJumpToBottom(false)
     const nowIso = new Date().toISOString()
     const userMsgId = retryDraftId || `u-${Date.now()}`
+    if (!retryDraftId) {
+      freshUserMsgIdsRef.current.add(userMsgId)
+    }
+    const sourceMessages = baseMessagesOverride ?? messages
 
     const isOffline =
       (typeof navigator !== 'undefined' && navigator.onLine === false) ||
@@ -453,17 +578,17 @@ export const ChatScreen: React.FC = () => {
       return
     }
 
-    const historyTurns = messages
+    const historyTurns = sourceMessages
       .filter((m) => !m.draft && m.content.trim())
       .slice(-10)
       .map((m) => ({ role: m.role, content: m.content }))
 
     const assistantMsgId = `a-${Date.now()}`
-    setMessages((prev) => {
+    setMessages(() => {
       const base = retryDraftId
-        ? prev.map((m) => (m.id === retryDraftId ? { ...m, draft: false, errorDetail: undefined } : m))
+        ? sourceMessages.map((m) => (m.id === retryDraftId ? { ...m, draft: false, errorDetail: undefined } : m))
         : [
-            ...prev,
+            ...sourceMessages,
             {
               id: userMsgId,
               role: 'user' as const,
@@ -516,13 +641,23 @@ export const ChatScreen: React.FC = () => {
       if (frame.type === 'route') {
         if (frame.conversation_id) setConversationId(frame.conversation_id)
         const scopeTag = frame.is_local ? 'Local' : 'Online'
-        updateAssistant((m) => ({ ...m, routeLabel: `${frame.model} (${scopeTag})` }))
+        const modelStr = String(frame.model || '').trim()
+        const routeLabel = modelStr.toLowerCase().endsWith(`(${scopeTag.toLowerCase()})`)
+          ? modelStr
+          : `${modelStr} (${scopeTag})`
+        updateAssistant((m) => ({
+          ...m,
+          routeLabel,
+          ...(frame.provider === 'my_gpu' ? { statusText: 'Starting GPU…' } : {}),
+        }))
         pushActivity('Generating response', 'STREAM')
+      } else if (frame.type === 'status') {
+        updateAssistant((m) => ({ ...m, statusText: frame.text }))
       } else if (frame.type === 'delta') {
         streamedAssistantText += frame.text
         setVoiceState({ thinking: true })
         emitCoreSignal({ type: 'conversation.stream', phase: 'delta' })
-        updateAssistant((m) => ({ ...m, content: m.content + frame.text }))
+        updateAssistant((m) => ({ ...m, content: m.content + frame.text, statusText: undefined }))
       } else if (frame.type === 'task_started') {
         pushActivity(`Executing ${frame.task_type || 'task'}`, 'ACT')
         emitCoreSignal({ type: 'task.event', eventType: 'task.started', taskType: frame.task_type })
@@ -586,14 +721,29 @@ export const ChatScreen: React.FC = () => {
         updateAssistant((m) => ({
           ...m,
           streaming: false,
-          content: m.content || `Error: ${frame.detail || 'Stream failed.'}`,
+          statusText: undefined,
+          emptyResponse: !m.content.trim(),
+          errorDetail: frame.detail || 'Stream failed.',
         }))
       } else if (frame.type === 'done') {
         receivedDone = true
         pushActivity('Response delivered', 'DONE')
         setVoiceState({ thinking: false })
         emitCoreSignal({ type: 'conversation.stream', phase: 'done' })
-        updateAssistant((m) => ({ ...m, streaming: false }))
+        updateAssistant((m) => {
+          const isEmpty = !m.content.trim() && !m.taskProgress
+          return {
+            ...m,
+            streaming: false,
+            statusText: undefined,
+            ...(isEmpty
+              ? {
+                  emptyResponse: true,
+                  errorDetail: m.errorDetail || 'No response returned by the model.',
+                }
+              : {}),
+          }
+        })
         if (getVoicePreferences().autoSpeak && streamedAssistantText.trim()) {
           setSpeakingId(assistantMsgId)
           void speakText(streamedAssistantText, (active) => {
@@ -629,7 +779,20 @@ export const ChatScreen: React.FC = () => {
             : undefined,
         }))
       } else {
-        updateAssistant((m) => ({ ...m, streaming: false }))
+        updateAssistant((m) => {
+          const isEmpty = !m.content.trim() && !m.taskProgress
+          return {
+            ...m,
+            streaming: false,
+            statusText: undefined,
+            ...(isEmpty
+              ? {
+                  emptyResponse: true,
+                  errorDetail: m.errorDetail || 'No response returned by the model.',
+                }
+              : {}),
+          }
+        })
       }
     } catch (err) {
       const aborted = err instanceof Error && err.name === 'AbortError'
@@ -665,339 +828,366 @@ export const ChatScreen: React.FC = () => {
     }
   }
 
-  const mode = systemStatus?.mode ?? 'local'
-  const isOnline = mode === 'online'
-  const modeBadge = mode.toUpperCase()
+  const handleCopyMessage = useCallback((msgId: string, content: string) => {
+    void navigator.clipboard?.writeText(content)
+    setCopiedId(msgId)
+    window.setTimeout(() => setCopiedId((prev) => (prev === msgId ? null : prev)), 1500)
+  }, [])
+
+  const handleToggleSpeak = useCallback(
+    (msgId: string, content: string) => {
+      if (speakingId === msgId) {
+        stopSpeaking()
+        setSpeakingId(null)
+        setVoiceState({ speaking: false })
+      } else {
+        setSpeakingId(msgId)
+        void speakText(content, (active) => {
+          setVoiceState({ speaking: active })
+        }).finally(() => {
+          setSpeakingId((prev) => (prev === msgId ? null : prev))
+          setVoiceState({ speaking: false })
+        })
+      }
+    },
+    [speakingId, setVoiceState],
+  )
+
+  const handleInterruptSpeak = useCallback(() => {
+    void bargeInVoice(conversationId || 'mobile')
+    setSpeakingId(null)
+    setVoiceState({ speaking: false })
+    setVoiceOpen(true)
+  }, [conversationId, setVoiceState])
+
+  const handleRetryDraft = useCallback(
+    (msg: ChatMessage) => {
+      void sendMessage(msg.content, msg.id, msg.attachments)
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [conversationId, streaming, connectionState],
+  )
+
+  const handleEditUserMessage = useCallback(
+    (msgId: string, nextContent: string) => {
+      const idx = messages.findIndex((m) => m.id === msgId)
+      if (idx < 0) return
+      const target = messages[idx]
+      const priorMessages = messages.slice(0, idx)
+      void sendMessage(nextContent, undefined, target.attachments, priorMessages)
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [messages, conversationId, streaming, connectionState],
+  )
+
+  const handleRetryEmpty = useCallback(
+    (msgId: string) => {
+      const idx = messages.findIndex((m) => m.id === msgId)
+      if (idx < 0) return
+      const prevUser = [...messages.slice(0, idx)].reverse().find((m) => m.role === 'user')
+      if (!prevUser) return
+      void sendMessage(prevUser.content, undefined, prevUser.attachments)
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [messages, conversationId, streaming, connectionState],
+  )
+
+  const handleRegenerate = useCallback(
+    (msgId: string) => {
+      const idx = messages.findIndex((m) => m.id === msgId)
+      if (idx < 0) return
+      let prevUserIdx = -1
+      for (let i = idx - 1; i >= 0; i -= 1) {
+        if (messages[i].role === 'user') {
+          prevUserIdx = i
+          break
+        }
+      }
+      if (prevUserIdx < 0) return
+      const prevUser = messages[prevUserIdx]
+      const baseBeforeUser = messages.slice(0, prevUserIdx)
+      void sendMessage(prevUser.content, undefined, prevUser.attachments, baseBeforeUser)
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [messages, conversationId, streaming, connectionState],
+  )
+
+  const handleCancelTaskCb = useCallback((taskId: string) => {
+    void handleCancelTask(taskId)
+  }, [])
+
   const pcOnline = devices.some((d) => !d.revoked && d.online)
-  const activeConvTitle =
-    conversations.find((c) => c.id === conversationId)?.title ||
-    'Sunday Assistant & PC Workflow'
+  const activeModelLabel = systemStatus?.active_model || 'Auto'
 
   return (
     <div className="flex flex-col flex-1 min-h-0 h-full relative">
-      {/* Context & Engine Telemetry Sub-rail */}
-      <div className="rounded-2xl border border-border bg-card shrink-0 w-full p-2.5 flex flex-col gap-1.5">
-        <div className="flex items-center justify-between gap-2 font-mono text-[11px] text-muted-foreground">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <span className="size-2 rounded-full bg-accent shrink-0" />
-            <span className="text-foreground font-medium truncate">
-              {systemStatus?.active_provider || (isOnline ? 'Cloud API' : 'Ollama')} ·{' '}
-              {systemStatus?.active_model || 'Auto'}
-            </span>
-            <span className="bg-secondary px-1.5 py-0.5 rounded text-secondary-foreground text-[10px] shrink-0">
-              {modeBadge}
-            </span>
-          </div>
+      {/* Minimalist Chat Top Bar */}
+      <div className="shrink-0 pt-safe border-b border-border bg-background/95 backdrop-blur-md">
+        <div className="h-14 px-2 flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setDrawerOpen(true)
+              void loadConversations()
+            }}
+            aria-label="Open conversations"
+            className="size-11 rounded-xl hover:bg-secondary/70 flex items-center justify-center text-foreground transition-colors shrink-0 sunday-press"
+          >
+            <Menu size={20} strokeWidth={1.6} />
+          </button>
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            <span className="bg-secondary border border-border px-2 py-0.5 rounded-full flex items-center gap-1 text-foreground text-[10px]">
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic('light')
+              setModelSheetOpen(true)
+            }}
+            aria-label="Model and connection"
+            className="min-h-[44px] px-3 rounded-xl hover:bg-secondary/60 flex flex-col items-center justify-center min-w-0 max-w-[65%] transition-colors sunday-press"
+          >
+            <span className="flex items-center gap-1.5">
+              <SundayLogo size={16} />
+              <span className="text-[15px] font-medium tracking-[-0.015em] text-foreground">
+                Sunday
+              </span>
+              <ChevronDown size={14} className="text-muted-foreground shrink-0" />
+            </span>
+            <span className="flex items-center gap-1.5 min-w-0 max-w-full">
               <span
-                className={`w-1.5 h-1.5 rounded-full ${
-                  pcOnline ? 'bg-positive' : 'bg-muted-foreground'
+                className={`size-1.5 rounded-full shrink-0 ${
+                  pcOnline ? 'bg-positive' : 'bg-muted-foreground/60'
                 }`}
               />
-              PC Link
+              <span className="font-mono text-[11px] text-muted-foreground truncate max-w-[180px]">
+                {activeModelLabel}
+              </span>
             </span>
-            <button
-              type="button"
-              onClick={() => {
-                setDrawerOpen(true)
-                void loadConversations()
-              }}
-              aria-label="Open conversations"
-              className="w-7 h-7 rounded-lg border border-[#1e2636] bg-[#161c26] flex items-center justify-center text-[#94a3b8] hover:text-[#e3e2e5] transition-colors"
-            >
-              <Menu size={14} />
-            </button>
-            <button
-              type="button"
-              onClick={startNewConversation}
-              aria-label="New conversation"
-              className="w-7 h-7 rounded-lg border border-[#1e2636] bg-[#161c26] flex items-center justify-center text-[#94a3b8] hover:text-[#e3e2e5] transition-colors"
-            >
-              <SquarePen size={14} />
-            </button>
-          </div>
-        </div>
+          </button>
 
-        <div className="flex items-center gap-1.5 truncate pt-0.5">
-          <FolderKanban size={14} className="text-[#94a3b8] shrink-0" />
-          <span className="text-[12px] text-[#c1c7d2] truncate">{activeConvTitle}</span>
+          <button
+            type="button"
+            onClick={startNewConversation}
+            aria-label="New conversation"
+            className="size-11 rounded-xl hover:bg-secondary/70 flex items-center justify-center text-foreground transition-colors shrink-0 sunday-press"
+          >
+            <SquarePen size={19} strokeWidth={1.6} />
+          </button>
         </div>
       </div>
+
+      {/* Model & Connection Sheet */}
+      <ChatModelSheet open={modelSheetOpen} onClose={() => setModelSheetOpen(false)} />
 
       {/* Shared Conversation Drawer */}
-      {drawerOpen && (
-        <div className="fixed inset-0 z-50 flex">
-          <div className="w-72 max-w-[82vw] bg-[#0f131a] border-r border-[#1e2636] h-full p-4 flex flex-col pt-safe pb-safe">
-            <div className="flex items-center justify-between pb-3 border-b border-[#1e2636]">
-              <span className="font-display text-sm font-semibold text-[#e3e2e5]">Conversations</span>
-              <button
-                type="button"
-                onClick={() => setDrawerOpen(false)}
-                aria-label="Close drawer"
-                className="p-2 text-[#94a3b8] hover:text-[#e3e2e5]"
-              >
-                <X size={17} />
-              </button>
-            </div>
-            <div className="flex-1 overflow-y-auto py-3 space-y-1">
-              {loadingConvs && <div className="text-xs text-[#94a3b8] px-2">Loading shared threads…</div>}
-              {!loadingConvs && conversations.length === 0 && (
-                <div className="text-xs text-[#94a3b8] px-2">No shared conversations yet.</div>
-              )}
-              {conversations.map((c) => (
-                <button
-                  key={c.id}
-                  type="button"
-                  onClick={() => void openConversation(c)}
-                  className={`w-full text-left px-3 py-2.5 rounded-lg border text-xs transition-colors ${
-                    c.id === conversationId
-                      ? 'border-[#ff8a00]/40 bg-[#ff8a00]/10 text-[#e3e2e5]'
-                      : 'border-transparent hover:bg-white/[0.04] text-[#94a3b8]'
-                  }`}
-                >
-                  <div className="font-medium truncate text-[#e3e2e5]">{c.title}</div>
-                  {c.updated_at && (
-                    <div className="font-mono text-[10px] text-[#94a3b8] mt-0.5">
-                      {formatTime(c.updated_at)}
-                    </div>
-                  )}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="flex-1 bg-black/60" onClick={() => setDrawerOpen(false)} />
-        </div>
-      )}
+      <ConversationDrawer
+        open={drawerOpen}
+        onOpen={() => {
+          setDrawerOpen(true)
+          void loadConversations()
+        }}
+        onClose={() => setDrawerOpen(false)}
+        conversations={conversations}
+        activeConversationId={conversationId}
+        loading={loadingConvs}
+        loadError={convLoadError}
+        onRetryLoad={() => void loadConversations()}
+        searchQuery={convSearch}
+        onSearchChange={setConvSearch}
+        onNewChat={startNewConversation}
+        onSelectConversation={(c) => void openConversation(c)}
+        editingConvId={editingConvId}
+        editingConvTitle={editingConvTitle}
+        onStartRename={(c) => {
+          setConfirmDeleteConvId(null)
+          setEditingConvId(c.id)
+          setEditingConvTitle(c.title)
+          setConvActionError(null)
+        }}
+        onEditingTitleChange={setEditingConvTitle}
+        onSaveRename={(id) => void handleRenameConversation(id)}
+        onCancelRename={() => {
+          setEditingConvId(null)
+          setEditingConvTitle('')
+        }}
+        confirmDeleteConvId={confirmDeleteConvId}
+        onToggleConfirmDelete={(id) => {
+          setEditingConvId(null)
+          setConfirmDeleteConvId(id)
+          setConvActionError(null)
+        }}
+        onDeleteConversation={(id) => void handleDeleteConversation(id)}
+        actionBusyId={convActionBusyId}
+        actionError={convActionError}
+      />
 
       {/* Messages Stream */}
-      <div
-        className={
-          messages.length === 0
-            ? 'flex-1 min-h-0 overflow-hidden flex flex-col items-center justify-center px-4 text-center'
-            : 'flex-1 min-h-0 overflow-y-auto overscroll-contain py-3 space-y-5'
-        }
-      >
-        {messages.length === 0 ? (
-          <div className="flex flex-col items-center justify-center text-center space-y-2.5 px-4">
-            <div className="size-14 rounded-2xl border border-border bg-card flex items-center justify-center">
-              <SundayLogo size={36} />
+      <div className="relative flex-1 min-h-0 flex flex-col">
+        <div
+          ref={scrollContainerRef}
+          onScroll={handleMessageScroll}
+          className={
+            messages.length === 0 && !loadingMessages && !chatLoadError
+              ? 'flex-1 min-h-0 overflow-hidden flex flex-col items-center justify-center px-5 text-center'
+              : 'flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 py-4 space-y-6'
+          }
+        >
+          {loadingMessages ? (
+            <div className="space-y-4 py-2" aria-label="Loading conversation">
+              <div className="flex justify-end pl-12">
+                <Skeleton className="h-12 w-3/4 rounded-2xl" />
+              </div>
+              <div className="space-y-2 pr-8">
+                <Skeleton className="h-5 w-32 rounded-full" />
+                <Skeleton className="h-20 w-full rounded-2xl" />
+              </div>
+              <div className="flex justify-end pl-16">
+                <Skeleton className="h-10 w-2/3 rounded-2xl" />
+              </div>
             </div>
-            <h2 className="text-[22px] font-medium tracking-tight text-foreground">
-              {greetingForHour()}
-            </h2>
-            <p className="text-[13px] text-muted-foreground">Ready when you are.</p>
-          </div>
-        ) : (
-          messages.map((msg) =>
-            msg.role === 'user' ? (
-              <div key={msg.id} className="flex flex-col items-end w-full pl-6">
-                <div
-                  className={`max-w-[90%] rounded-xl border px-3.5 py-2.5 text-[14px] leading-relaxed ${
-                    msg.draft
-                      ? 'border-accent/45 bg-accent/10 text-foreground'
-                      : 'border-border bg-secondary text-foreground'
-                  }`}
-                >
-                  <div className="whitespace-pre-wrap break-words">{msg.content}</div>
-                  {msg.attachments && msg.attachments.length > 0 && (
-                    <div className="mt-2 flex flex-wrap gap-1.5">
-                      {msg.attachments.map((a, idx) => (
-                        <span
-                          key={`${msg.id}-att-${idx}`}
-                          className="rounded-md border border-[#1e2636] bg-[#080a0f] px-2 py-0.5 font-mono text-[10.5px] text-[#94a3b8]"
-                        >
-                          {a.name}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </div>
-                <div className="flex items-center gap-1.5 mt-1 pr-1 font-mono text-[10px] text-[#94a3b8]">
-                  {msg.draft ? (
-                    <>
-                      <AlertTriangle size={11} className="text-[#ffb77f]" />
-                      <span className="text-[#ffb77f] font-medium">Unsent draft</span>
-                      <button
-                        type="button"
-                        onClick={() => void sendMessage(msg.content, msg.id, msg.attachments)}
-                        className="ml-1 inline-flex items-center gap-1 rounded border border-[#ff8a00]/40 px-1.5 py-0.5 text-[10px] text-[#ffb77f]"
-                      >
-                        <RotateCcw size={10} /> Retry
-                      </button>
-                    </>
-                  ) : (
-                    <span>{formatTime(msg.timestamp)} · Sent</span>
-                  )}
-                </div>
-                {msg.draft && msg.errorDetail && (
-                  <span className="text-[10px] text-[#ffb77f] px-1 mt-0.5">{msg.errorDetail}</span>
-                )}
+          ) : chatLoadError ? (
+            <div className="rounded-2xl border border-destructive/35 bg-destructive/10 p-4 flex items-center justify-between gap-3 text-xs text-destructive-foreground">
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle size={16} className="text-destructive shrink-0" />
+                <span className="truncate">{chatLoadError.message}</span>
               </div>
-            ) : (
-              <div key={msg.id} className="flex flex-col items-start w-full pr-1">
-                {/* Status Badge */}
-                <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#101620] border border-[#1e2636] mb-2">
-                  <CheckCircle2 size={13} className="text-[#ffb77f]" />
-                  <span className="font-mono text-[10px] text-[#94a3b8]">
-                    {msg.routeLabel ? `Executed via ${msg.routeLabel}` : 'Sunday Response'}
-                  </span>
+              <button
+                type="button"
+                onClick={() => void openConversation(chatLoadError.conv)}
+                className="min-h-[44px] px-3.5 rounded-xl border border-destructive/40 bg-destructive/20 font-mono text-[11px] shrink-0 sunday-press"
+              >
+                Retry
+              </button>
+            </div>
+          ) : messages.length === 0 ? (
+            <div className="w-full flex flex-col items-center justify-center text-center space-y-5">
+              <div className="flex flex-col items-center space-y-2.5">
+                <div className="size-13 rounded-2xl border border-border bg-card flex items-center justify-center">
+                  <SundayLogo size={34} />
                 </div>
-
-                {msg.taskProgress && (
-                  <div className="w-full rounded-xl border border-border bg-card p-3 mb-2 flex flex-col gap-1.5 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-[11px] text-[#f5a623]">
-                        Task · {msg.taskProgress.status}
-                      </span>
-                      {msg.taskProgress.taskId &&
-                        ['running', 'queued', 'verifying'].includes(
-                          msg.taskProgress.status.toLowerCase(),
-                        ) && (
-                          <button
-                            type="button"
-                            onClick={() => void handleCancelTask(msg.taskProgress!.taskId)}
-                            className="rounded-md bg-[#93000a]/70 px-2 py-0.5 font-mono text-[10px] text-[#ffdad6]"
-                          >
-                            Cancel
-                          </button>
-                        )}
-                    </div>
-                    {msg.taskProgress.steps.length > 0 && (
-                      <ul className="space-y-1 font-mono text-[11px] text-[#94a3b8]">
-                        {msg.taskProgress.steps.slice(-4).map((st, idx) => (
-                          <li key={idx} className="truncate">
-                            › {st}
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
-                )}
-
-                <div className="w-full text-[#e3e2e5] text-[14px]">
-                  {msg.content ? (
-                    <MarkdownContent content={msg.content} />
-                  ) : (
-                    msg.streaming && (
-                      <div className="flex items-center gap-2 text-xs text-[#94a3b8]">
-                        <Loader2 size={14} className="animate-spin text-[#ff8a00]" />
-                        <span>Thinking…</span>
-                      </div>
-                    )
-                  )}
-                </div>
-
-                {/* Compact Action Row (Copy + Play, no thumbs up/down) */}
-                <div className="w-full pt-2 flex items-center justify-between text-[#94a3b8]">
-                  {!msg.streaming && msg.content ? (
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void navigator.clipboard?.writeText(msg.content)
-                          setCopiedId(msg.id)
-                          window.setTimeout(
-                            () => setCopiedId((prev) => (prev === msg.id ? null : prev)),
-                            1500,
-                          )
-                        }}
-                        aria-label="Copy response"
-                        className="h-8 px-2.5 rounded-xl bg-[#1f2022] border border-[#292d33] hover:bg-[#292a2c] text-[#c1c7d2] hover:text-[#e3e2e5] transition-colors flex items-center gap-1"
-                      >
-                        {copiedId === msg.id ? (
-                          <Check size={13} className="text-[#ffb77f]" />
-                        ) : (
-                          <Copy size={13} />
-                        )}
-                        <span className="font-mono text-[10px]">
-                          {copiedId === msg.id ? 'Copied' : 'Copy'}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (speakingId === msg.id) {
-                            stopSpeaking()
-                            setSpeakingId(null)
-                            setVoiceState({ speaking: false })
-                          } else {
-                            setSpeakingId(msg.id)
-                            void speakText(msg.content, (active) => {
-                              setVoiceState({ speaking: active })
-                            }).finally(() => {
-                              setSpeakingId((prev) => (prev === msg.id ? null : prev))
-                              setVoiceState({ speaking: false })
-                            })
-                          }
-                        }}
-                        aria-label={speakingId === msg.id ? 'Stop speaking' : 'Read aloud'}
-                        className="h-8 px-2.5 rounded-xl bg-[#1f2022] border border-[#292d33] hover:bg-[#292a2c] text-[#ffb77f] transition-colors flex items-center gap-1"
-                      >
-                        <Volume2 size={13} />
-                        <span className="font-mono text-[10px]">
-                          {speakingId === msg.id ? 'Stop' : 'Play'}
-                        </span>
-                      </button>
-                      {speakingId === msg.id && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void bargeInVoice(conversationId || 'mobile')
-                            setSpeakingId(null)
-                            setVoiceState({ speaking: false })
-                            setVoiceOpen(true)
-                          }}
-                          aria-label="Interrupt and speak"
-                          className="h-8 px-2.5 rounded-xl bg-[#93000a]/35 border border-[#ffb4ab]/35 text-[#ffb4ab] transition-colors flex items-center gap-1"
-                        >
-                          <Mic size={12} />
-                          <span className="font-mono text-[10px]">Interrupt</span>
-                        </button>
-                      )}
-                    </div>
-                  ) : (
-                    <span />
-                  )}
-                  <span className="font-mono text-[10px]">{formatTime(msg.timestamp)}</span>
-                </div>
+                <h2 className="text-[24px] font-medium tracking-[-0.02em] text-foreground">
+                  {greetingForHour()}
+                </h2>
               </div>
-            ),
-          )
-        )}
-        <div ref={bottomRef} />
+
+              <div className="w-full max-w-[320px] flex flex-col gap-2">
+                {EMPTY_SUGGESTIONS.map((item) => (
+                  <button
+                    key={item.text}
+                    type="button"
+                    style={{ animationDelay: `${item.delayMs}ms` }}
+                    onClick={() => {
+                      void sendMessage(item.text)
+                    }}
+                    className="w-full min-h-[44px] px-4 py-3 rounded-2xl border border-border bg-card hover:bg-secondary text-left text-[14.5px] leading-snug text-foreground/90 transition-colors sunday-press sunday-chip-enter"
+                  >
+                    {item.text}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            messages.map((msg, msgIdx) => {
+              const hasPrevUser = messages.slice(0, msgIdx).some((m) => m.role === 'user')
+              return (
+                <ChatMessageRow
+                  key={msg.id}
+                  msg={msg}
+                  isNew={msg.role === 'user' && freshUserMsgIdsRef.current.has(msg.id)}
+                  streaming={streaming}
+                  copiedId={copiedId}
+                  speakingId={speakingId}
+                  canRetryEmpty={hasPrevUser}
+                  canRegenerate={hasPrevUser}
+                  onRetryDraft={handleRetryDraft}
+                  onEditUserMessage={handleEditUserMessage}
+                  onRetryEmpty={handleRetryEmpty}
+                  onRegenerate={handleRegenerate}
+                  onCancelTask={handleCancelTaskCb}
+                  onCopy={handleCopyMessage}
+                  onToggleSpeak={handleToggleSpeak}
+                  onInterruptSpeak={handleInterruptSpeak}
+                />
+              )
+            })
+          )}
+          <div ref={bottomRef} />
+        </div>
+
+        {/* Floating Jump-to-Bottom Button */}
+        <div className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex justify-center">
+          <button
+            type="button"
+            onClick={() => scrollToBottom('smooth')}
+            aria-label="Jump to bottom"
+            tabIndex={showJumpToBottom ? 0 : -1}
+            aria-hidden={!showJumpToBottom}
+            className={`size-11 rounded-full bg-card/95 backdrop-blur-md border border-white/[0.14] shadow-lg flex items-center justify-center text-foreground hover:bg-secondary sunday-press transition-[transform,opacity] duration-[180ms] ease-sunday ${
+              showJumpToBottom
+                ? 'opacity-100 scale-100 translate-y-0 pointer-events-auto'
+                : 'opacity-0 scale-90 translate-y-2 pointer-events-none'
+            }`}
+          >
+            <ArrowDown size={18} strokeWidth={1.75} />
+          </button>
+        </div>
       </div>
 
-      <div className="shrink-0 pt-2 pb-1">
-        {/* Attachment chips & validation banner */}
+      <div className="shrink-0 px-3.5 pt-1.5 pb-2">
+        {/* Attachment chips & image thumbnail previews */}
         {(attachments.length > 0 || attachmentError) && (
-          <div className="pb-2 space-y-1">
-            {attachmentError && <div className="text-[11px] text-[#ffb77f]">{attachmentError}</div>}
+          <div className="pb-2 space-y-1.5">
+            {attachmentError && <div className="text-[11.5px] text-accent">{attachmentError}</div>}
             {attachments.length > 0 && (
-              <div className="flex flex-wrap gap-1.5">
-                {attachments.map((att, idx) => (
-                  <span
-                    key={`${att.name}-${idx}`}
-                    className="inline-flex items-center gap-1 rounded-lg border border-[#1e2636] bg-[#161c26] px-2.5 py-1 font-mono text-[11px] text-[#e3e2e5]"
-                  >
-                    <span className="truncate max-w-[140px]">{att.name}</span>
-                    <button
-                      type="button"
-                      onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
-                      aria-label={`Remove ${att.name}`}
-                      className="text-[#94a3b8] hover:text-[#e3e2e5]"
+              <div className="flex flex-wrap gap-2">
+                {attachments.map((att, idx) =>
+                  att.kind === 'image' && att.data_base64 ? (
+                    <div
+                      key={`${att.name}-${idx}`}
+                      className="relative rounded-xl border border-border bg-card p-1 flex items-center gap-2 pr-1"
                     >
-                      <X size={12} />
-                    </button>
-                  </span>
-                ))}
+                      <img
+                        src={`data:${att.mime_type || 'image/png'};base64,${att.data_base64}`}
+                        alt={att.name}
+                        width={48}
+                        height={48}
+                        className="size-12 rounded-lg object-cover block shrink-0"
+                      />
+                      <span className="font-mono text-[10.5px] text-foreground truncate max-w-[96px]">
+                        {att.name}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
+                        aria-label={`Remove ${att.name}`}
+                        className="size-11 rounded-lg flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary sunday-press"
+                      >
+                        <X size={14} />
+                      </button>
+                    </div>
+                  ) : (
+                    <span
+                      key={`${att.name}-${idx}`}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-card pl-2.5 pr-1 min-h-[44px] font-mono text-[11px] text-foreground"
+                    >
+                      <FileText size={13} className="text-muted-foreground shrink-0" />
+                      <span className="truncate max-w-[130px]">{att.name}</span>
+                      <button
+                        type="button"
+                        onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
+                        aria-label={`Remove ${att.name}`}
+                        className="size-11 rounded-lg flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary sunday-press"
+                      >
+                        <X size={13} />
+                      </button>
+                    </span>
+                  ),
+                )}
               </div>
             )}
           </div>
         )}
 
-        {/* Inline Voice Composer OR Message Composer */}
+        {/* Inline Voice Composer OR Floating Rounded Message Composer */}
         {voiceOpen ? (
           <InlineVoiceComposer
             onSendTranscript={(voiceText) => {
@@ -1010,80 +1200,101 @@ export const ChatScreen: React.FC = () => {
             }
           />
         ) : (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault()
-              void sendMessage(input)
-            }}
-            className="w-full rounded-2xl border border-border bg-card focus-within:border-white/[0.25] px-2.5 py-2 flex items-end gap-2 transition-colors"
-          >
-            <input
-              ref={fileInputRef}
-              type="file"
-              multiple
-              className="hidden"
-              onChange={(e) => void handleAttachFiles(e.target.files)}
-            />
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              aria-label="Attach file"
-              className="size-11 rounded-xl bg-secondary hover:bg-[#2a2a2d] border border-border text-foreground flex items-center justify-center transition-colors shrink-0"
-            >
-              <Plus size={18} strokeWidth={1.5} />
-            </button>
-
-            <textarea
-              ref={textareaRef}
-              rows={1}
-              value={input}
-              onChange={(e) => {
-                setInput(e.target.value)
-                const el = e.target
-                el.style.height = 'auto'
-                el.style.height = `${Math.min(el.scrollHeight, 120)}px`
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
+          (() => {
+            const canSend = Boolean(input.trim() || attachments.length > 0)
+            return (
+              <form
+                onSubmit={(e) => {
                   e.preventDefault()
                   void sendMessage(input)
-                }
-              }}
-              placeholder="Message Sunday..."
-              aria-label="Message Sunday"
-              className="flex-1 min-w-0 max-h-[120px] resize-none bg-transparent text-foreground text-[15px] leading-relaxed placeholder:text-muted-foreground focus:outline-none px-1.5 py-2"
-            />
-
-            <button
-              type="button"
-              onClick={() => setVoiceOpen(true)}
-              title="Voice input"
-              aria-label="Voice input"
-              className="size-11 rounded-xl bg-secondary hover:bg-[#2a2a2d] border border-border text-foreground transition-colors flex items-center justify-center shrink-0"
-            >
-              <Mic size={17} strokeWidth={1.5} />
-            </button>
-
-            {streaming ? (
-              <button
-                type="button"
-                onClick={() => abortRef.current?.abort()}
-                aria-label="Stop streaming"
-                className="size-11 shrink-0 rounded-xl bg-primary hover:bg-white text-primary-foreground flex items-center justify-center transition-transform active:scale-95"
+                }}
+                className="w-full rounded-[28px] border border-white/[0.11] bg-card/95 backdrop-blur-md shadow-[0_8px_28px_rgba(0,0,0,0.42)] focus-within:border-white/[0.24] px-1.5 py-1.5 flex items-end gap-1 transition-colors duration-150"
               >
-                <Square size={14} fill="currentColor" />
-              </button>
-            ) : (
-              <button
-                type="submit"
-                disabled={!input.trim() && attachments.length === 0}
-                aria-label="Send message"
-                className="size-11 shrink-0 rounded-xl bg-primary hover:bg-white text-primary-foreground flex items-center justify-center disabled:opacity-35 transition-transform active:scale-95"
-              >
-                <ArrowUp size={18} strokeWidth={2} />
-              </button>
-            )}
-          </form>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  className="hidden"
+                  onChange={(e) => void handleAttachFiles(e.target.files)}
+                />
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  aria-label="Attach file"
+                  className="size-11 rounded-full text-secondary-foreground hover:text-foreground hover:bg-secondary/75 flex items-center justify-center transition-colors shrink-0 sunday-press"
+                >
+                  <Plus size={19} strokeWidth={1.75} />
+                </button>
+
+                <textarea
+                  ref={textareaRef}
+                  rows={1}
+                  value={input}
+                  onChange={(e) => setInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault()
+                      void sendMessage(input)
+                    }
+                  }}
+                  enterKeyHint="send"
+                  placeholder="Message Sunday..."
+                  aria-label="Message Sunday"
+                  className="flex-1 min-w-0 min-h-[44px] max-h-[140px] overflow-y-auto resize-none bg-transparent text-foreground text-[16px] leading-[1.4] placeholder:text-muted-foreground focus:outline-none px-1.5 py-2.5"
+                />
+
+                <button
+                  type="button"
+                  onClick={() => setVoiceOpen(true)}
+                  title="Voice input"
+                  aria-label="Voice input"
+                  className="size-11 rounded-full text-secondary-foreground hover:text-foreground hover:bg-secondary/75 flex items-center justify-center transition-colors shrink-0 sunday-press"
+                >
+                  <Mic size={18} strokeWidth={1.65} />
+                </button>
+
+                <button
+                  type={streaming ? 'button' : 'submit'}
+                  disabled={!streaming && !canSend}
+                  onClick={
+                    streaming
+                      ? () => {
+                          triggerHaptic('light')
+                          abortRef.current?.abort()
+                        }
+                      : undefined
+                  }
+                  aria-label={streaming ? 'Stop streaming' : 'Send message'}
+                  className={`relative size-11 shrink-0 rounded-full flex items-center justify-center sunday-press transition-[transform,opacity,background-color] duration-[180ms] ease-sunday ${
+                    streaming || canSend
+                      ? 'bg-primary text-primary-foreground'
+                      : 'bg-secondary text-muted-foreground opacity-55'
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`absolute inset-0 flex items-center justify-center transition-[transform,opacity] duration-[180ms] ease-sunday sunday-morph-icon ${
+                      streaming
+                        ? 'opacity-0 scale-75 rotate-45'
+                        : 'opacity-100 scale-100 rotate-0'
+                    }`}
+                  >
+                    <ArrowUp size={18} strokeWidth={2.1} />
+                  </span>
+                  <span
+                    aria-hidden="true"
+                    className={`absolute inset-0 flex items-center justify-center transition-[transform,opacity] duration-[180ms] ease-sunday sunday-morph-icon ${
+                      streaming
+                        ? 'opacity-100 scale-100 rotate-0'
+                        : 'opacity-0 scale-75 -rotate-45'
+                    }`}
+                  >
+                    <Square size={13} fill="currentColor" />
+                  </span>
+                </button>
+              </form>
+            )
+          })()
         )}
       </div>
     </div>

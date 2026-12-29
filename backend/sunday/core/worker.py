@@ -52,7 +52,10 @@ class Worker:
             await self.task_manager.update_status(task_id, TaskStatus.RUNNING)
             await handler(task_id)
             task = await self.task_manager.get(task_id)
-            if task and task.status not in {TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED, TaskStatus.WAITING_APPROVAL, TaskStatus.PAUSED, TaskStatus.INTERRUPTED}:
+            if task and task.status == TaskStatus.RUNNING:
+                await self.task_manager.update_status(task_id, TaskStatus.VERIFYING)
+                await self.task_manager.update_status(task_id, TaskStatus.COMPLETED)
+            elif task and task.status == TaskStatus.VERIFYING:
                 await self.task_manager.update_status(task_id, TaskStatus.COMPLETED)
         except asyncio.CancelledError:
             task = await self.task_manager.get(task_id)

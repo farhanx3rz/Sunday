@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import { Fingerprint, LogOut, ShieldCheck } from 'lucide-react'
 import { authenticateFingerprint, triggerHaptic } from '../lib/nativeBridge'
+import { Portal } from './ui/portal'
 
 interface FingerprintLockGateProps {
   onUnlocked: () => void
@@ -37,13 +38,14 @@ export const FingerprintLockGate: React.FC<FingerprintLockGateProps> = ({
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Fingerprint App Lock"
-      data-testid="fingerprint-lock-gate"
-      className="fixed inset-0 z-[100] bg-background/95 backdrop-blur-md flex flex-col items-center justify-center px-6 pt-safe pb-safe"
-    >
+    <Portal>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Fingerprint App Lock"
+        data-testid="fingerprint-lock-gate"
+        className="fixed inset-0 z-[100] bg-background/95 backdrop-blur-md flex flex-col items-center justify-center px-6 pt-safe pb-safe"
+      >
       <div className="w-full max-w-xs rounded-2xl border border-border bg-card p-6 flex flex-col items-center text-center gap-4">
         <div className="size-16 rounded-2xl border border-[#4cc38a]/35 bg-[#4cc38a]/12 flex items-center justify-center text-[#4cc38a]">
           <Fingerprint size={34} strokeWidth={1.5} />
@@ -83,6 +85,7 @@ export const FingerprintLockGate: React.FC<FingerprintLockGateProps> = ({
           <LogOut size={13} /> Sign Out Instead
         </button>
       </div>
-    </div>
+      </div>
+    </Portal>
   )
 }

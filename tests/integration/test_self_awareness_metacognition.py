@@ -457,3 +457,222 @@ def test_intelligence_api_endpoints_diagnostics_assess_and_lessons():
             assert r_intro.json()["category"] == "diagnostics"
     finally:
         token_store.revoke_token(tok)
+
+
+def test_self_model_generator_forwards_resolved_event_repo_to_diagnostics(tmp_path: Path, monkeypatch):
+    reg, hm, _ = _make_healthy_registry_and_monitor()
+    repo = ExecutionEventRepository(tmp_path / "fwd_events.db")
+    for idx in range(3):
+        repo.append_idempotent(
+            ExecutionEvent(
+                account_id="acct-fwd",
+                task_id=f"tf-{idx}",
+                invocation_id=f"invf-{idx}",
+                capability_id="files.operations",
+                tool_id="files.read_text",
+                execution_status=ExecutionStatus.FAILED,
+                verification_status=VerificationStatus.FAILED,
+                failure_category=FailureCategory.TIMEOUT,
+                source_component="tool_executor",
+            )
+        )
+
+    monkeypatch.setattr("sunday.core.execution_events.get_execution_event_repository", lambda: repo)
+    sm = SelfModelGenerator(reg, hm).generate(account_id="acct-fwd", event_repo=None, include_diagnostics=True)
+    assert sm.diagnostics is not None
+    issue_cats = {i["category"] for i in sm.diagnostics.get("issues", [])}
+    assert "failure_cluster" in issue_cats
+
+
+@pytest.mark.asyncio
+async def test_build_live_self_model_wires_all_four_stores(tmp_path: Path, monkeypatch):
+    from sunday.api import runtime as api_runtime
+
+    repo = ExecutionEventRepository(tmp_path / "rt_events.db")
+    exp = ExperienceLearningStore(tmp_path / "rt_exp.db")
+    b1 = CalibratedCompetenceModel(str(tmp_path / "rt_autonomy.db"))
+    a1 = EarnedAutonomyLedger(str(tmp_path / "rt_autonomy.db"))
+
+    for idx in range(3):
+        ev = ExecutionEvent(
+            account_id="acct-rt",
+            task_id=f"tr-{idx}",
+            invocation_id=f"invr-{idx}",
+            capability_id="files.operations",
+            tool_id="files.write",
+            execution_status=ExecutionStatus.FAILED,
+            verification_status=VerificationStatus.FAILED,
+            failure_category=FailureCategory.TIMEOUT,
+            source_component="tool_executor",
+        )
+        repo.append_idempotent(ev)
+        exp.ingest_canonical_event(ev)
+
+    a1.record_outcome(
+        VerifiedOutcomeRecord(
+            category="system_commands",
+            verification_passed=False,
+            consequential=True,
+            tool_id="system.run_command",
+            task_id="t-rt-demote",
+            invocation_id="inv-rt-demote",
+        ),
+        account_id="acct-rt",
+        verification_status="failed",
+    )
+
+    monkeypatch.setattr("sunday.core.execution_events.get_execution_event_repository", lambda: repo)
+    monkeypatch.setattr("sunday.cognition.experience_learner.get_experience_learning_store", lambda: exp)
+    monkeypatch.setattr("sunday.autonomy.calibration.get_competence_model", lambda: b1)
+    monkeypatch.setattr("sunday.autonomy.trust_ledger.get_autonomy_ledger", lambda: a1)
+    monkeypatch.setattr(api_runtime, "_account_id", lambda _auth: "acct-rt")
+
+    sm = await api_runtime.build_live_self_model(auth=object(), force_refresh=False)
+    assert sm.diagnostics is not None
+    issue_cats = {i["category"] for i in sm.diagnostics.get("issues", [])}
+    assert "failure_cluster" in issue_cats
+    assert "autonomy" in issue_cats
+    assert "Self-Health:" in sm.compact_awareness_block()
+
+
+@pytest.mark.asyncio
+async def test_prepare_conversation_context_wires_all_four_stores_to_introspection(tmp_path: Path, monkeypatch):
+    from types import SimpleNamespace
+    from sunday.api import conversation_stream_helpers as csh
+    from sunday.api import runtime as api_runtime
+
+    reg, hm, _ = _make_healthy_registry_and_monitor()
+    repo = ExecutionEventRepository(tmp_path / "csh_events.db")
+    exp = ExperienceLearningStore(tmp_path / "csh_exp.db")
+    b1 = CalibratedCompetenceModel(str(tmp_path / "csh_autonomy.db"))
+    a1 = EarnedAutonomyLedger(str(tmp_path / "csh_autonomy.db"))
+
+    sm = SelfModelGenerator(reg, hm).generate(
+        account_id="acct-csh",
+        event_repo=repo,
+        experience_store=exp,
+        competence_model=b1,
+        autonomy_ledger=a1,
+    )
+
+    captured: dict = {}
+
+    def _fake_answer(self, question, **kwargs):
+        captured.update(kwargs)
+        return {"category": "diagnostics", "answer": "mocked diagnostics"}
+
+    async def _fake_build_live_self_model(**kwargs):
+        return sm
+
+    async def _fake_harvest(*args, **kwargs):
+        return None
+
+    async def _fake_extract(*args, **kwargs):
+        return []
+
+    monkeypatch.setattr(api_runtime, "get_memory_bridge", lambda: None)
+    monkeypatch.setattr(api_runtime, "build_live_self_model", _fake_build_live_self_model)
+    monkeypatch.setattr("sunday.cognition.capability_registry.get_capability_registry", lambda: reg)
+    monkeypatch.setattr("sunday.core.execution_events.get_execution_event_repository", lambda: repo)
+    monkeypatch.setattr("sunday.cognition.experience_learner.get_experience_learning_store", lambda: exp)
+    monkeypatch.setattr("sunday.autonomy.calibration.get_competence_model", lambda: b1)
+    monkeypatch.setattr("sunday.autonomy.trust_ledger.get_autonomy_ledger", lambda: a1)
+    monkeypatch.setattr(IntrospectionEngine, "answer", _fake_answer)
+    monkeypatch.setattr("sunday.api.conversation_screen._harvest_companion_screen_context", _fake_harvest)
+    monkeypatch.setattr("sunday.api.conversation_prompt._extract_chat_url_documents", _fake_extract)
+
+    req = SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"))
+    payload = SimpleNamespace(
+        message="What is wrong and what needs to be fixed?",
+        history=[],
+        voice_mode=False,
+        conversation_id=None,
+    )
+    _, _, intro_ans, _, _, _, _ = await csh._prepare_conversation_context(
+        request=req,
+        payload=payload,
+        auth=object(),
+        account_uuid=uuid4(),
+        conversation_id="conv-1",
+        is_local_model=True,
+        op_mode="local",
+        eff_lock="unlocked",
+    )
+    assert intro_ans == "mocked diagnostics"
+    assert captured["experience_store"] is exp
+    assert captured["competence_model"] is b1
+    assert captured["autonomy_ledger"] is a1
+    assert captured["event_repo"] is repo
+
+
+@pytest.mark.asyncio
+async def test_cognitive_cycle_wires_diagnostics_and_all_four_stores(tmp_path: Path):
+    repo = ExecutionEventRepository(tmp_path / "cyc_events.db")
+    exp = ExperienceLearningStore(tmp_path / "cyc_exp.db")
+    b1 = CalibratedCompetenceModel(str(tmp_path / "cyc_autonomy.db"))
+    a1 = EarnedAutonomyLedger(str(tmp_path / "cyc_autonomy.db"))
+
+    for idx in range(5):
+        ev = ExecutionEvent(
+            account_id="acct-cyc",
+            task_id=f"tc-{idx}",
+            invocation_id=f"invc-{idx}",
+            capability_id="files.operations",
+            tool_id="files.read_text",
+            execution_status=ExecutionStatus.COMPLETED,
+            verification_status=VerificationStatus.PASSED,
+            source_component="tool_executor",
+        )
+        repo.append_idempotent(ev)
+        exp.ingest_canonical_event(ev)
+        b1.ingest_canonical_event(ev, predicted_local_prob=0.85)
+
+    a1.record_outcome(
+        VerifiedOutcomeRecord(
+            category="files_mutation",
+            verification_passed=False,
+            consequential=True,
+            tool_id="files.write",
+            task_id="t-cyc-demote",
+            invocation_id="inv-cyc-demote",
+        ),
+        account_id="acct-cyc",
+        verification_status="failed",
+    )
+
+    mock_gw = MagicMock()
+    mock_res = MagicMock()
+    mock_res.text = '{"is_direct_answer": true, "direct_answer": "done", "goal": "Read file", "steps": []}'
+    mock_res.usage = {"prompt_tokens": 10, "completion_tokens": 10, "total_tokens": 20}
+    mock_res.provider = "ollama"
+    mock_res.model = "qwen3.5-9b:latest"
+
+    async def _async_gen(*args, **kwargs):
+        return mock_res
+
+    mock_gw.generate = _async_gen
+    ctrl = AdaptiveCycleController(model_gateway=mock_gw)
+
+    res = await ctrl.execute_cycle(
+        task_id=uuid4(),
+        user_request="Read report.md and summarize it",
+        context={
+            "account_id": "acct-cyc",
+            "event_repo": repo,
+            "experience_store": exp,
+            "competence_model": b1,
+            "autonomy_ledger": a1,
+        },
+    )
+    assert res.final_status_recommendation == "completed"
+    assert "self_diagnostics" in res.verification_evidence
+    assert any(
+        i["category"] == "autonomy"
+        for i in res.verification_evidence["self_diagnostics"].get("issues", [])
+    )
+    conf = res.verification_evidence["confidence_assessment"]
+    assert conf["epistemic_status"] == "empirically_calibrated"
+    assert any(
+        "L0" in r or "demoted" in r.lower()
+        for r in conf.get("risks", [])
+    )

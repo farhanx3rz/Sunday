@@ -17,6 +17,11 @@
 
 export type IntelligenceMode = 'local' | 'online' | 'auto'
 
+export function isAbliteratedModel(model?: string | null): boolean {
+  if (!model) return false
+  return /abliterat/i.test(model)
+}
+
 export type CoreAvailability = 'full' | 'partial' | 'dead'
 
 export type HoloOperationalState =
@@ -452,12 +457,14 @@ export class HoloCoreController {
   current: LayerTargets = { ...IDLE_TARGETS }
   theme = 0
   autoMix = 0
+  abliterated = 0
   waveRadius = 0
   waveIntensity = 0
   activeSector = -1
 
   private intelligenceMode: IntelligenceMode = 'local'
   private availability: CoreAvailability = 'full'
+  private isAbliterated = false
   private modePulseBoost = 0
   private baseState: HoloOperationalState = 'idle'
   private transientState: HoloOperationalState | null = null
@@ -520,6 +527,22 @@ export class HoloCoreController {
 
   setAvailability(avail: CoreAvailability) {
     this.availability = avail
+  }
+
+  getAbliterated(): boolean {
+    return this.isAbliterated
+  }
+
+  setAbliterated(active: boolean) {
+    if (active === this.isAbliterated) return
+    this.isAbliterated = active
+    if (this.baseState !== 'offline') {
+      this.pulseSector('model')
+      this.modePulseBoost = Math.max(this.modePulseBoost, 0.30)
+      this.scanBoost = Math.max(this.scanBoost, 0.50)
+      this.triggerWave(0.64, 1.0)
+      this.kick(0.75)
+    }
   }
 
   /** Transitions cleanly between Local Amber and Online Electric-Blue intelligence. */
@@ -852,6 +875,11 @@ export class HoloCoreController {
     this.autoMix += (targetAutoMix - this.autoMix) * themeBlend
     if (Math.abs(targetAutoMix - this.autoMix) < 0.0005) {
       this.autoMix = targetAutoMix
+    }
+    const targetAbliterated = this.isAbliterated ? 1.0 : 0.0
+    this.abliterated += (targetAbliterated - this.abliterated) * themeBlend
+    if (Math.abs(targetAbliterated - this.abliterated) < 0.0005) {
+      this.abliterated = targetAbliterated
     }
 
     // Smoothly blend current parameters toward target using critically damped rates.

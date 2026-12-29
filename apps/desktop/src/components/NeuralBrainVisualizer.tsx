@@ -37,6 +37,7 @@ export interface NeuralBrainVisualizerProps {
   active?: boolean
   visualizer: VisualizerState
   intelligenceMode?: IntelligenceMode
+  abliterated?: boolean
   providerConfig?: ProviderConfigStatus | null
   coreEvent?: HoloActivityEvent | null
   connected: boolean
@@ -69,10 +70,25 @@ const ANCHORS: Array<{ key: SubsystemKey; label: string }> = [
 
 const MODE_LABEL: Record<Mode, string> = { local: 'Local', online: 'Online', auto: 'Auto' }
 
+const PROVIDER_BADGE_LABEL: Record<string, string> = {
+  grok: 'Grok',
+  xai: 'Grok',
+  deepseek: 'DeepSeek',
+  gemini: 'Gemini',
+  nvidia: 'NVIDIA',
+  my_gpu: 'My GPU',
+}
+
+function formatProviderBadge(id?: string | null): string {
+  if (!id) return 'Online'
+  return PROVIDER_BADGE_LABEL[id.trim().toLowerCase()] || id
+}
+
 export const NeuralBrainVisualizer = memo(function NeuralBrainVisualizer({
   active = true,
   visualizer,
   intelligenceMode = 'local',
+  abliterated = false,
   providerConfig = null,
   coreEvent = null,
   connected,
@@ -116,6 +132,11 @@ export const NeuralBrainVisualizer = memo(function NeuralBrainVisualizer({
   const latestTask = currentSessionTasks[0] ?? null
   const locked = modes?.offline_lock === 'locked'
   const onlinePoweredDown = locked && intelligenceMode === 'online'
+  const showAbliterated = Boolean(abliterated && connected && !onlinePoweredDown)
+  const activeOnlineProviderId =
+    (modelInfo?.eligible && !modelInfo.is_local ? modelInfo.selected_provider || modelInfo.provider : null) ||
+    providerConfig?.active_provider ||
+    null
 
   // Headline copy is derived strictly from real state.
   const headline = useMemo(() => {
@@ -178,17 +199,21 @@ export const NeuralBrainVisualizer = memo(function NeuralBrainVisualizer({
 
   const dotClass =
     headline.tone === 'danger'
-      ? 'bg-[#ff6b5a]'
+      ? 'bg-[#e5484d]'
+      : showAbliterated
+      ? headline.tone === 'muted'
+        ? 'bg-white/30'
+        : 'bg-red-500'
       : headline.tone === 'active'
       ? intelligenceMode === 'online'
-        ? 'bg-sky-400 shadow-[0_0_10px_rgba(56,189,248,0.85)]'
-        : 'bg-gold-300 shadow-[0_0_10px_rgba(255,200,90,0.8)]'
+        ? 'bg-sky-400'
+        : 'bg-gold-300'
       : onlinePoweredDown
       ? 'bg-sky-400/45'
       : headline.tone === 'muted'
       ? 'bg-white/30'
       : intelligenceMode === 'online'
-      ? 'bg-sky-400/90 shadow-[0_0_8px_rgba(56,189,248,0.65)]'
+      ? 'bg-sky-400/90'
       : 'bg-emerald-400/90'
 
   const trigger = (key: SubsystemKey) => {
@@ -259,6 +284,7 @@ export const NeuralBrainVisualizer = memo(function NeuralBrainVisualizer({
       data-visualizer-state={visualizer}
       data-core-state={coreState}
       data-intelligence-mode={intelligenceMode}
+      data-abliterated={abliterated ? 'true' : 'false'}
     >
       <div className="grid lg:grid-cols-[minmax(0,1fr)_340px] xl:grid-cols-[minmax(0,1fr)_368px]">
         {/* Stage */}
@@ -266,6 +292,7 @@ export const NeuralBrainVisualizer = memo(function NeuralBrainVisualizer({
           <NeuralCore
             state={coreState}
             intelligenceMode={intelligenceMode}
+            abliterated={abliterated}
             eventSignal={onlinePoweredDown ? null : coreEvent}
             variant="hero"
             anchors={ANCHORS}
@@ -281,26 +308,37 @@ export const NeuralBrainVisualizer = memo(function NeuralBrainVisualizer({
 
           {/* State headline */}
           {active && (
-          <div className="pointer-events-none absolute left-6 top-6 sm:left-8 sm:top-7 max-w-[19rem]">
+          <div className="pointer-events-none absolute left-6 top-6 sm:left-8 sm:top-7 max-w-[calc(100%-3rem)]">
             <div
-              className="sunday-glass inline-flex items-center gap-2 rounded-full py-1 pl-2.5 pr-3 text-[12.5px] text-white/70"
+              className="sunday-glass inline-flex h-7 items-center gap-2 whitespace-nowrap rounded-lg px-2.5 text-[12px] text-white/70"
               data-testid="visualizer-status-pill"
               aria-live="polite"
             >
               <span className={`sunday-live-dot ${dotClass} transition-colors duration-500`} data-live={statusLive ? 'true' : 'false'} />
-              <span className="font-medium text-white/90">{headline.title}</span>
-              <span className="h-3 w-px bg-white/15" aria-hidden="true" />
-              <span className={intelligenceMode === 'online' ? 'text-sky-300 font-medium' : ''}>
-                {modes?.mode ? MODE_LABEL[modes.mode] : 'Syncing'} mode
+              <span className="shrink-0 font-medium text-white/90">{headline.title}</span>
+              <span className="h-3 w-px shrink-0 bg-white/[0.12]" aria-hidden="true" />
+              <span className="shrink-0 text-white/70">
+                {modes?.mode ? MODE_LABEL[modes.mode] : 'Syncing'}
               </span>
-              {intelligenceMode === 'online' && providerConfig?.active_provider && (
-                <span className="rounded-full border border-sky-400/35 bg-sky-500/15 px-2 py-0.5 text-[10.5px] font-mono text-sky-200">
-                  Grok
-                </span>
+              {intelligenceMode === 'online' && activeOnlineProviderId && (
+                <>
+                  <span className="shrink-0 text-white/25" aria-hidden="true">·</span>
+                  <span className="shrink-0 font-mono text-[11.5px] text-white/55">
+                    {formatProviderBadge(activeOnlineProviderId)}
+                  </span>
+                </>
+              )}
+              {showAbliterated && (
+                <>
+                  <span className="shrink-0 text-white/25" aria-hidden="true">·</span>
+                  <span className="shrink-0 font-mono text-[11.5px] text-red-400/90">
+                    Abliterated
+                  </span>
+                </>
               )}
             </div>
             <p
-              className="mt-3 text-[20px] sm:text-[23px] leading-[1.2] font-medium tracking-[-0.02em] text-white/95 sunday-fade-swap [text-shadow:0_2px_18px_rgba(0,0,0,0.65)]"
+              className="mt-3 max-w-[19rem] text-[20px] sm:text-[23px] leading-[1.2] font-medium tracking-[-0.02em] text-white/95 sunday-fade-swap [text-shadow:0_2px_18px_rgba(0,0,0,0.65)]"
               key={headline.detail}
             >
               {headline.detail}
@@ -495,7 +533,7 @@ export const NeuralBrainVisualizer = memo(function NeuralBrainVisualizer({
                     <div className="mt-2 flex items-center justify-between gap-2 text-[11.5px]">
                       <span className="text-white/40 truncate">
                         {providerConfig?.online_ready
-                          ? `Online: ${providerConfig.active_model || 'Grok (xAI)'}`
+                          ? `Online: ${providerConfig.active_model || formatProviderBadge(providerConfig.active_provider)}`
                           : 'Online provider: unconfigured'}
                       </span>
                       <button

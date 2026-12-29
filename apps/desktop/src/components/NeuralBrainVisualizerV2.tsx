@@ -45,10 +45,25 @@ const ANCHORS: Array<{ key: SubsystemKey; label: string }> = [
 
 const MODE_LABEL: Record<Mode, string> = { local: 'Local', online: 'Online', auto: 'Auto' }
 
+const PROVIDER_BADGE_LABEL: Record<string, string> = {
+  grok: 'Grok',
+  xai: 'Grok',
+  deepseek: 'DeepSeek',
+  gemini: 'Gemini',
+  nvidia: 'NVIDIA',
+  my_gpu: 'My GPU',
+}
+
+function formatProviderBadge(id?: string | null): string {
+  if (!id) return 'Online'
+  return PROVIDER_BADGE_LABEL[id.trim().toLowerCase()] || id
+}
+
 export const NeuralBrainVisualizerV2 = memo(function NeuralBrainVisualizerV2({
   active = true,
   visualizer,
   intelligenceMode = 'local',
+  abliterated = false,
   providerConfig = null,
   coreEvent = null,
   connected,
@@ -97,6 +112,11 @@ export const NeuralBrainVisualizerV2 = memo(function NeuralBrainVisualizerV2({
   const latestTask = currentSessionTasks[0] ?? null
   const locked = modes?.offline_lock === 'locked'
   const onlinePoweredDown = locked && intelligenceMode === 'online'
+  const showAbliterated = Boolean(abliterated && connected && !onlinePoweredDown)
+  const activeOnlineProviderId =
+    (modelInfo?.eligible && !modelInfo.is_local ? modelInfo.selected_provider || modelInfo.provider : null) ||
+    providerConfig?.active_provider ||
+    null
 
   const headline = useMemo(() => {
     if (!connected) {
@@ -159,6 +179,10 @@ export const NeuralBrainVisualizerV2 = memo(function NeuralBrainVisualizerV2({
   const dotClass =
     headline.tone === 'danger'
       ? 'bg-[#e5484d]'
+      : showAbliterated
+      ? headline.tone === 'muted'
+        ? 'bg-white/30'
+        : 'bg-red-500'
       : headline.tone === 'active'
       ? intelligenceMode === 'online'
         ? 'bg-sky-400'
@@ -347,6 +371,7 @@ export const NeuralBrainVisualizerV2 = memo(function NeuralBrainVisualizerV2({
       data-visualizer-state={visualizer}
       data-core-state={coreState}
       data-intelligence-mode={intelligenceMode}
+      data-abliterated={abliterated ? 'true' : 'false'}
       data-visualizer-version="v2"
     >
       {/* Top Studio Header Bar */}
@@ -354,7 +379,7 @@ export const NeuralBrainVisualizerV2 = memo(function NeuralBrainVisualizerV2({
         <div className="flex items-center gap-3 min-w-0">
           {active && (
             <div
-              className="obsidian-glass inline-flex items-center gap-2 rounded-full py-1 pl-2.5 pr-3 text-[12px] text-foreground/85"
+              className="obsidian-glass inline-flex h-7 items-center gap-2 whitespace-nowrap rounded-lg px-2.5 text-[12px] text-foreground/80"
               data-testid="visualizer-status-pill"
               aria-live="polite"
             >
@@ -362,15 +387,26 @@ export const NeuralBrainVisualizerV2 = memo(function NeuralBrainVisualizerV2({
                 className={`sunday-live-dot ${dotClass} transition-colors duration-300`}
                 data-live={statusLive ? 'true' : 'false'}
               />
-              <span className="font-medium text-foreground">{headline.title}</span>
-              <span className="h-3 w-px bg-white/[0.12]" aria-hidden="true" />
-              <span className={isSky ? 'text-sky-300 font-medium' : 'text-foreground/80'}>
-                {modes?.mode ? MODE_LABEL[modes.mode] : 'Syncing'} mode
+              <span className="shrink-0 font-medium text-foreground">{headline.title}</span>
+              <span className="h-3 w-px shrink-0 bg-white/[0.12]" aria-hidden="true" />
+              <span className="shrink-0 text-foreground/75">
+                {modes?.mode ? MODE_LABEL[modes.mode] : 'Syncing'}
               </span>
-              {isSky && providerConfig?.active_provider && (
-                <span className="rounded-full border border-sky-400/35 bg-sky-500/15 px-2 py-0.5 text-[10px] font-mono text-sky-200">
-                  Online
-                </span>
+              {isSky && activeOnlineProviderId && (
+                <>
+                  <span className="shrink-0 text-white/25" aria-hidden="true">·</span>
+                  <span className="shrink-0 font-mono text-[11.5px] text-muted-foreground">
+                    {formatProviderBadge(activeOnlineProviderId)}
+                  </span>
+                </>
+              )}
+              {showAbliterated && (
+                <>
+                  <span className="shrink-0 text-white/25" aria-hidden="true">·</span>
+                  <span className="shrink-0 font-mono text-[11.5px] text-red-400/90">
+                    Abliterated
+                  </span>
+                </>
               )}
             </div>
           )}
@@ -443,7 +479,13 @@ export const NeuralBrainVisualizerV2 = memo(function NeuralBrainVisualizerV2({
         <div
           className="relative w-full h-[380px] sm:h-[440px] lg:h-[500px] overflow-hidden focus-visible:outline-none"
           style={{
-            background: isSky
+            background: showAbliterated
+              ? intelligenceMode === 'auto'
+                ? 'radial-gradient(68% 68% at 45% 44%, rgba(239, 68, 68, 0.15), transparent 58%), radial-gradient(62% 62% at 64% 50%, rgba(56, 189, 248, 0.09), transparent 60%), radial-gradient(60% 60% at 32% 52%, rgba(245, 166, 35, 0.06), rgba(5, 5, 7, 0.92) 74%)'
+                : intelligenceMode === 'online'
+                ? 'radial-gradient(68% 68% at 44% 44%, rgba(239, 68, 68, 0.16), transparent 58%), radial-gradient(62% 62% at 64% 50%, rgba(56, 189, 248, 0.09), rgba(5, 5, 7, 0.92) 74%)'
+                : 'radial-gradient(65% 65% at 50% 45%, rgba(239, 68, 68, 0.15), rgba(5, 5, 7, 0.92) 72%)'
+              : isSky
               ? 'radial-gradient(65% 65% at 50% 45%, rgba(56, 189, 248, 0.12), rgba(5, 5, 7, 0.92) 72%)'
               : intelligenceMode === 'auto'
               ? 'radial-gradient(65% 65% at 38% 42%, rgba(245, 166, 35, 0.10), transparent 55%), radial-gradient(65% 65% at 62% 48%, rgba(56, 189, 248, 0.11), rgba(5, 5, 7, 0.92) 72%)'
@@ -469,6 +511,7 @@ export const NeuralBrainVisualizerV2 = memo(function NeuralBrainVisualizerV2({
               <NeuralCore
                 state={coreState}
                 intelligenceMode={intelligenceMode}
+                abliterated={abliterated}
                 eventSignal={onlinePoweredDown ? null : coreEvent}
                 variant="hero"
                 anchors={ANCHORS}
@@ -487,7 +530,7 @@ export const NeuralBrainVisualizerV2 = memo(function NeuralBrainVisualizerV2({
                 <div className="pointer-events-none absolute left-5 top-5 flex flex-wrap gap-2">
                   <div className="obsidian-glass rounded-xl px-3 py-1.5 text-[11px] font-mono">
                     <span className="text-muted-foreground mr-1.5">ROUTE</span>
-                    <span className={isSky ? 'text-sky-300' : 'text-[#f5a623]'}>
+                    <span className={showAbliterated ? 'text-red-400' : isSky ? 'text-sky-300' : 'text-[#f5a623]'}>
                       {modelInfo?.eligible ? modelInfo.model : 'standby'}
                     </span>
                   </div>

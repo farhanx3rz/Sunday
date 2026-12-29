@@ -22,6 +22,7 @@ from PIL import Image, ImageDraw
 
 from sunday.tools.contracts import ToolError
 from sunday.vision.contracts import MonitorGeometry, RedactionRegion
+from sunday_worker.windows.probes import is_secure_desktop_active, query_cursor_shape
 
 
 def compute_dhash(image: Image.Image, hash_size: int = 8) -> str:
@@ -105,6 +106,8 @@ class CaptureRecord:
     crop_origin_top: int
     monitor: MonitorGeometry
     window_hwnd: Optional[int] = None
+    capture_backend: str = "mss"
+    cursor_shape: str = "default"
 
 
 def capture_hwnd_printwindow(hwnd: int) -> Image.Image:
@@ -211,6 +214,15 @@ class ScreenCaptureManager:
         crop_height: Optional[int] = None,
         redaction_regions: Optional[List[RedactionRegion]] = None,
     ) -> tuple[CaptureRecord, int]:
+        if sys.platform == "win32":
+            secure_active, desk_name = is_secure_desktop_active()
+            if secure_active:
+                raise ToolError(
+                    "secure_desktop_active",
+                    f"Windows secure desktop ('{desk_name}') is active (UAC prompt or Lock Screen); capture unavailable",
+                    retryable=True,
+                    details={"desktop_name": desk_name, "secure_desktop": True},
+                )
         if mss is None:
             raise ToolError("dependency_missing", "mss is required for screen capture")
         with mss.MSS() as sct:
@@ -248,6 +260,7 @@ class ScreenCaptureManager:
 
             capture_err: Optional[Exception] = None
             img: Optional[Image.Image] = None
+            capture_backend = "mss"
             if window_hwnd is not None and sys.platform == "win32":
                 try:
                     full_win_img = capture_hwnd_printwindow(int(window_hwnd))
@@ -259,14 +272,33 @@ class ScreenCaptureManager:
                         img = full_win_img.crop((cx1, cy1, cx2, cy2))
                     else:
                         img = full_win_img
+                    capture_backend = "printwindow"
                 except Exception as exc:
                     capture_err = exc
+                    img = None
+
+            if img is None and sys.platform == "win32":
+                try:
+                    from sunday import native_bridge
+
+                    native_cap = native_bridge.capture_region_bgra(
+                        reg_left,
+                        reg_top,
+                        reg_w,
+                        reg_h,
+                        timeout_ms=0,
+                    )
+                    if native_cap is not None:
+                        bgra_bytes, capture_backend = native_cap
+                        img = Image.frombytes("RGB", (reg_w, reg_h), bgra_bytes, "raw", "BGRX")
+                except Exception:
                     img = None
 
             if img is None:
                 try:
                     grab = sct.grab({"left": reg_left, "top": reg_top, "width": reg_w, "height": reg_h})
                     img = Image.frombytes("RGB", grab.size, grab.bgra, "raw", "BGRX")
+                    capture_backend = "mss"
                 except Exception as exc:
                     raise ToolError(
                         "screen_capture_unavailable",
@@ -278,11 +310,12 @@ class ScreenCaptureManager:
         sid = f"vshot_{uuid4().hex[:12]}"
         out_path = self.captures_dir / f"{sid}.png"
         buf = io.BytesIO()
-        img.save(buf, format="PNG")
+        img.save(buf, format="PNG", compress_level=1)
         png_bytes = buf.getvalue()
         out_path.write_bytes(png_bytes)
         sha = hashlib.sha256(png_bytes).hexdigest()
         dhash = compute_dhash(img)
+        cursor_shape = query_cursor_shape()
 
         rec = CaptureRecord(
             screenshot_id=sid,
@@ -297,6 +330,8 @@ class ScreenCaptureManager:
             crop_origin_top=reg_top,
             monitor=mon,
             window_hwnd=window_hwnd,
+            capture_backend=capture_backend,
+            cursor_shape=cursor_shape,
         )
         self._store_record(rec)
         return rec, redacted_count

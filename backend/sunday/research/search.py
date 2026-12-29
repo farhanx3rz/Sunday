@@ -243,7 +243,10 @@ class WikipediaSearchProvider:
             client_kwargs["transport"] = self._transport
 
         async with httpx.AsyncClient(**client_kwargs) as client:
-            resp = await client.get(target_url, headers={"User-Agent": "Sunday-Agent/1.0"})
+            resp = await client.get(
+                target_url,
+                headers={"User-Agent": "SundayResearch/1.0 (https://github.com/sunday-assistant; local-research)"},
+            )
             resp.raise_for_status()
             data = resp.json()
 

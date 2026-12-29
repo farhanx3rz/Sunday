@@ -47,6 +47,7 @@ interface SundayNativePluginInterface {
   startSpeechRecognition(options?: { language?: string }): Promise<{ started: boolean }>
   stopSpeechRecognition(): Promise<{ stopped: boolean }>
   cancelSpeechRecognition(): Promise<{ cancelled: boolean }>
+  setOrientation?(options: { orientation: 'portrait' | 'landscape' | 'auto' }): Promise<{ orientation: string }>
   addListener(
     eventName: 'sharedContent' | 'deepLinkAction' | 'pairPayload',
     listenerFunc: (data: PendingNativeIntent) => void,
@@ -320,4 +321,35 @@ export async function subscribeNativeSpeech(handlers: {
       void h.remove().catch(() => undefined)
     }
   }
+}
+
+export async function setScreenOrientation(
+  orientation: 'portrait' | 'landscape' | 'auto',
+): Promise<boolean> {
+  if (isNativeAndroid()) {
+    try {
+      await SundayNative.setOrientation?.({ orientation })
+      return true
+    } catch {
+      // Older APK without setOrientation plugin method; fall through to ScreenOrientation API
+    }
+  }
+  try {
+    const orient = (
+      window.screen as unknown as {
+        orientation?: { lock?: (m: string) => Promise<void>; unlock?: () => void }
+      }
+    )?.orientation
+    if (orientation === 'auto') {
+      orient?.unlock?.()
+      return true
+    }
+    if (orient?.lock) {
+      await orient.lock(orientation === 'landscape' ? 'landscape' : 'portrait')
+      return true
+    }
+  } catch {
+    // Browser/WebView orientation lock not supported; CSS rotation fallback handles it
+  }
+  return false
 }

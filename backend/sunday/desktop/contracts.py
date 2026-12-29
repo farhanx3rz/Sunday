@@ -104,6 +104,33 @@ class ControlInfo(BaseModel):
     rect: Optional[WindowRect] = None
 
 
+class TextFocusInfo(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    available: bool = False
+    is_editable_text: bool = False
+    is_writable: bool = False
+    is_password: bool = False
+    control_type: str = ""
+    automation_id: str = ""
+    name: str = ""
+    rect: Optional[WindowRect] = None
+    source: str = "none"
+
+
+class PointTargetInfo(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["desktop", "explorer_folder", "app", "none"] = "none"
+    hit_hwnd: int = 0
+    root_hwnd: int = 0
+    pid: int = 0
+    process_name: str = ""
+    class_name: str = ""
+    title: str = ""
+    folder_path: Optional[str] = None
+
+
 class DesktopStateSnapshot(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -115,6 +142,9 @@ class DesktopStateSnapshot(BaseModel):
     state_hash: str
     observed_at: str
     active_dialog_title: Optional[str] = None
+    cursor_shape: str = "default"
+    secure_desktop_active: bool = False
+    text_focus: Optional[TextFocusInfo] = None
 
 
 class AppProfileSummary(BaseModel):
@@ -182,6 +212,7 @@ class InspectWindowOutput(BaseModel):
     window: WindowIdentity
     app_profile: AppProfileSummary
     controls: List[ControlInfo] = Field(default_factory=list)
+    compact_controls: List[str] = Field(default_factory=list)
     state: DesktopStateSnapshot
 
 
@@ -201,6 +232,7 @@ class FocusWindowOutput(BaseModel):
     focused: bool
     focus_lost: bool = False
     window: WindowIdentity
+    compact_controls: List[str] = Field(default_factory=list)
     state: DesktopStateSnapshot
 
 
@@ -222,6 +254,7 @@ class ReadControlOutput(BaseModel):
     control: ControlInfo
     text_value: str
     window: WindowIdentity
+    compact_controls: List[str] = Field(default_factory=list)
     state: DesktopStateSnapshot
 
 
@@ -239,7 +272,6 @@ class ClickControlInput(BaseModel):
     allow_coordinate_fallback: bool = False
     is_external_or_destructive: bool = False
     double_click: bool = False
-    fast_mode: bool = False
 
 
 class ClickControlOutput(BaseModel):
@@ -249,6 +281,7 @@ class ClickControlOutput(BaseModel):
     method_used: str
     focus_lost: bool = False
     pre_state_hash: str
+    compact_controls: List[str] = Field(default_factory=list)
     state: DesktopStateSnapshot
     state_changed: bool
     verified: bool
@@ -281,6 +314,7 @@ class FillControlOutput(BaseModel):
     verified_length: int
     masked: bool
     redacted_value: str
+    compact_controls: List[str] = Field(default_factory=list)
     state: DesktopStateSnapshot
     verified: bool
 
@@ -305,6 +339,7 @@ class SendKeysOutput(BaseModel):
     sent: bool
     focus_lost: bool = False
     window: WindowIdentity
+    compact_controls: List[str] = Field(default_factory=list)
     state: DesktopStateSnapshot
     verified: bool
 
@@ -328,6 +363,7 @@ class ScrollControlOutput(BaseModel):
 
     scrolled: bool
     direction: str
+    compact_controls: List[str] = Field(default_factory=list)
     state: DesktopStateSnapshot
 
 
@@ -353,6 +389,7 @@ class HandleDialogOutput(BaseModel):
     action: str
     available_buttons: List[str] = Field(default_factory=list)
     bound_file_path: Optional[str] = None
+    compact_controls: List[str] = Field(default_factory=list)
     state: DesktopStateSnapshot
 
 
@@ -374,6 +411,8 @@ class DesktopScreenshotOutput(BaseModel):
     dpi_scale: float
     image_sha256: str
     captured_at: str
+    cursor_shape: str = "default"
+    capture_backend: str = "mss"
 
 
 class ObserveDesktopStateInput(BaseModel):
@@ -390,6 +429,7 @@ class ObserveDesktopStateInput(BaseModel):
 class ObserveDesktopStateOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    compact_controls: List[str] = Field(default_factory=list)
     state: DesktopStateSnapshot
     controls: List[ControlInfo] = Field(default_factory=list)
 

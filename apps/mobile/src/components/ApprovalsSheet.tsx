@@ -148,7 +148,7 @@ export const ApprovalsSheet: React.FC<ApprovalsSheetProps> = ({ onClose }) => {
         <button
           type="button"
           onClick={onClose}
-          className="h-11 px-3.5 rounded-lg border border-border bg-card font-mono text-[12px] text-secondary-foreground hover:text-foreground transition-colors"
+          className="min-h-[44px] px-3.5 rounded-xl border border-border bg-card font-mono text-[12px] text-secondary-foreground hover:text-foreground transition-colors sunday-press"
         >
           Back
         </button>
@@ -170,7 +170,7 @@ export const ApprovalsSheet: React.FC<ApprovalsSheetProps> = ({ onClose }) => {
             type="button"
             disabled={batchBusy}
             onClick={() => void handleBatch('approve')}
-            className="flex-1 h-10 rounded-xl bg-positive/15 border border-positive/35 text-positive font-medium text-xs flex items-center justify-center gap-1.5 disabled:opacity-50"
+            className="flex-1 min-h-[44px] rounded-xl bg-positive/15 border border-positive/35 text-positive font-medium text-xs flex items-center justify-center gap-1.5 disabled:opacity-50 sunday-press"
           >
             <CheckCheck size={14} /> Approve All ({pendingApprovals.length})
           </button>
@@ -178,7 +178,7 @@ export const ApprovalsSheet: React.FC<ApprovalsSheetProps> = ({ onClose }) => {
             type="button"
             disabled={batchBusy}
             onClick={() => void handleBatch('reject')}
-            className="flex-1 h-10 rounded-xl bg-destructive/15 border border-destructive/35 text-destructive font-medium text-xs flex items-center justify-center gap-1.5 disabled:opacity-50"
+            className="flex-1 min-h-[44px] rounded-xl bg-destructive/15 border border-destructive/35 text-destructive font-medium text-xs flex items-center justify-center gap-1.5 disabled:opacity-50 sunday-press"
           >
             <XCircle size={14} /> Reject All
           </button>
@@ -238,7 +238,7 @@ export const ApprovalsSheet: React.FC<ApprovalsSheetProps> = ({ onClose }) => {
                       }))
                     }
                     placeholder="Optional rejection reason..."
-                    className="w-full h-10 rounded-lg border border-border bg-background px-3 text-xs text-foreground placeholder:text-muted-foreground focus:border-[rgba(237,237,237,0.3)] focus:outline-none"
+                    className="w-full min-h-[44px] rounded-xl border border-border bg-background px-3 text-[16px] text-foreground placeholder:text-muted-foreground focus:border-[rgba(237,237,237,0.3)] focus:outline-none"
                   />
                   <div className="flex gap-2">
                     <button
@@ -270,7 +270,7 @@ export const ApprovalsSheet: React.FC<ApprovalsSheetProps> = ({ onClose }) => {
           <button
             type="button"
             onClick={() => setShowNotifs((v) => !v)}
-            className="w-full flex items-center justify-between text-xs font-medium text-foreground"
+            className="w-full min-h-[44px] flex items-center justify-between text-xs font-medium text-foreground sunday-press"
           >
             <span className="inline-flex items-center gap-1.5">
               <BellRing size={14} className="text-[#87ceff]" />

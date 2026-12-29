@@ -1,18 +1,24 @@
 use std::time::Instant;
 
 use serde::Serialize;
+use windows::core::Interface;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationCondition, TreeScope_Descendants,
+    CUIAutomation, CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCondition,
+    IUIAutomationElement, IUIAutomationTextPattern, TreeScope_Descendants,
     UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId,
     UIA_CheckBoxControlTypeId, UIA_ComboBoxControlTypeId, UIA_ControlTypePropertyId,
     UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_HyperlinkControlTypeId,
-    UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_ListItemControlTypeId,
-    UIA_MenuItemControlTypeId, UIA_NamePropertyId, UIA_RadioButtonControlTypeId,
-    UIA_SplitButtonControlTypeId, UIA_TabItemControlTypeId, UIA_TreeItemControlTypeId,
-    UIA_CONTROLTYPE_ID,
+    UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_IsReadOnlyAttributeId,
+    UIA_IsTextPatternAvailablePropertyId, UIA_ListItemControlTypeId, UIA_MenuItemControlTypeId,
+    UIA_NamePropertyId, UIA_RadioButtonControlTypeId, UIA_SplitButtonControlTypeId,
+    UIA_TabItemControlTypeId, UIA_TextPatternId, UIA_TreeItemControlTypeId,
+    UIA_ValueIsReadOnlyPropertyId, UiaGetReservedNotSupportedValue, UIA_CONTROLTYPE_ID,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetGUIThreadInfo, GetWindowLongW, GUITHREADINFO, GWL_STYLE,
 };
 
 use crate::ComGuard;
@@ -279,10 +285,204 @@ fn run_uia_snapshot(
     Ok((tabs, controls))
 }
 
+#[derive(Serialize)]
+struct TextFocusProbeResponse {
+    ok: bool,
+    available: bool,
+    is_password: bool,
+    is_writable: bool,
+    is_editable_text: bool,
+    control_type: String,
+    automation_id: String,
+    name: String,
+    rect: Option<[i32; 4]>,
+    elapsed_ms: f64,
+}
+
+fn control_type_label(id: UIA_CONTROLTYPE_ID) -> String {
+    if let Some(s) = control_type_name(id) {
+        return s.to_string();
+    }
+    if id == UIA_CONTROLTYPE_ID(50030) {
+        "Window".to_string()
+    } else if id == UIA_CONTROLTYPE_ID(50032) {
+        "Pane".to_string()
+    } else if id == UIA_CONTROLTYPE_ID(50020) {
+        "Text".to_string()
+    } else {
+        format!("Type({})", id.0)
+    }
+}
+
+fn variant_bool(v: &VARIANT) -> Option<bool> {
+    if let Ok(b) = bool::try_from(v) {
+        return Some(b);
+    }
+    None
+}
+
+pub fn probe_text_focus_json_impl(timeout_ms: u32) -> String {
+    let t0 = Instant::now();
+    let clamped_ms = timeout_ms.clamp(20, 500);
+    match run_probe_text_focus(clamped_ms) {
+        Ok(mut resp) => {
+            resp.elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            serde_json::to_string(&resp)
+                .unwrap_or_else(|_| r#"{"ok":false,"error":"serialize"}"#.to_string())
+        }
+        Err(err) => serde_json::json!({"ok": false, "error": err}).to_string(),
+    }
+}
+
+fn run_probe_text_focus(timeout_ms: u32) -> Result<TextFocusProbeResponse, String> {
+    let _com = ComGuard::init_mta()?;
+
+    let uia: IUIAutomation = if let Ok(uia2) =
+        unsafe { CoCreateInstance::<_, IUIAutomation2>(&CUIAutomation8, None, CLSCTX_INPROC_SERVER) }
+    {
+        unsafe {
+            let _ = uia2.SetConnectionTimeout(timeout_ms);
+            let _ = uia2.SetTransactionTimeout(timeout_ms);
+        }
+        uia2.cast().map_err(|e| format!("cast IUIAutomation: {e}"))?
+    } else {
+        unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }
+            .map_err(|e| format!("CoCreateInstance(CUIAutomation): {e}"))?
+    };
+
+    let mut element: Option<IUIAutomationElement> = unsafe { uia.GetFocusedElement() }.ok();
+    if element.is_none() {
+        let mut gti = GUITHREADINFO {
+            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        if unsafe { GetGUIThreadInfo(0, &mut gti) }.is_ok() && !gti.hwndFocus.0.is_null() {
+            element = unsafe { uia.ElementFromHandle(gti.hwndFocus) }.ok();
+        }
+    }
+
+    let Some(el) = element else {
+        return Ok(TextFocusProbeResponse {
+            ok: true,
+            available: false,
+            is_password: false,
+            is_writable: false,
+            is_editable_text: false,
+            control_type: String::new(),
+            automation_id: String::new(),
+            name: String::new(),
+            rect: None,
+            elapsed_ms: 0.0,
+        });
+    };
+
+    let ctype_id = unsafe { el.CurrentControlType() }.unwrap_or(UIA_CONTROLTYPE_ID(0));
+    let mut is_password = unsafe { el.CurrentIsPassword() }
+        .map(|b| b.as_bool())
+        .unwrap_or(false);
+
+    let mut win32_readonly = false;
+    if let Ok(native_hwnd) = unsafe { el.CurrentNativeWindowHandle() } {
+        if !native_hwnd.0.is_null() {
+            let style = unsafe { GetWindowLongW(native_hwnd, GWL_STYLE) } as u32;
+            if (style & 0x0020) != 0 {
+                is_password = true; // ES_PASSWORD
+            }
+            if (style & 0x0800) != 0 {
+                win32_readonly = true; // ES_READONLY
+            }
+        }
+    }
+
+    let has_text_pattern = unsafe { el.GetCurrentPropertyValue(UIA_IsTextPatternAvailablePropertyId) }
+        .ok()
+        .and_then(|v| variant_bool(&v))
+        .unwrap_or(false);
+
+    let ro_var = unsafe { el.GetCurrentPropertyValueEx(UIA_ValueIsReadOnlyPropertyId, true) };
+    let mut is_writable = false;
+    if let Ok(ref v) = ro_var {
+        if let Some(ro) = variant_bool(v) {
+            is_writable = !ro;
+        } else if has_text_pattern {
+            if let Ok(not_supported) = unsafe { UiaGetReservedNotSupportedValue() } {
+                let is_ns = windows::core::IUnknown::try_from(v)
+                    .map(|unk| unk.as_raw() == not_supported.as_raw())
+                    .unwrap_or(false);
+                if is_ns {
+                    if let Ok(tp) = unsafe { el.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) } {
+                        if let Ok(range) = unsafe { tp.DocumentRange() } {
+                            if let Ok(attr) = unsafe { range.GetAttributeValue(UIA_IsReadOnlyAttributeId) } {
+                                if let Some(ro_attr) = variant_bool(&attr) {
+                                    is_writable = !ro_attr;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if win32_readonly {
+        is_writable = false;
+    }
+
+    let is_text_control = ctype_id == UIA_EditControlTypeId
+        || ctype_id == UIA_ComboBoxControlTypeId
+        || (ctype_id == UIA_DocumentControlTypeId && has_text_pattern);
+
+    let is_editable_text = is_password || (is_text_control && is_writable);
+
+    let rect = unsafe { el.CurrentBoundingRectangle() }
+        .ok()
+        .and_then(|r| {
+            let l = r.left as i32;
+            let t = r.top as i32;
+            let rr = r.right as i32;
+            let b = r.bottom as i32;
+            if rr > l && b > t {
+                Some([l, t, rr, b])
+            } else {
+                None
+            }
+        });
+
+    let automation_id = unsafe { el.CurrentAutomationId() }
+        .map(|b| truncate_chars(b.to_string().trim(), 120))
+        .unwrap_or_default();
+    let name = if is_password {
+        String::new()
+    } else {
+        unsafe { el.CurrentName() }
+            .map(|b| truncate_chars(b.to_string().trim(), 160))
+            .unwrap_or_default()
+    };
+
+    Ok(TextFocusProbeResponse {
+        ok: true,
+        available: true,
+        is_password,
+        is_writable,
+        is_editable_text,
+        control_type: control_type_label(ctype_id),
+        automation_id,
+        name,
+        rect,
+        elapsed_ms: 0.0,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+
+    #[test]
+    fn test_probe_text_focus_returns_ok() {
+        let raw = probe_text_focus_json_impl(80);
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(v["ok"], true, "probe_text_focus failed: {raw}");
+    }
 
     #[test]
     fn test_uia_snapshot_on_foreground_window() {

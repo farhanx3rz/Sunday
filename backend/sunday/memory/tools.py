@@ -89,8 +89,8 @@ class ArchivalMemorySearchOutput(BaseModel):
 
 def _default_memory_bridge_getter() -> Optional[Any]:
     try:
-        from sunday.api import app as api_app
-        return api_app.get_memory_bridge()
+        from sunday.api import runtime
+        return runtime.get_memory_bridge()
     except Exception:
         return None
 

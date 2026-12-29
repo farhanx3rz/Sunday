@@ -119,6 +119,15 @@ class CredibilityEvaluator:
         return {t for t in re.findall(r"[a-z0-9]{3,}", (text or "").lower())}
 
     @staticmethod
+    def _is_time_sensitive_query(question: str) -> bool:
+        return bool(
+            re.search(
+                r"\b(?:latest|current|recent|today|now|new|2025|2026|2027)\b",
+                (question or "").lower(),
+            )
+        )
+
+    @staticmethod
     def _parse_year(published_at: Optional[str]) -> Optional[int]:
         if not published_at:
             return None
@@ -135,6 +144,7 @@ class CredibilityEvaluator:
     ) -> Dict[str, CredibilityAssessment]:
         src_list = list(sources)
         q_tokens = self._token_set(research_question)
+        is_time_sensitive = self._is_time_sensitive_query(research_question)
         current_year = datetime.now(timezone.utc).year
         synd = deduplicate_syndicated_sources(src_list, extractions)
         src_to_cluster = synd["source_to_cluster"]
@@ -159,9 +169,15 @@ class CredibilityEvaluator:
             rationale.append(f"relevance={relevance:.2f}")
 
             pub_year = self._parse_year(src.published_at or (doc.published_at if doc else None))
+            stale_warning = False
             if pub_year is not None:
                 age = max(0, current_year - pub_year)
-                recency = max(0.3, 1.0 - min(age, 10) * 0.06)
+                if (is_time_sensitive and age >= 3) or age >= 5:
+                    recency = max(0.15, 1.0 - min(age, 12) * 0.08)
+                    stale_warning = True
+                    rationale.append("stale_source_warning")
+                else:
+                    recency = max(0.3, 1.0 - min(age, 10) * 0.06)
                 rationale.append(f"published_year={pub_year}")
             else:
                 recency = 0.45
@@ -207,6 +223,8 @@ class CredibilityEvaluator:
             if adv_seo:
                 untrusted_penalty += 0.15
                 rationale.append("seo_farm_penalty")
+            if stale_warning and is_time_sensitive:
+                untrusted_penalty += 0.10
 
             score = max(
                 0.0,

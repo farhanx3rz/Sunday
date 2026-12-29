@@ -22,6 +22,7 @@ interface OnlineProviderModalProps {
     apiKey: string,
     preferredModel?: string,
     appendKey?: boolean,
+    baseUrl?: string,
   ) => Promise<void>
   onActivateExisting: (
     providerId: string,
@@ -89,6 +90,21 @@ const DEFAULT_PROVIDERS: OnlineProviderInfo[] = [
     ],
     active_model: null,
   },
+  {
+    id: 'my_gpu',
+    name: 'My GPU',
+    description: 'Private serverless GPU endpoint (Modal / OpenAI-compatible HTTPS).',
+    implemented: true,
+    requires_base_url: true,
+    base_url: null,
+    configured: false,
+    masked_key: null,
+    healthy: false,
+    health_status: 'unconfigured',
+    status_detail: 'URL and API key not configured',
+    models: [],
+    active_model: null,
+  },
 ]
 
 const getProviderMeta = (providerId: string) => {
@@ -110,6 +126,12 @@ const getProviderMeta = (providerId: string) => {
         placeholder: 'Enter nvapi-... NVIDIA NIM API key',
         endpointLabel: 'NVIDIA NIM (integrate.api.nvidia.com)',
         validatingText: 'Validating API credentials with NVIDIA NIM…',
+      }
+    case 'my_gpu':
+      return {
+        placeholder: 'Enter My GPU Bearer key',
+        endpointLabel: 'your Modal HTTPS endpoint',
+        validatingText: 'Starting GPU…',
       }
     default:
       return {
@@ -150,6 +172,7 @@ export const OnlineProviderModal: React.FC<OnlineProviderModalProps> = ({
 
   const [selectedId, setSelectedId] = useState<string>('grok')
   const [apiKey, setApiKey] = useState('')
+  const [baseUrl, setBaseUrl] = useState('')
   const [showKey, setShowKey] = useState(false)
   const [replacing, setReplacing] = useState(false)
   const [addingKeyToStack, setAddingKeyToStack] = useState(false)
@@ -176,14 +199,27 @@ export const OnlineProviderModal: React.FC<OnlineProviderModalProps> = ({
           ]
         : []
 
+  const wasOpenRef = React.useRef(false)
+  const hadConfigRef = React.useRef(false)
+
   useEffect(() => {
     if (!open) {
+      wasOpenRef.current = false
+      hadConfigRef.current = false
       setApiKey('')
+      setBaseUrl('')
       setShowKey(false)
       setReplacing(false)
       setAddingKeyToStack(false)
       setConfirmRemoveAll(false)
       setLocalError(null)
+      return
+    }
+    const justOpened = !wasOpenRef.current
+    const configJustLoaded = !hadConfigRef.current && Boolean(providerConfig)
+    wasOpenRef.current = true
+    hadConfigRef.current = Boolean(providerConfig)
+    if (!justOpened && !configJustLoaded) {
       return
     }
     const list = providerConfig?.providers ?? DEFAULT_PROVIDERS
@@ -192,12 +228,15 @@ export const OnlineProviderModal: React.FC<OnlineProviderModalProps> = ({
     setSelectedId(initialId)
     const initial = list.find((p) => p.id === initialId) ?? list[0]
     setSelectedModel(initial?.active_model || initial?.models[0] || '')
+    setBaseUrl(initial?.base_url || '')
     setReplacing(!initial?.configured)
     setAddingKeyToStack(false)
     setConfirmRemoveAll(false)
     setLocalError(null)
   }, [open, providerConfig])
 
+  const needsUrlEntry =
+    selectedProvider?.id === 'my_gpu' || Boolean(selectedProvider?.requires_base_url)
   const needsKeyEntry = !selectedProvider?.configured || replacing || addingKeyToStack
   const displayError = localError || error
 
@@ -213,12 +252,23 @@ export const OnlineProviderModal: React.FC<OnlineProviderModalProps> = ({
       return
     }
     if (needsKeyEntry) {
+      const trimmedUrl = (baseUrl || selectedProvider.base_url || '').trim()
+      if (needsUrlEntry && !trimmedUrl.startsWith('https://')) {
+        setLocalError('My GPU URL must start with https://')
+        return
+      }
       if (!apiKey.trim()) {
         setLocalError('Please enter an API key to validate and connect.')
         return
       }
       const append = addingKeyToStack && Boolean(selectedProvider.configured)
-      await onConnect(selectedProvider.id, apiKey.trim(), selectedModel || undefined, append)
+      await onConnect(
+        selectedProvider.id,
+        apiKey.trim(),
+        selectedModel || undefined,
+        append,
+        needsUrlEntry ? trimmedUrl : undefined,
+      )
       setApiKey('')
       setShowKey(false)
       setAddingKeyToStack(false)
@@ -258,6 +308,7 @@ export const OnlineProviderModal: React.FC<OnlineProviderModalProps> = ({
                     onClick={() => {
                       setSelectedId(p.id)
                       setSelectedModel(p.active_model || p.models[0] || '')
+                      setBaseUrl(p.base_url || '')
                       setLocalError(null)
                       setReplacing(!p.configured)
                       setAddingKeyToStack(false)
@@ -497,13 +548,38 @@ export const OnlineProviderModal: React.FC<OnlineProviderModalProps> = ({
                 </div>
               </div>
             ) : (
-              <Field>
-                <div className="flex items-center justify-between">
-                  <FieldLabel htmlFor="provider-api-key">
-                    {addingKeyToStack
-                      ? `Stack Key #${stackedKeys.length + 1} for ${selectedProvider?.name}`
-                      : `${selectedProvider?.name} API Key`}
-                  </FieldLabel>
+              <div className="flex flex-col gap-3">
+                {needsUrlEntry && (
+                  <Field>
+                    <FieldLabel htmlFor="provider-base-url">
+                      {selectedProvider?.name} HTTPS URL
+                    </FieldLabel>
+                    <Input
+                      id="provider-base-url"
+                      type="url"
+                      value={baseUrl}
+                      onChange={(e) => {
+                        setBaseUrl(e.target.value)
+                        setLocalError(null)
+                      }}
+                      autoComplete="off"
+                      spellCheck={false}
+                      disabled={!selectedProvider?.implemented || connecting}
+                      placeholder="https://your-user--sunday-my-gpu-modelserver-serve.modal.run"
+                      className="font-mono"
+                    />
+                    <FieldDescription>
+                      Must use https://. Stored encrypted on the Sunday server.
+                    </FieldDescription>
+                  </Field>
+                )}
+                <Field>
+                  <div className="flex items-center justify-between">
+                    <FieldLabel htmlFor="provider-api-key">
+                      {addingKeyToStack
+                        ? `Stack Key #${stackedKeys.length + 1} for ${selectedProvider?.name}`
+                        : `${selectedProvider?.name} API Key`}
+                    </FieldLabel>
                   {selectedProvider?.configured && (
                     <button
                       type="button"
@@ -552,6 +628,7 @@ export const OnlineProviderModal: React.FC<OnlineProviderModalProps> = ({
                   the Sunday backend.
                 </FieldDescription>
               </Field>
+              </div>
             )}
 
             {/* Single deduplicated model selector */}
@@ -601,12 +678,16 @@ export const OnlineProviderModal: React.FC<OnlineProviderModalProps> = ({
                 disabled={!selectedProvider?.implemented || offlineLocked || connecting || removing}
               >
                 {connecting
-                  ? 'Validating…'
+                  ? selectedProvider?.id === 'my_gpu'
+                    ? 'Starting GPU…'
+                    : 'Validating…'
                   : addingKeyToStack
                     ? 'Add Key to Stack'
                     : needsKeyEntry
                       ? 'Connect'
-                      : 'Activate Online Mode'}
+                      : isSelectedPrimary && selectedModel && selectedModel !== selectedProvider?.active_model
+                        ? 'Save Primary Model'
+                        : 'Activate Online Mode'}
               </Button>
             </div>
           </form>

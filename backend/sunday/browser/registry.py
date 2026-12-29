@@ -243,6 +243,7 @@ def build_browser_tool_contracts() -> List[ToolContract]:
             idempotency=IdempotencyBehavior.IDEMPOTENT,
             required_device_capabilities=["browser.extract_structured_data"],
             verification_method="schema_and_source_provenance",
+            timeout_seconds=120.0,
             **common,
         ),
     ]

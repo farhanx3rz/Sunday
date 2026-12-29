@@ -561,6 +561,138 @@ class ExperienceLearningStore:
                     return lesson
                 return None
 
+    def record_user_feedback(
+        self,
+        *,
+        account_id: str = "default",
+        rating: str,
+        feedback_text: str,
+        capability_id: str = "conversation.core",
+        tool_id: Optional[str] = None,
+        task_id: Optional[str] = None,
+        user_request: str = "",
+    ) -> Optional[ExperienceLesson]:
+        """Record explicit user feedback (positive, negative, or correction) as a durable lesson."""
+        acct = str(account_id or "default").strip() or "default"
+        norm_rating = str(rating or "").strip().lower()
+        if norm_rating not in {"positive", "negative", "correction"}:
+            raise ValueError(f"Unsupported feedback rating '{rating}'")
+        clean_fb = _clean_text(feedback_text, 280)
+        if not clean_fb:
+            return None
+        cap = str(capability_id or "conversation.core").strip().lower() or "conversation.core"
+        t_id = str(tool_id).strip() if tool_id else None
+        keywords = _extract_keywords(f"{user_request} {clean_fb}", extra=[cap, *( [t_id] if t_id else [] )])
+        kw_slug = "_".join(keywords[:3]) or "general"
+        now_iso = datetime.now(timezone.utc).isoformat()
+        ev_id = f"feedback:{task_id}" if task_id else None
+
+        with self._lock:
+            with self._connect() as conn:
+                if norm_rating in {"negative", "correction"}:
+                    fail_cat = "user_feedback_correction" if norm_rating == "correction" else "semantic_error"
+                    title = f"User {norm_rating} on {cap}: {clean_fb[:80]}"
+                    guidance = f"Apply user feedback ({clean_fb}). Verify output matches user intent before completing."
+                    lesson = self._upsert_mistake_locked(
+                        conn,
+                        account_id=acct,
+                        capability_id=cap,
+                        tool_id=t_id,
+                        failure_category=fail_cat,
+                        pattern_key=f"feedback:{cap}:{kw_slug}",
+                        title=title,
+                        guidance=guidance,
+                        keywords=keywords,
+                        event_id=ev_id,
+                        now_iso=now_iso,
+                    )
+                else:
+                    title = f"User-confirmed pattern on {cap}: {clean_fb[:80]}"
+                    guidance = f"User confirmed positive outcome ({clean_fb})."
+                    lesson = self._upsert_success_locked(
+                        conn,
+                        account_id=acct,
+                        capability_id=cap,
+                        tool_id=t_id,
+                        pattern_key=f"feedback:{cap}:{kw_slug}:positive",
+                        title=title,
+                        guidance=guidance,
+                        keywords=keywords,
+                        event_id=ev_id,
+                        now_iso=now_iso,
+                    )
+                    self._mitigate_matching_mistakes_locked(
+                        conn,
+                        account_id=acct,
+                        capability_id=cap,
+                        tool_id=t_id,
+                        now_iso=now_iso,
+                    )
+                conn.commit()
+                return lesson
+
+    def record_site_pattern(
+        self,
+        *,
+        account_id: str = "default",
+        domain: str,
+        action: str,
+        locator_hint: str,
+        success: bool,
+        failure_reason: Optional[str] = None,
+    ) -> Optional[ExperienceLesson]:
+        """Persist per-site browser interaction outcomes so repeated visits reuse working patterns."""
+        acct = str(account_id or "default").strip() or "default"
+        clean_domain = re.sub(r"^https?://", "", str(domain or "").strip().lower()).split("/")[0].split(":")[0]
+        clean_action = str(action or "interact").strip().lower()
+        clean_hint = _clean_text(locator_hint, 160)
+        if not clean_domain or not clean_hint:
+            return None
+        keywords = _extract_keywords(f"{clean_domain} {clean_action} {clean_hint}", extra=[clean_domain, clean_action, "browser.automation"])
+        kw_slug = "_".join(keywords[:3]) or "site"
+        now_iso = datetime.now(timezone.utc).isoformat()
+        tool_id = f"browser.{clean_action}"
+
+        with self._lock:
+            with self._connect() as conn:
+                if success:
+                    lesson = self._upsert_success_locked(
+                        conn,
+                        account_id=acct,
+                        capability_id="browser.automation",
+                        tool_id=tool_id,
+                        pattern_key=f"site:{clean_domain}:{clean_action}:{kw_slug}",
+                        title=f"Proven site pattern on {clean_domain} ({clean_action})",
+                        guidance=f"Use {clean_hint} for {clean_action} on {clean_domain}.",
+                        keywords=keywords,
+                        event_id=None,
+                        now_iso=now_iso,
+                    )
+                    self._mitigate_matching_mistakes_locked(
+                        conn,
+                        account_id=acct,
+                        capability_id="browser.automation",
+                        tool_id=tool_id,
+                        now_iso=now_iso,
+                    )
+                else:
+                    clean_err = _clean_text(failure_reason or "interaction failed", 180)
+                    lesson = self._upsert_mistake_locked(
+                        conn,
+                        account_id=acct,
+                        capability_id="browser.automation",
+                        tool_id=tool_id,
+                        failure_category="site_pattern_failure",
+                        pattern_key=f"site:{clean_domain}:{clean_action}:{kw_slug}",
+                        title=f"Site issue on {clean_domain} ({clean_action})",
+                        guidance=f"Avoid fragile pattern {clean_hint} on {clean_domain} ({clean_err}); re-snapshot before acting.",
+                        keywords=keywords,
+                        event_id=None,
+                        now_iso=now_iso,
+                    )
+                conn.commit()
+                return lesson
+
     def list_lessons(
         self,
         *,

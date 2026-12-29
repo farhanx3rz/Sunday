@@ -61,3 +61,6 @@ debug_renders/
 .agents/
 .gravitas/
 skills-lock.json
+.sunday_staging/
+sunday_learned_howtos.json
+apps/pc-worker/sunday_worker/_bin/

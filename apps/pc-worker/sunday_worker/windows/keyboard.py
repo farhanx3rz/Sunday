@@ -9,6 +9,8 @@ from typing import Optional
 from sunday.tools.contracts import ToolError
 
 from .focus import FocusGuard
+from .native_input import send_keys_native
+from .probes import probe_text_focus
 from .windows import Win32WindowDriver
 
 _BLOCKED_GLOBAL_KEY_PATTERNS = (
@@ -59,9 +61,15 @@ def send_window_keys(
     if sys.platform != "win32":
         raise ToolError("platform_unsupported", "Windows keyboard delivery requires win32")
 
-    from pywinauto import Desktop
+    if _SECRET_TEXT_RE.search(keys) and verified_field and isinstance(driver, Win32WindowDriver):
+        tf = probe_text_focus(timeout_ms=80)
+        if tf.available and not tf.is_editable_text:
+            raise ToolError(
+                "unverified_sensitive_field",
+                f"Focused control ({tf.control_type or 'unknown'}) is not a writable or password text input",
+                details=tf.model_dump(mode="json"),
+            )
 
-    win = Desktop(backend="uia").window(handle=int(hwnd)).wrapper_object()
     # Final focus recheck right before dispatch
     focus_guard.assert_window_focused(
         hwnd,
@@ -72,6 +80,6 @@ def send_window_keys(
         tool_id="desktop.send_keys",
     )
     try:
-        win.type_keys(keys, with_spaces=not is_shortcut, set_foreground=False)
+        send_keys_native(keys, is_shortcut=is_shortcut)
     except Exception as exc:
         raise ToolError("keyboard_action_failed", f"Failed sending keys to hwnd {hwnd}: {exc}", retryable=True) from exc

@@ -157,8 +157,8 @@ export const Message: React.FC<
   return (
     <div
       className={cn(
-        'flex w-full',
-        effAlign === 'end' ? 'justify-end' : 'justify-start',
+        'flex flex-col gap-1.5 w-full',
+        effAlign === 'end' ? 'items-end' : 'items-start',
         className,
       )}
       {...props}

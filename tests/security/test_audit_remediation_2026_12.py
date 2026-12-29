@@ -419,7 +419,7 @@ def test_research_fetcher_dns_ip_pinning() -> None:
     )
     assert url == "https://93.184.216.34/path?a=1"
     assert headers["Host"] == "example.com"
-    assert ext == {"sni_hostname": b"example.com"}
+    assert ext == {"sni_hostname": "example.com"}
 
 
 # 12. pc_actions zip_path & unzip_path end-to-end

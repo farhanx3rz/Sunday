@@ -7,6 +7,7 @@ from .providers.openai_compatible import (
     DeepSeekProvider,
     GeminiProvider,
     GrokProvider,
+    MyGpuProvider,
     NvidiaProvider,
     SenseNovaProvider,
 )
@@ -161,6 +162,59 @@ class ModelGatewayProviderSyncMixin:
                 else None
             )
             self.sync_gemini_models(selected_model=selected_gem)
+        if (
+            self.credential_resolver.has_api_key("my_gpu")
+            and self.credential_resolver.get_base_url("my_gpu")
+            and not self.catalog.list_by_provider("my_gpu")
+        ):
+            selected_mg = self._provider_selected_models.get("my_gpu") or (
+                self.preferences.preferred_model
+                if self.preferences.preferred_provider == "my_gpu"
+                else None
+            )
+            self.sync_my_gpu_models(selected_model=selected_mg)
+
+    def sync_my_gpu_models(
+        self,
+        discovered_models: Optional[List[ModelEntry]] = None,
+        selected_model: Optional[str] = None,
+    ) -> List[ModelEntry]:
+        """Synchronize My GPU catalog entries from discovered or cached models (no network call)."""
+        for existing in list(self.catalog.list_by_provider("my_gpu")):
+            self.catalog.remove(existing.id)
+
+        if selected_model and selected_model.strip():
+            self._provider_selected_models["my_gpu"] = selected_model.strip()
+
+        if discovered_models is None:
+            cached = self.credential_resolver.get_cached_models("my_gpu")
+            model_names = list(cached) if cached else list(MyGpuProvider.DEFAULT_MODELS)
+            chosen = self._provider_selected_models.get("my_gpu")
+            if chosen and chosen not in model_names:
+                model_names.insert(0, chosen)
+            entries = [
+                ModelEntry(
+                    id=f"my_gpu:{model_name}",
+                    name=model_name,
+                    provider="my_gpu",
+                    capabilities=MyGpuProvider.infer_capabilities(model_name),
+                    is_local=False,
+                    health=ModelHealth.HEALTHY,
+                    health_status=HealthStatus.AVAILABLE,
+                    context_window=65536,
+                    input_modalities=["text"],
+                    metadata_source="provider",
+                    metadata=MyGpuProvider.infer_metadata(model_name),
+                )
+                for model_name in model_names
+            ]
+        else:
+            entries = discovered_models
+
+        for entry in entries:
+            self.register_model(entry)
+        self.cooldown_manager.clear("my_gpu")
+        return entries
 
     def sync_grok_models(self, discovered_models: Optional[List[ModelEntry]] = None) -> List[ModelEntry]:
         """Synchronize xAI Grok catalog entries with configured credentials."""

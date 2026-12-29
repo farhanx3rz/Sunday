@@ -112,6 +112,9 @@ class GitHubReadOutput(BaseModel):
     description: Optional[str] = None
     stars: Optional[int] = None
     forks: Optional[int] = None
+    open_issues: Optional[int] = None
+    license: Optional[str] = None
+    pushed_at: Optional[str] = None
     language: Optional[str] = None
     number: Optional[int] = None
     title: Optional[str] = None

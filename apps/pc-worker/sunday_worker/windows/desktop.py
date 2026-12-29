@@ -48,10 +48,12 @@ from sunday_worker.files.adapter import _resolve_approved_roots
 from sunday_worker.security import get_windows_session_id, is_interactive_user_session
 
 from .application_profiles import resolve_application_profile
-from .controls import click_control, fill_control, read_control, scroll_control
+from .controls import click_control, fill_control, format_compact_controls, read_control, scroll_control
 from .dialogs import handle_dialog
 from .focus import FocusGuard
 from .keyboard import send_window_keys
+from .native_input import send_keys_native, send_mouse_click, send_mouse_drag, send_mouse_move
+from .probes import is_point_occluded_by_other_window, is_secure_desktop_active, probe_point_target, query_cursor_shape
 from .processes import list_processes
 from .uia import BackendFactory, com_initialized
 from .verification import capture_window_state
@@ -195,6 +197,10 @@ class LocalWindowsDesktopAdapter:
                 "window": ident.model_dump(mode="json"),
                 "app_profile": profile.to_summary().model_dump(mode="json"),
                 "controls": [c.model_dump(mode="json") for c in controls],
+                "compact_controls": format_compact_controls(
+                    controls,
+                    max_items=int(arguments.get("max_controls") or 120),
+                ),
                 "state": state.model_dump(mode="json"),
             }
 
@@ -368,22 +374,31 @@ class LocalWindowsDesktopAdapter:
             return out
 
         if tool_id == "desktop.capture_screenshot":
+            if sys.platform == "win32":
+                secure_active, desk_name = is_secure_desktop_active()
+                if secure_active:
+                    raise ToolError(
+                        "secure_desktop_active",
+                        f"Windows secure desktop ('{desk_name}') is active (UAC prompt or Lock Screen); screenshot unavailable",
+                        retryable=True,
+                        details={"desktop_name": desk_name, "secure_desktop": True},
+                    )
             hwnd = arguments.get("hwnd")
             shots_dir = self.staging_dir / "desktop_screenshots"
             shots_dir.mkdir(parents=True, exist_ok=True)
             shot_id = f"dshot_{uuid4().hex[:12]}"
             out_path = shots_dir / f"{shot_id}.png"
 
-            if mss is None:
-                raise ToolError("dependency_missing", "mss is required for desktop.capture_screenshot")
-            with mss.MSS() as sct:
-                if hwnd is not None:
-                    ident = self.driver.get_window_identity(int(hwnd))
-                    r = ident.rect
-                    if r.width <= 0 or r.height <= 0:
-                        raise ToolError("window_minimized", f"Window {hwnd} has zero area; restore before capture")
-                    region = {"left": r.left, "top": r.top, "width": r.width, "height": r.height}
-                else:
+            if hwnd is not None:
+                ident = self.driver.get_window_identity(int(hwnd))
+                r = ident.rect
+                if r.width <= 0 or r.height <= 0:
+                    raise ToolError("window_minimized", f"Window {hwnd} has zero area; restore before capture")
+                region = {"left": r.left, "top": r.top, "width": r.width, "height": r.height}
+            else:
+                if mss is None:
+                    raise ToolError("dependency_missing", "mss is required for desktop.capture_screenshot")
+                with mss.MSS() as sct:
                     mon_idx = 0 if arguments.get("include_full_desktop") else 1
                     mon = sct.monitors[mon_idx] if mon_idx < len(sct.monitors) else sct.monitors[0]
                     region = {
@@ -392,18 +407,51 @@ class LocalWindowsDesktopAdapter:
                         "width": int(mon["width"]),
                         "height": int(mon["height"]),
                     }
-                try:
-                    grab = sct.grab(region)
-                    img = Image.frombytes("RGB", grab.size, grab.bgra, "raw", "BGRX")
-                except Exception as exc:
-                    if hwnd is not None and sys.platform == "win32":
-                        from sunday_worker.vision.capture import capture_hwnd_printwindow
 
-                        img = capture_hwnd_printwindow(int(hwnd))
-                    else:
-                        raise ToolError("screen_capture_unavailable", f"Desktop screenshot capture failed: {exc}") from exc
-                img.save(out_path, format="PNG")
-                _prune_oldest_pngs(shots_dir, max_files=64)
+            img: Optional[Image.Image] = None
+            capture_backend = "mss"
+            if sys.platform == "win32":
+                try:
+                    from sunday import native_bridge
+
+                    native_cap = native_bridge.capture_region_bgra(
+                        region["left"],
+                        region["top"],
+                        region["width"],
+                        region["height"],
+                        timeout_ms=0,
+                    )
+                    if native_cap is not None:
+                        bgra_bytes, capture_backend = native_cap
+                        img = Image.frombytes(
+                            "RGB",
+                            (int(region["width"]), int(region["height"])),
+                            bgra_bytes,
+                            "raw",
+                            "BGRX",
+                        )
+                except Exception:
+                    img = None
+
+            if img is None:
+                if mss is None:
+                    raise ToolError("dependency_missing", "mss is required for desktop.capture_screenshot")
+                with mss.MSS() as sct:
+                    try:
+                        grab = sct.grab(region)
+                        img = Image.frombytes("RGB", grab.size, grab.bgra, "raw", "BGRX")
+                        capture_backend = "mss"
+                    except Exception as exc:
+                        if hwnd is not None and sys.platform == "win32":
+                            from sunday_worker.vision.capture import capture_hwnd_printwindow
+
+                            img = capture_hwnd_printwindow(int(hwnd))
+                            capture_backend = "printwindow"
+                        else:
+                            raise ToolError("screen_capture_unavailable", f"Desktop screenshot capture failed: {exc}") from exc
+
+            img.save(out_path, format="PNG", compress_level=1)
+            _prune_oldest_pngs(shots_dir, max_files=64)
 
             sha256 = hashlib.sha256(out_path.read_bytes()).hexdigest()
             return {
@@ -415,6 +463,8 @@ class LocalWindowsDesktopAdapter:
                 "dpi_scale": _query_window_dpi_scale(int(hwnd) if hwnd is not None else None),
                 "image_sha256": sha256,
                 "captured_at": datetime.now(timezone.utc).isoformat(),
+                "cursor_shape": query_cursor_shape(),
+                "capture_backend": capture_backend,
             }
 
         if tool_id == "desktop.observe_state":
@@ -540,26 +590,37 @@ class LocalWindowsDesktopAdapter:
             if not (r.left <= req.to_x <= r.right and r.top <= req.to_y <= r.bottom):
                 raise ToolError("out_of_window_bounds", f"Target ({req.to_x}, {req.to_y}) outside window rect")
 
-        import pywinauto.mouse
+        point_target_dict: Optional[Dict[str, Any]] = None
+        if isinstance(self.driver, Win32WindowDriver):
+            occluded, pt_info = is_point_occluded_by_other_window(req.hwnd, ident.pid, int(req.x), int(req.y))
+            point_target_dict = pt_info.model_dump(mode="json")
+            if occluded and req.action != "move":
+                raise ToolError(
+                    "target_occluded",
+                    f"Point ({req.x}, {req.y}) is occluded by another window '{pt_info.title or pt_info.process_name}'",
+                    retryable=True,
+                    details={"x": req.x, "y": req.y, "point_target": point_target_dict},
+                )
+        else:
+            point_target_dict = probe_point_target(int(req.x), int(req.y)).model_dump(mode="json")
 
         if req.action == "right_click":
-            pywinauto.mouse.right_click(coords=(int(req.x), int(req.y)))
+            send_mouse_click(int(req.x), int(req.y), button="right")
         elif req.action == "middle_click":
-            pywinauto.mouse.click(button="middle", coords=(int(req.x), int(req.y)))
+            send_mouse_click(int(req.x), int(req.y), button="middle")
         elif req.action == "double_click":
-            pywinauto.mouse.double_click(button="left", coords=(int(req.x), int(req.y)))
+            send_mouse_click(int(req.x), int(req.y), button="left", double_click=True)
         elif req.action == "move":
-            pywinauto.mouse.move(coords=(int(req.x), int(req.y)))
+            send_mouse_move(int(req.x), int(req.y))
         elif req.action == "drag":
-            pywinauto.mouse.press(button="left", coords=(int(req.x), int(req.y)))
-            pywinauto.mouse.move(coords=(int(req.to_x), int(req.to_y)))
-            pywinauto.mouse.release(button="left", coords=(int(req.to_x), int(req.to_y)))
+            send_mouse_drag(int(req.x), int(req.y), int(req.to_x), int(req.to_y), button="left")
         return PointerActionOutput(
             hwnd=req.hwnd,
             action=req.action,
             performed=True,
             x=req.x,
             y=req.y,
+            point_target=point_target_dict,
         ).model_dump(mode="json")
 
     def _hotkey_global(self, req: GlobalHotkeyInput) -> Dict[str, Any]:
@@ -570,9 +631,7 @@ class LocalWindowsDesktopAdapter:
             raise ToolError("permission_denied", "Blocked dangerous OS keystroke sequence: ctrl+alt+del")
         if sys.platform != "win32":
             raise ToolError("platform_unsupported", "desktop.hotkey_global requires Windows")
-        import pywinauto.keyboard
-
-        pywinauto.keyboard.send_keys(req.keys)
+        send_keys_native(req.keys, is_shortcut=True)
         return GlobalHotkeyOutput(keys=req.keys, sent=True).model_dump(mode="json")
 
     @staticmethod

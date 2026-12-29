@@ -428,6 +428,7 @@ class PointerActionOutput(BaseModel):
     performed: bool = True
     x: int
     y: int
+    point_target: Optional[Dict[str, Any]] = None
 
 
 class GlobalHotkeyInput(BaseModel):

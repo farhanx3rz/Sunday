@@ -22,6 +22,7 @@ interface CoreSphereProps {
   state: CoreVisualState
   offlineLock?: OfflineLock
   availability?: CoreAvailability
+  abliterated?: boolean
   visible?: boolean
   eventSignal?: HoloActivityEvent | null
 }
@@ -68,6 +69,7 @@ export const CoreSphere: React.FC<CoreSphereProps> = ({
   state,
   offlineLock = 'unlocked',
   availability = 'full',
+  abliterated = false,
   visible = true,
   eventSignal = null,
 }) => {
@@ -129,6 +131,7 @@ export const CoreSphere: React.FC<CoreSphereProps> = ({
     scene.setState(holoState)
     scene.setIntelligenceMode(intelligenceMode)
     scene.setAvailability(availability)
+    scene.setAbliterated(abliterated)
     scene.setPaused(!visible)
 
     const applySize = () => {
@@ -181,13 +184,18 @@ export const CoreSphere: React.FC<CoreSphereProps> = ({
   }, [availability])
 
   useEffect(() => {
+    sceneRef.current?.setAbliterated(abliterated)
+  }, [abliterated])
+
+  useEffect(() => {
     if (eventSignal) {
       sceneRef.current?.dispatchEvent(eventSignal)
     }
   }, [eventSignal])
 
-  const primaryColor = isDormant ? '#525866' : isAuto ? '#38BDF8' : isLocal ? '#FF941F' : '#38BDF8'
-  const ringColor = isDormant ? '#525866' : isAuto ? '#FF941F' : primaryColor
+  const isAbliteratedActive = abliterated && !isDormant
+  const primaryColor = isDormant ? '#525866' : isAbliteratedActive ? '#EF4444' : isAuto ? '#38BDF8' : isLocal ? '#FF941F' : '#38BDF8'
+  const ringColor = isDormant ? '#525866' : isAbliteratedActive ? '#EF4444' : isAuto ? '#FF941F' : primaryColor
 
   return (
     <div
@@ -196,6 +204,7 @@ export const CoreSphere: React.FC<CoreSphereProps> = ({
       data-state={state}
       data-mode={mode}
       data-availability={availability}
+      data-abliterated={abliterated ? 'true' : 'false'}
     >
       {!fallback ? (
         <div
@@ -242,7 +251,28 @@ export const CoreSphere: React.FC<CoreSphereProps> = ({
             <defs>
               <radialGradient id="core-nucleus" cx="50%" cy="50%" r="50%">
                 <stop offset="0%" stopColor="#FFFFFF" stopOpacity={isDormant ? 0.2 : isPartial ? 0.65 : 0.98} />
-                {isAuto && !isDormant ? (
+                {isAbliteratedActive && mode === 'online' ? (
+                  <>
+                    <stop offset="30%" stopColor="#EF4444" stopOpacity={isPartial ? 0.6 : 0.9} />
+                    <stop offset="62%" stopColor="#DC2626" stopOpacity={isPartial ? 0.45 : 0.72} />
+                    <stop offset="84%" stopColor="#38BDF8" stopOpacity={isPartial ? 0.35 : 0.65} />
+                    <stop offset="100%" stopColor="#38BDF8" stopOpacity="0" />
+                  </>
+                ) : isAbliteratedActive && isAuto ? (
+                  <>
+                    <stop offset="30%" stopColor="#EF4444" stopOpacity={isPartial ? 0.6 : 0.9} />
+                    <stop offset="58%" stopColor="#DC2626" stopOpacity={isPartial ? 0.42 : 0.7} />
+                    <stop offset="76%" stopColor="#38BDF8" stopOpacity={isPartial ? 0.35 : 0.62} />
+                    <stop offset="90%" stopColor="#FF941F" stopOpacity={isPartial ? 0.22 : 0.48} />
+                    <stop offset="100%" stopColor="#38BDF8" stopOpacity="0" />
+                  </>
+                ) : isAbliteratedActive ? (
+                  <>
+                    <stop offset="32%" stopColor="#EF4444" stopOpacity={isPartial ? 0.6 : 0.88} />
+                    <stop offset="72%" stopColor="#FF941F" stopOpacity={isPartial ? 0.25 : 0.55} />
+                    <stop offset="100%" stopColor="#EF4444" stopOpacity="0" />
+                  </>
+                ) : isAuto && !isDormant ? (
                   <>
                     <stop offset="32%" stopColor="#38BDF8" stopOpacity={isPartial ? 0.55 : 0.85} />
                     <stop offset="68%" stopColor="#FF941F" stopOpacity={isPartial ? 0.22 : 0.65} />

@@ -118,6 +118,7 @@ export interface ConversationTurn {
   routedModel?: string
   routedProvider?: string
   routeReason?: string
+  statusText?: string
   execution?: LiveTaskExecution
 }
 
@@ -987,7 +988,7 @@ export const ConversationPanel = memo(function ConversationPanel({
                 }
               }}
               aria-label="Active task selector"
-              className="bg-transparent text-[12px] font-medium text-foreground focus:outline-none cursor-pointer max-w-[140px] pr-1"
+              className="bg-transparent text-[12px] font-medium text-foreground focus:outline-none cursor-pointer max-w-[220px] pr-1 truncate"
             >
               <option value="">
                 {activeTaskList.length > 0
@@ -998,7 +999,7 @@ export const ConversationPanel = memo(function ConversationPanel({
                 <optgroup label="Active Tasks">
                   {activeTaskList.slice(0, 12).map((t) => (
                     <option key={t.id} value={t.id}>
-                      [{t.status}] {t.user_request.slice(0, 36)}
+                      {t.user_request.slice(0, 40)} ({t.status})
                     </option>
                   ))}
                 </optgroup>
@@ -1007,7 +1008,7 @@ export const ConversationPanel = memo(function ConversationPanel({
                 <optgroup label="Past Logs">
                   {pastLogTasks.slice(0, 12).map((t) => (
                     <option key={t.id} value={t.id}>
-                      [{t.status}] {t.user_request.slice(0, 36)}
+                      {t.user_request.slice(0, 40)} ({t.status})
                     </option>
                   ))}
                 </optgroup>
@@ -1190,7 +1191,7 @@ export const ConversationPanel = memo(function ConversationPanel({
         <div
           className={cn(
             'relative flex flex-col transition-[max-height] duration-200 ease-out',
-            expanded ? 'min-h-[400px] max-h-[640px]' : 'min-h-[240px] max-h-[420px]',
+            expanded ? 'min-h-[480px] max-h-[72vh]' : 'min-h-[320px] max-h-[540px]',
           )}
           aria-live="polite"
         >
@@ -1203,7 +1204,7 @@ export const ConversationPanel = memo(function ConversationPanel({
                       How can I help you today?
                     </h2>
                     <p className="text-[13px] text-muted-foreground mt-2 max-w-lg leading-relaxed">
-                      Tell me what you need, and I&apos;ll plan, use the right tools, and carry it out for you.
+                      Talk naturally about anything, or ask me to code, research, analyze files, or run tasks on your PC.
                     </p>
                     <div className="flex flex-wrap items-center justify-center gap-2 mt-6">
                       {CAPABILITY_WORKFLOWS.map((cap) => {
@@ -1299,14 +1300,14 @@ export const ConversationPanel = memo(function ConversationPanel({
                       </Message>
                     ) : (
                       <Message variant="assistant">
-                        <MessageHeader>
-                          <span className="text-[12px] font-medium text-foreground">Sunday</span>
+                        <MessageHeader className="flex-wrap">
+                          <span className="text-[12px] font-medium text-foreground shrink-0">Sunday</span>
                           {turn.routedModel && (
                             <Badge
                               variant="outline"
                               data-testid="conversation-routed-badge"
                               title={turn.routeReason || ''}
-                              className="font-mono text-[11px]"
+                              className="font-mono text-[11px] whitespace-nowrap"
                             >
                               {turn.routedProvider ? `${turn.routedProvider} / ` : ''}
                               {turn.routedModel}
@@ -1323,7 +1324,9 @@ export const ConversationPanel = memo(function ConversationPanel({
                             !turn.execution &&
                             streaming &&
                             index === turns.length - 1 && (
-                              <div className="text-[13px] leading-relaxed text-muted-foreground">Thinking…</div>
+                              <div className="text-[13px] leading-relaxed text-muted-foreground">
+                                {turn.statusText || 'Thinking…'}
+                              </div>
                             )
                           )}
                         </MessageContent>
@@ -1332,7 +1335,7 @@ export const ConversationPanel = memo(function ConversationPanel({
                             <Button
                               variant="ghost"
                               size="sm"
-                              className="h-6 px-2 text-[11.5px] text-muted-foreground"
+                              className="h-6 px-1.5 -ml-1.5 text-[11.5px] text-muted-foreground"
                               onClick={() => {
                                 void navigator.clipboard?.writeText(turn.content)
                                 setCopiedTurnIdx(index)

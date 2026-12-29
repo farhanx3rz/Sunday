@@ -169,7 +169,7 @@ export const AuthScreen: React.FC = () => {
                 setUrlInput(e.target.value)
               }}
               placeholder="http://127.0.0.1:8000"
-              className="w-full h-11 rounded-lg border border-border bg-background px-3.5 text-[14px] text-foreground placeholder:text-muted-foreground focus:border-[rgba(237,237,237,0.3)] focus:outline-none"
+              className="w-full min-h-[44px] rounded-xl border border-border bg-background px-3.5 text-[16px] text-foreground placeholder:text-muted-foreground focus:border-[rgba(237,237,237,0.3)] focus:outline-none"
               autoCapitalize="none"
               autoCorrect="off"
             />
@@ -199,7 +199,7 @@ export const AuthScreen: React.FC = () => {
                         clearError()
                         setUrlInput(presetUrl)
                       }}
-                      className={`px-2.5 py-1 rounded-md border font-mono text-[11px] transition-colors ${
+                      className={`min-h-[44px] px-3 py-1.5 rounded-xl border font-mono text-[11px] transition-colors sunday-press ${
                         isActive
                           ? 'bg-[#f5a623]/12 border-[#f5a623]/40 text-[#f5a623]'
                           : 'bg-secondary hover:bg-[#2a2a2d] border-border text-secondary-foreground'
@@ -237,18 +237,18 @@ export const AuthScreen: React.FC = () => {
                 setPasswordInput(e.target.value)
               }}
               placeholder="Enter your Sunday password"
-              className="w-full h-11 rounded-xl border border-border bg-background px-3.5 text-[14px] text-foreground placeholder:text-muted-foreground focus:border-white/[0.3] focus:outline-none transition-colors"
+              className="w-full min-h-[44px] rounded-xl border border-border bg-background px-3.5 text-[16px] text-foreground placeholder:text-muted-foreground focus:border-white/[0.3] focus:outline-none transition-colors"
               autoCapitalize="none"
               autoCorrect="off"
             />
           </label>
 
-          <label className="flex items-center gap-2.5 text-[12.5px] text-muted-foreground select-none cursor-pointer">
+          <label className="flex items-center gap-2.5 min-h-[44px] text-[12.5px] text-muted-foreground select-none cursor-pointer">
             <input
               type="checkbox"
               checked={rememberDevice}
               onChange={(e) => setRememberDevice(e.target.checked)}
-              className="size-4 rounded border-border bg-background accent-[#f5a623]"
+              className="size-5 rounded border-border bg-background accent-[#f5a623] shrink-0"
             />
             <span>Remember this phone across app restarts</span>
           </label>
@@ -282,7 +282,7 @@ export const AuthScreen: React.FC = () => {
                 setShowChangePassword((v) => !v)
                 setPwError(null)
               }}
-              className="text-[12px] font-mono text-secondary-foreground hover:text-foreground transition-colors"
+              className="min-h-[44px] px-1 text-[12px] font-mono text-secondary-foreground hover:text-foreground transition-colors text-left sunday-press"
             >
               {showChangePassword ? 'Cancel Password Change' : 'Change Password'}
             </button>
@@ -290,7 +290,7 @@ export const AuthScreen: React.FC = () => {
             <button
               type="button"
               onClick={() => setShowAdvanced((v) => !v)}
-              className="inline-flex items-center gap-1 text-[11.5px] font-mono text-muted-foreground hover:text-foreground transition-colors"
+              className="min-h-[44px] px-1 inline-flex items-center gap-1 text-[11.5px] font-mono text-muted-foreground hover:text-foreground transition-colors sunday-press"
             >
               Advanced (API Token)
               {showAdvanced ? <ChevronUp size={13} strokeWidth={1.5} /> : <ChevronDown size={13} strokeWidth={1.5} />}
@@ -314,7 +314,7 @@ export const AuthScreen: React.FC = () => {
                   setCurrentPw(e.target.value)
                 }}
                 placeholder="Current Password"
-                className="w-full h-10 rounded-lg border border-border bg-card px-3 text-[13px] text-foreground placeholder:text-muted-foreground focus:border-[rgba(237,237,237,0.3)] focus:outline-none"
+                className="w-full min-h-[44px] rounded-xl border border-border bg-card px-3 text-[16px] text-foreground placeholder:text-muted-foreground focus:border-[rgba(237,237,237,0.3)] focus:outline-none"
                 autoCapitalize="none"
                 autoCorrect="off"
               />
@@ -327,7 +327,7 @@ export const AuthScreen: React.FC = () => {
                   setNextPw(e.target.value)
                 }}
                 placeholder="New Password (min 8 chars)"
-                className="w-full h-10 rounded-lg border border-border bg-card px-3 text-[13px] text-foreground placeholder:text-muted-foreground focus:border-[rgba(237,237,237,0.3)] focus:outline-none"
+                className="w-full min-h-[44px] rounded-xl border border-border bg-card px-3 text-[16px] text-foreground placeholder:text-muted-foreground focus:border-[rgba(237,237,237,0.3)] focus:outline-none"
                 autoCapitalize="none"
                 autoCorrect="off"
               />
@@ -335,7 +335,7 @@ export const AuthScreen: React.FC = () => {
               <button
                 type="submit"
                 disabled={pwBusy || nextPw.trim().length < 8}
-                className="w-full h-10 rounded-lg bg-secondary hover:bg-[#2a2a2d] border border-border font-medium text-[13px] text-foreground disabled:opacity-45 transition-colors"
+                className="w-full min-h-[44px] rounded-xl bg-secondary hover:bg-[#2a2a2d] border border-border font-medium text-[13px] text-foreground disabled:opacity-45 transition-colors sunday-press"
               >
                 {pwBusy ? 'Updating…' : 'Update Password'}
               </button>
@@ -355,7 +355,7 @@ export const AuthScreen: React.FC = () => {
                   setTokenInput(e.target.value)
                 }}
                 placeholder="Paste Sunday API token"
-                className="w-full h-10 rounded-lg border border-border bg-card px-3 text-[13px] text-foreground placeholder:text-muted-foreground focus:border-[rgba(237,237,237,0.3)] focus:outline-none"
+                className="w-full min-h-[44px] rounded-xl border border-border bg-card px-3 text-[16px] text-foreground placeholder:text-muted-foreground focus:border-[rgba(237,237,237,0.3)] focus:outline-none"
                 autoCapitalize="none"
                 autoCorrect="off"
               />
