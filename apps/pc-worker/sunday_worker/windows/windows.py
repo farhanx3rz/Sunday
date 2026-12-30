@@ -65,7 +65,7 @@ class Win32WindowDriver:
             is_visible=is_visible,
             is_enabled=is_enabled,
             is_foreground=(fg == hwnd_int),
-            is_elevated=bool(elevated),
+            is_elevated=True if elevated is None else bool(elevated),
             rect=WindowRect(left=int(l), top=int(t), right=int(r), bottom=int(b)),
             backend=profile.preferred_backend,
             binding_token=compute_binding_token(hwnd_int, int(pid), proc_name, class_name),

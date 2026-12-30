@@ -34,16 +34,30 @@ export function VoiceInput({ enabled, disabled, onTranscribe, onSend }: VoiceInp
     contextRef.current = null
   }
 
-  useEffect(() => release, [])
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      release()
+    }
+  }, [])
 
   const start = async () => {
     setError(null)
     setTranscript('')
+    let stream: MediaStream | null = null
+    let context: AudioContext | null = null
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
+      stream = await navigator.mediaDevices.getUserMedia({
         audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
       })
-      const context = new AudioContext()
+      if (!mountedRef.current) {
+        stream.getTracks().forEach((track) => track.stop())
+        return
+      }
+      context = new AudioContext()
       const source = context.createMediaStreamSource(stream)
       const processor = context.createScriptProcessor(4096, 1, 1)
       samplesRef.current = []
@@ -57,7 +71,11 @@ export function VoiceInput({ enabled, disabled, onTranscribe, onSend }: VoiceInp
       processorRef.current = processor
       setState('recording')
     } catch {
-      setError('Microphone permission is required for local transcription.')
+      stream?.getTracks().forEach((track) => track.stop())
+      void context?.close().catch(() => {})
+      if (mountedRef.current) {
+        setError('Microphone permission is required for local transcription.')
+      }
     }
   }
 

@@ -521,7 +521,8 @@ export const ConversationDrawer: React.FC<ConversationDrawerProps> = ({
         <Portal>
           <div
             role="dialog"
-            aria-modal="true"
+            aria-modal={open || draggingEdge ? true : undefined}
+            aria-hidden={!(open || draggingEdge) ? true : undefined}
             aria-label="Conversations"
             className={`fixed inset-0 z-[60] flex ${
               open || draggingEdge ? 'pointer-events-auto' : 'pointer-events-none'

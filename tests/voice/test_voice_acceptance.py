@@ -160,7 +160,7 @@ def test_conversation_stream_restricted_mode_blocks_tool_execution(monkeypatch: 
 
     monkeypatch.setattr(app_mod.settings, "autonomy_mode", "restricted")
 
-    async def _fake_actionable(msg: str) -> bool:
+    async def _fake_actionable(msg: str, history=None) -> bool:
         return True
 
     monkeypatch.setattr(app_mod, "_classify_actionable_task_request_in_chat", _fake_actionable)

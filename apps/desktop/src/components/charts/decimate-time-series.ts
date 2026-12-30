@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Largest-Triangle-Three-Buckets downsampling for time-series SVG paths.
  * Keeps first/last points and picks visually significant points per bucket.
  */
@@ -39,11 +39,11 @@ export function decimateTimeSeries<T extends Record<string, unknown>>(
   let previousIndex = 0;
 
   for (let i = 0; i < maxPoints - 2; i++) {
-    const rangeStart = Math.floor((i + 1) * bucketSize) + 1;
-    const rangeEnd = Math.min(Math.floor((i + 2) * bucketSize) + 1, len - 1);
+    const rangeStart = Math.floor(i * bucketSize) + 1;
+    const rangeEnd = Math.min(Math.floor((i + 1) * bucketSize) + 1, len - 1);
 
-    const nextRangeStart = Math.floor((i + 2) * bucketSize) + 1;
-    const nextRangeEnd = Math.min(Math.floor((i + 3) * bucketSize) + 1, len);
+    const nextRangeStart = Math.floor((i + 1) * bucketSize) + 1;
+    const nextRangeEnd = Math.min(Math.floor((i + 2) * bucketSize) + 1, len);
     const nextCount = Math.max(0, nextRangeEnd - nextRangeStart);
 
     let avgX = len - 1;

@@ -36,13 +36,13 @@ from sunday_worker.files.adapter import _resolve_approved_roots
 from .terminal import _scrubbed_env
 
 _SAFE_SERVICE_NAME_RE = re.compile(r"^[A-Za-z0-9_.\- ]{1,256}$")
-_SAFE_PKG_NAME_RE = re.compile(r"^[A-Za-z0-9_.\-\[\]=<>!~/@:]{1,256}$")
+_SAFE_PKG_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-\[\]=<>!~/@:]{0,255}$")
 _SAFE_TASK_NAME_RE = re.compile(r"^[A-Za-z0-9_.\-\\/ ]{1,256}$")
 _PROTECTED_REG_PREFIXES = (
     "system\\currentcontrolset\\control\\session manager",
     "system\\currentcontrolset\\services\\winlogon",
-    "security\\",
-    "sam\\",
+    "security",
+    "sam",
 )
 
 
@@ -223,7 +223,7 @@ class LocalSystemAutonomyAdapter:
             argv = (
                 [*base, "list", "--format=json"]
                 if req.action == "list"
-                else ([*base, "show", pkg] if req.action == "check" else [*base, "install", pkg])
+                else ([*base, "show", "--", pkg] if req.action == "check" else [*base, "install", "--", pkg])
             )
         elif req.manager == "npm":
             npm_bin = shutil.which("npm")
@@ -232,7 +232,7 @@ class LocalSystemAutonomyAdapter:
             argv = (
                 [npm_bin, "list", "--depth=0", "--json"]
                 if req.action == "list"
-                else ([npm_bin, "view", pkg, "version"] if req.action == "check" else [npm_bin, "install", pkg])
+                else ([npm_bin, "view", "--", pkg, "version"] if req.action == "check" else [npm_bin, "install", "--", pkg])
             )
         else:
             winget_bin = shutil.which("winget")
@@ -306,7 +306,8 @@ class LocalSystemAutonomyAdapter:
         }
         root_hive = hive_map[req.hive]
         subkey = req.subkey.strip().strip("\\")
-        if not subkey or any(subkey.lower().startswith(p) for p in _PROTECTED_REG_PREFIXES):
+        low_subkey = subkey.lower()
+        if not subkey or any(low_subkey == p or low_subkey.startswith(p + "\\") for p in _PROTECTED_REG_PREFIXES):
             raise ToolError("permission_denied", f"Access to protected or empty registry subkey '{subkey}' denied")
 
         if req.action == "query":

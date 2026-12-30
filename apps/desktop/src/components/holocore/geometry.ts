@@ -304,7 +304,10 @@ export function buildInner(rand: () => number, density: (d: V3) => number, shell
     pushSeg(lines, a, c, b, b, rand())
     pushNode(nodes, a, 1.2 + rand(), b * 1.4, rand())
     pushNode(nodes, c, 1.2 + rand(), b * 1.4, rand())
-    if (rand() < 0.45) pushLinePulse(pulses, rand() < 0.5 ? a : c, rand() < 0.5 ? c : a, 0.6 + rand() * 0.6, rand())
+    if (rand() < 0.45) {
+      const fwd = rand() < 0.5
+      pushLinePulse(pulses, fwd ? a : c, fwd ? c : a, 0.6 + rand() * 0.6, rand())
+    }
   }
   // Curved arterial conduits linking deep nucleus shells to outer circuit districts
   const nArteries = Math.round(28 * scale)

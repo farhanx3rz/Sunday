@@ -224,21 +224,6 @@ export const OrbSettingsPanel: React.FC<OrbSettingsPanelProps> = ({
 
   const requestVoice = useCallback(
     async (path: string, init?: { method?: string; headers?: Record<string, string>; body?: string }) => {
-      if (!isLoopbackUrl(backendUrl)) {
-        try {
-          const localRes = await apiClient.request(path, {
-            baseUrl: LOCAL_FALLBACK_URL,
-            skipAuth: true,
-            skipUnauthorizedHandler: true,
-            ...init,
-          })
-          if (localRes.ok) {
-            return localRes
-          }
-        } catch {
-          // Fall through to remote backendUrl if local backend is not running.
-        }
-      }
       let res = await apiClient.request(path, {
         baseUrl: backendUrl,
         skipUnauthorizedHandler: true,
@@ -611,7 +596,7 @@ export const OrbSettingsPanel: React.FC<OrbSettingsPanelProps> = ({
         <h3 className="text-[14px] font-medium text-foreground mb-1">Activation, Hotkey &amp; Placement</h3>
 
         <SwitchRow
-          title="Always-On Wake &amp; Background Mode"
+          title="Always-On Wake & Background Mode"
           description='Keep the local "Sunday" wake-word listener and floating Orb active in the background.'
           checked={alwaysOn}
           disabled={!authenticated || alwaysOnBusy}
@@ -846,7 +831,7 @@ export const OrbSettingsPanel: React.FC<OrbSettingsPanelProps> = ({
         </div>
 
         <SwitchRow
-          title="Auto-Learn &amp; Replay Safe Shortcuts"
+          title="Auto-Learn & Replay Safe Shortcuts"
           description="Cache successful non-destructive fast commands for zero-LLM replay (including word reordering and app swapping)."
           checked={config.learned_shortcuts_enabled}
           disabled={!authenticated || savingKey === 'learned_shortcuts_enabled'}

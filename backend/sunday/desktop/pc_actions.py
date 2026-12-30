@@ -259,14 +259,24 @@ def write_file(
     target = _guard_pc_path(path, base_dir=base_dir, approved_roots=roots, must_exist=None)
     target.parent.mkdir(parents=True, exist_ok=True)
     if append and target.exists():
-        raw_bytes = target.read_bytes()[:_MAX_READ_BYTES]
-        existing = raw_bytes.decode("utf-8", errors="replace")
-        sep = "\n" if existing and not existing.endswith("\n") and content else ""
-        guard.stage_and_atomic_write(target, (existing + sep + content).encode("utf-8"), overwrite=True)
+        existing_bytes = target.read_bytes()
+        needs_sep = bool(existing_bytes) and not existing_bytes.endswith(b"\n") and bool(content)
+        payload_bytes = existing_bytes + (b"\n" if needs_sep else b"") + content.encode("utf-8")
+        guard.stage_and_atomic_write(target, payload_bytes, overwrite=True)
     else:
         guard.stage_and_atomic_write(target, content.encode("utf-8"), overwrite=True)
-    actual = target.read_bytes()[:_MAX_READ_BYTES].decode("utf-8", errors="replace")
-    verified = target.is_file() and (content in actual if (content and len(content) <= _MAX_READ_BYTES) else True)
+    verified = target.is_file()
+    if verified and content and len(content) <= _MAX_READ_BYTES:
+        if append:
+            size = target.stat().st_size
+            with target.open("rb") as fh:
+                if size > _MAX_READ_BYTES:
+                    fh.seek(size - _MAX_READ_BYTES)
+                tail_text = fh.read(_MAX_READ_BYTES).decode("utf-8", errors="replace")
+            verified = content in tail_text
+        else:
+            actual = target.read_bytes()[:_MAX_READ_BYTES].decode("utf-8", errors="replace")
+            verified = content in actual
     return {
         "ok": verified,
         "verified": verified,

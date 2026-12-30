@@ -111,20 +111,20 @@ _DOM_INSPECT_SNIPPET = """
     const tag = (el.tagName || '').toLowerCase();
     const inputType = (el.getAttribute('type') || '').toLowerCase();
     const role = (el.getAttribute('role') || (tag === 'a' ? 'link' : tag === 'button' ? 'button' : tag === 'select' ? 'combobox' : tag === 'textarea' ? 'textbox' : tag === 'input' ? (inputType === 'checkbox' ? 'checkbox' : inputType === 'radio' ? 'radio' : inputType === 'submit' || inputType === 'button' ? 'button' : 'textbox') : '')).toLowerCase();
+    const isSensitive = inputType === 'password' || (el.getAttribute('autocomplete') || '').toLowerCase().includes('password');
     let name = (el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || '').trim();
     if (!name && el.id) {
       const lbl = document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
       if (lbl) name = (lbl.innerText || '').trim();
     }
-    if (!name) {
+    if (!name && !isSensitive) {
       name = (el.innerText || el.value || '').trim();
     }
-    if (inputType === 'password') {
+    if (isSensitive) {
       name = name || 'password';
     }
     const refId = 'el_' + elements.length;
     el.setAttribute('data-sunday-ref', refId);
-    const isSensitive = inputType === 'password' || (el.getAttribute('autocomplete') || '').toLowerCase().includes('password');
     elements.push({
       element_index: elements.length,
       aria_ref: refId,

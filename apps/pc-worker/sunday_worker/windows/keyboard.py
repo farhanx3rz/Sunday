@@ -15,8 +15,11 @@ from .windows import Win32WindowDriver
 
 _BLOCKED_GLOBAL_KEY_PATTERNS = (
     re.compile(r"ctrl\+alt\+del", re.IGNORECASE),
+    re.compile(r"\^%\{(?:del|delete)\}", re.IGNORECASE),
     re.compile(r"\bwin\+[rlx]\b", re.IGNORECASE),
+    re.compile(r"\{[lr]?win\}[rlx]", re.IGNORECASE),
     re.compile(r"ctrl\+shift\+esc", re.IGNORECASE),
+    re.compile(r"\^\+\{esc(?:ape)?\}", re.IGNORECASE),
 )
 
 _SECRET_TEXT_RE = re.compile(

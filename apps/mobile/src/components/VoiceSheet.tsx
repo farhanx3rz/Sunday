@@ -440,6 +440,11 @@ export const InlineVoiceComposer: React.FC<InlineVoiceComposerProps> = ({
           if (context.state === 'suspended') {
             await context.resume().catch(() => undefined)
           }
+          if (cancelledRef.current) {
+            stream.getTracks().forEach((t) => t.stop())
+            void context.close().catch(() => undefined)
+            return
+          }
           const source = context.createMediaStreamSource(stream)
           const analyser = context.createAnalyser()
           analyser.fftSize = 64
@@ -461,6 +466,11 @@ export const InlineVoiceComposer: React.FC<InlineVoiceComposerProps> = ({
               )
               try {
                 await context.audioWorklet.addModule(blobUrl)
+                if (cancelledRef.current) {
+                  stream.getTracks().forEach((t) => t.stop())
+                  void context.close().catch(() => undefined)
+                  return
+                }
                 const worklet = new AudioWorkletNode(context, 'sunday-pcm')
                 worklet.port.onmessage = (ev) => {
                   if (ev.data instanceof Float32Array) samplesRef.current.push(ev.data)
@@ -538,7 +548,18 @@ export const InlineVoiceComposer: React.FC<InlineVoiceComposerProps> = ({
         }
       }
 
-      if (!phoneMicCaptured && !liveActiveRef.current && !cancelledRef.current) {
+      if (cancelledRef.current) {
+        if (liveActiveRef.current) {
+          liveActiveRef.current = false
+          void apiRequest(`/voice/live/stop?language=${encodeURIComponent(lang)}`, {
+            method: 'POST',
+          }).catch(() => undefined)
+        }
+        releaseLocalAudio()
+        return
+      }
+
+      if (!phoneMicCaptured && !liveActiveRef.current) {
         setError('Microphone capture unavailable. Allow mic permission or check Sunday Core host audio.')
         setStatus('ready')
       }

@@ -114,7 +114,10 @@ class WorkerTransport:
                                 pending_tasks.add(task)
                                 task.add_done_callback(pending_tasks.discard)
                             else:
-                                await self.on_message(parsed_msg, send)
+                                try:
+                                    await self.on_message(parsed_msg, send)
+                                except (ValueError, TypeError, KeyError) as msg_exc:
+                                    logger.warning("ignoring malformed inbound worker control frame (%s: %s)", type(msg_exc).__name__, msg_exc)
                     finally:
                         if pending_tasks:
                             for t in list(pending_tasks):

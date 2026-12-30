@@ -303,7 +303,8 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
   const content = (
     <div
       role={role}
-      aria-modal={role === 'dialog' ? true : undefined}
+      aria-modal={role === 'dialog' && open ? true : undefined}
+      aria-hidden={!open ? true : undefined}
       aria-label={ariaLabel}
       className={rootClass}
     >

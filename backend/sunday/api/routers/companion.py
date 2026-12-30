@@ -146,7 +146,11 @@ async def get_companion_reference_image(
 
     if request is not None:
         client_host = getattr(getattr(request, "client", None), "host", "") or ""
-        if client_host not in {"127.0.0.1", "::1", "localhost", "testclient", ""}:
+        allowed_hosts = {"127.0.0.1", "::1", "localhost"}
+        if _os.environ.get("PYTEST_CURRENT_TEST"):
+            allowed_hosts.add("testclient")
+            allowed_hosts.add("")
+        if client_host not in allowed_hosts:
             raise HTTPException(status_code=403, detail="loopback_only")
 
     query = " ".join((q or "").strip().split())[:120]
@@ -555,7 +559,8 @@ async def refine_companion_figure3d(
             _log.info("[refine_figure3d] id=%s model=%s refined=%s reason=%s", payload.id, None, False, "vision_unavailable")
             return {"ok": True, "refined": False, "reason": "vision_unavailable"}
     except Exception as exc:
-        logger.debug("Ignored error in refine_companion_figure3d: %s", exc)
+        logger.warning("Failed to verify active modes/offline lock in refine_companion_figure3d; failing closed: %s", exc)
+        return {"ok": True, "refined": False, "reason": "mode_check_failed"}
 
     if not hasattr(gateway, "credential_resolver") or not gateway.credential_resolver.has_api_key("gemini"):
         _log.info("[refine_figure3d] id=%s model=%s refined=%s reason=%s", payload.id, None, False, "vision_unavailable")

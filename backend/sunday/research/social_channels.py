@@ -47,8 +47,11 @@ _REDDIT_SEARCH_RE = re.compile(
 
 
 def _check_egress(url: str) -> None:
-    """Enforce CentralizedNetworkPolicy (Offline Lock blocks all external egress)."""
+    """Enforce CentralizedNetworkPolicy and SSRF checks (Offline Lock blocks all external egress)."""
+    from sunday.browser.network_guard import BrowserNetworkGuard
+
     network_policy.validate_outbound_call(url, component="browser")
+    BrowserNetworkGuard().validate_url(url, resolve_dns=False, require_network_policy=True)
 
 
 def _github_headers(*, raw: bool = False) -> Dict[str, str]:
@@ -77,20 +80,25 @@ async def _http_get_json(
     retry_422_429: bool = False,
 ) -> Any:
     import asyncio as _asyncio
-    from urllib.parse import urljoin
+    from urllib.parse import urljoin, urlparse
 
     current_url = url
     current_params = params
+    current_headers = dict(headers)
+    origin_host = (urlparse(url).hostname or "").lower()
     async with httpx.AsyncClient(timeout=_DEFAULT_TIMEOUT, follow_redirects=False) as client:
         for _hop in range(5):
             _check_egress(current_url)
             for attempt in range(2 if retry_422_429 else 1):
-                resp = await client.get(current_url, headers=headers, params=current_params)
+                resp = await client.get(current_url, headers=current_headers, params=current_params)
                 if retry_422_429 and attempt == 0 and resp.status_code in {422, 429}:
                     await _asyncio.sleep(0.9)
                     continue
                 if 300 <= resp.status_code < 400 and resp.headers.get("Location"):
-                    current_url = urljoin(current_url, resp.headers["Location"])
+                    next_url = urljoin(current_url, resp.headers["Location"])
+                    if (urlparse(next_url).hostname or "").lower() != origin_host:
+                        current_headers = {k: v for k, v in current_headers.items() if k.lower() != "authorization"}
+                    current_url = next_url
                     current_params = None
                     break
                 resp.raise_for_status()
@@ -102,16 +110,21 @@ async def _http_get_json(
 
 
 async def _http_get_text(url: str, *, headers: Dict[str, str], params: Optional[Dict[str, Any]] = None) -> str:
-    from urllib.parse import urljoin
+    from urllib.parse import urljoin, urlparse
 
     current_url = url
     current_params = params
+    current_headers = dict(headers)
+    origin_host = (urlparse(url).hostname or "").lower()
     async with httpx.AsyncClient(timeout=_DEFAULT_TIMEOUT, follow_redirects=False) as client:
         for _hop in range(5):
             _check_egress(current_url)
-            resp = await client.get(current_url, headers=headers, params=current_params)
+            resp = await client.get(current_url, headers=current_headers, params=current_params)
             if 300 <= resp.status_code < 400 and resp.headers.get("Location"):
-                current_url = urljoin(current_url, resp.headers["Location"])
+                next_url = urljoin(current_url, resp.headers["Location"])
+                if (urlparse(next_url).hostname or "").lower() != origin_host:
+                    current_headers = {k: v for k, v in current_headers.items() if k.lower() != "authorization"}
+                current_url = next_url
                 current_params = None
                 continue
             resp.raise_for_status()

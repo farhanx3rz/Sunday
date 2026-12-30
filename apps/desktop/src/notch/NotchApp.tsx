@@ -22,8 +22,10 @@ interface NotchTaskItem {
 
 interface PendingApprovalItem {
   id: string
+  approval_id?: string
   task_id: string
   tool_id: string
+  status?: string
   summary?: string
 }
 
@@ -572,7 +574,11 @@ export const NotchApp: React.FC = () => {
             const apData = (await apRes.json()) as { approvals?: PendingApprovalItem[] } | PendingApprovalItem[]
             const rows = Array.isArray(apData) ? apData : apData.approvals || []
             for (const row of rows) {
-              gathered.push({ ...row, task_id: wt.id })
+              const status = String(row.status || 'pending').toLowerCase()
+              if (status !== 'pending') continue
+              const approvalId = String(row.approval_id || row.id || '').trim()
+              if (!approvalId) continue
+              gathered.push({ ...row, id: approvalId, approval_id: approvalId, task_id: wt.id })
             }
           }
         }
@@ -1814,17 +1820,22 @@ export const NotchApp: React.FC = () => {
   const handleApproval = useCallback(
     async (item: PendingApprovalItem, approve: boolean) => {
       const tok = await resolveLocalToken()
-      if (!tok) return
+      const approvalId = String(item.approval_id || item.id || '').trim()
+      if (!tok || !approvalId) return
       const action = approve ? 'approve' : 'reject'
-      await apiClient
-        .request(`/tasks/${item.task_id}/approvals/${item.id}/${action}`, {
+      try {
+        const res = await apiClient.request(`/tasks/${item.task_id}/approvals/${approvalId}/${action}`, {
           baseUrl: BACKEND_URL,
           method: 'POST',
           token: tok,
           skipUnauthorizedHandler: true,
         })
-        .catch(() => {})
-      foleyAudio.play(approve ? 'task_done' : 'paper_rustle')
+        if (res.ok) {
+          foleyAudio.play(approve ? 'task_done' : 'paper_rustle')
+        }
+      } catch {
+        // Leave item pending and refresh state below
+      }
       void refreshProactiveAndTasks(tok, true)
     },
     [refreshProactiveAndTasks, resolveLocalToken],

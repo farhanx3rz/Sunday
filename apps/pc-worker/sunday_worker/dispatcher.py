@@ -338,7 +338,7 @@ def _execute_run_command(
             raise ToolError("timeout", f"Command timed out after {timeout:.1f}s", retryable=False) from exc
 
     parsed_restricted_argv: list[str] | None = None
-    if eff_autonomy != "full_autonomy" and not isinstance(raw_argv, list):
+    if eff_autonomy != "full_autonomy" and not (isinstance(raw_argv, list) and len(raw_argv) > 0):
         if _has_unquoted_shell_meta(command):
             raise ToolError(
                 "permission_denied",

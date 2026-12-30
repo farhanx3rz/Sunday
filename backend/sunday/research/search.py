@@ -163,7 +163,7 @@ class GoogleNewsRssSearchProvider:
         self.network_guard.validate_url(target_url, resolve_dns=False, require_network_policy=True)
 
         client_kwargs: Dict[str, object] = {
-            "follow_redirects": True,
+            "follow_redirects": False,
             "timeout": self.timeout_seconds,
         }
         if self._transport is not None:
@@ -177,6 +177,9 @@ class GoogleNewsRssSearchProvider:
             resp.raise_for_status()
             xml_bytes = resp.content
 
+        from sunday.files.untrusted import enforce_xml_safety
+
+        enforce_xml_safety(xml_bytes)
         root = ET.fromstring(xml_bytes)
         results: List[SearchResult] = []
         for idx, item in enumerate(root.findall(".//item"), start=1):
@@ -236,7 +239,7 @@ class WikipediaSearchProvider:
         self.network_guard.validate_url(target_url, resolve_dns=False, require_network_policy=True)
 
         client_kwargs: Dict[str, object] = {
-            "follow_redirects": True,
+            "follow_redirects": False,
             "timeout": self.timeout_seconds,
         }
         if self._transport is not None:

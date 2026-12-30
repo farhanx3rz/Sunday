@@ -154,7 +154,7 @@ export function TrustLedgerPanel({ backendUrl, authenticated }: Props) {
   }
 
   const chainInfo = dashboard.verification || dashboard.chain
-  const chainValid = chainInfo ? Boolean(chainInfo.valid) : true
+  const chainValid = chainInfo ? Boolean(chainInfo.valid) : null
 
   return (
     <Card data-testid="trust-ledger-panel" className="p-5 flex flex-col gap-3.5">
@@ -163,8 +163,15 @@ export function TrustLedgerPanel({ backendUrl, authenticated }: Props) {
           <div className="flex items-center gap-2 text-[14px] font-medium text-foreground flex-wrap">
             <ShieldCheck className="w-4 h-4 text-positive shrink-0" strokeWidth={1.5} />
             <span>Earned Autonomy &amp; Trust Ledger</span>
-            <Badge variant={chainValid ? 'positive' : 'destructive'} className="font-mono text-[10.5px]">
-              {chainValid ? `HASH CHAIN VERIFIED (${chainInfo?.entries ?? 0})` : 'CHAIN TAMPER DETECTED'}
+            <Badge
+              variant={chainValid === true ? 'positive' : chainValid === false ? 'destructive' : 'secondary'}
+              className="font-mono text-[10.5px]"
+            >
+              {chainValid === true
+                ? `HASH CHAIN VERIFIED (${chainInfo?.entries ?? 0})`
+                : chainValid === false
+                  ? 'CHAIN TAMPER DETECTED'
+                  : 'CHAIN STATUS UNAVAILABLE'}
             </Badge>
           </div>
           <p className="text-[12px] text-muted-foreground mt-0.5">

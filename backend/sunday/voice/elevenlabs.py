@@ -76,6 +76,8 @@ class ElevenLabsService:
             raise ValueError(f"Speech text must contain 1 to {_MAX_TEXT_LENGTH} characters")
 
         vid = (voice_id or self.voice_id).strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", vid):
+            raise ValueError("Invalid ElevenLabs voice_id")
         url = f"https://api.elevenlabs.io/v1/text-to-speech/{vid}"
         from sunday.core.audit import redact_secrets
         from sunday.core.network_policy import network_policy

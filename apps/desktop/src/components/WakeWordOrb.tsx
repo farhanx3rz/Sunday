@@ -1258,8 +1258,13 @@ export const WakeWordOrb: React.FC<WakeWordOrbProps> = ({
 
     const scheduleHostPoll = () => {
       if (stopped) return
+      if (pollTimer !== null) {
+        window.clearTimeout(pollTimer)
+        pollTimer = null
+      }
       const delay = awakeRef.current ? 120 : 450
       pollTimer = window.setTimeout(() => {
+        pollTimer = null
         if (stopped) return
         void apiClient
           .request(`/voice/wake-events?since=${lastHandledSeqRef.current}`, {

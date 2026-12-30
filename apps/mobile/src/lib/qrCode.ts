@@ -264,13 +264,13 @@ export function encodeQrMatrix(text: string): boolean[][] {
     upward = !upward
   }
 
-  // Write format bits for mask 0
+  // Write format bits for mask 0 (ISO/IEC 18004 Figure 25): MSB (bit 14) at (8,0) .. LSB (bit 0) at (0,8)
   const fmt = computeFormatBits(0)
-  for (let i = 0; i <= 5; i++) setFunc(8, i, ((fmt >> i) & 1) === 1)
-  setFunc(8, 7, ((fmt >> 6) & 1) === 1)
+  for (let i = 0; i <= 5; i++) setFunc(8, i, ((fmt >> (14 - i)) & 1) === 1)
+  setFunc(8, 7, ((fmt >> 8) & 1) === 1)
   setFunc(8, 8, ((fmt >> 7) & 1) === 1)
-  setFunc(7, 8, ((fmt >> 8) & 1) === 1)
-  for (let i = 9; i < 15; i++) setFunc(14 - i, 8, ((fmt >> i) & 1) === 1)
+  setFunc(7, 8, ((fmt >> 6) & 1) === 1)
+  for (let i = 0; i <= 5; i++) setFunc(i, 8, ((fmt >> i) & 1) === 1)
   for (let i = 0; i < 8; i++) setFunc(8, size - 1 - i, ((fmt >> i) & 1) === 1)
   for (let i = 8; i < 15; i++) setFunc(size - 15 + i, 8, ((fmt >> i) & 1) === 1)
   setFunc(size - 8, 8, true)

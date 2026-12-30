@@ -34,7 +34,7 @@ const CHAT_STATE_PREFIX = 'sunday_mobile_chat_state_'
 
 function isPrivateLanHost(host: string): boolean {
   const h = host.toLowerCase()
-  if (h === '127.0.0.1' || h === 'localhost' || h === '::1' || h === '10.0.2.2' || h.endsWith('.local')) {
+  if (h === '127.0.0.1' || h === 'localhost' || h === '::1' || h === '[::1]' || h === '10.0.2.2' || h.endsWith('.local')) {
     return true
   }
   if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h)) return true

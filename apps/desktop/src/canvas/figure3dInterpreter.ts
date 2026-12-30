@@ -1189,6 +1189,7 @@ export function runSandboxedJS(
   const maxTickSteps = options?.maxTickSteps ?? 25000
 
   let budget = { steps: 0, limit: maxSteps }
+  let activeExecDepth = 0
   const step = () => {
     if (++budget.steps > budget.limit) {
       throw new Error('figure3d script exceeded execution step limit')
@@ -1239,10 +1240,11 @@ export function runSandboxedJS(
   const makeCallable = (params: ParamSpec[], body: Expr | Stmt[], closureEnv: Env, fnName: string | null) => {
     const fn = function (...args: unknown[]) {
       const prevBudget = budget
-      const isTopRunning = budget.steps > 0 && budget.steps < budget.limit
-      if (!isTopRunning) {
+      const isNestedCall = activeExecDepth > 0
+      if (!isNestedCall) {
         budget = { steps: 0, limit: maxTickSteps }
       }
+      activeExecDepth++
       try {
         const callEnv = new Env(closureEnv)
         if (fnName) callEnv.define(fnName, fn, true)
@@ -1263,6 +1265,7 @@ export function runSandboxedJS(
         if (sig && sig.kind === SIGNAL_RETURN) return sig.value
         return undefined
       } finally {
+        activeExecDepth--
         budget = prevBudget
       }
     }
@@ -1667,6 +1670,11 @@ export function runSandboxedJS(
   }
 
   const userEnv = new Env(rootEnv)
-  hoistFunctions(stmts, userEnv)
-  execStmts(stmts, userEnv)
+  activeExecDepth++
+  try {
+    hoistFunctions(stmts, userEnv)
+    execStmts(stmts, userEnv)
+  } finally {
+    activeExecDepth--
+  }
 }
