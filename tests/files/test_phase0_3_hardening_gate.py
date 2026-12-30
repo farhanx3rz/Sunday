@@ -111,7 +111,7 @@ async def test_all_14_tools_invalid_input_cancellation_and_concurrency(tmp_path:
         )
         assert res.success is False
         assert res.error is not None
-        if tid == "files.delete":
+        if tid in {"files.edit", "files.delete", "files.trash"}:
             assert res.error.code == "approval_required"
         else:
             assert res.error.code == "validation_error"

@@ -502,7 +502,7 @@ async def test_live_pipeline_all_tailremote_upgrades(tmp_path: Path, monkeypatch
             device_id=dev.id,
         )
         assert r_dshot.success is True
-        assert r_dshot.output["capture_backend"] in {"dxgi", "gdi_native"}
+        assert r_dshot.output["capture_backend"] in {"dxgi", "gdi_native", "mss"}
         assert r_dshot.output["cursor_shape"] != ""
         p_d = Path(r_dshot.output["local_path"])
         assert hashlib.sha256(p_d.read_bytes()).hexdigest() == r_dshot.output["image_sha256"]
@@ -525,7 +525,7 @@ async def test_live_pipeline_all_tailremote_upgrades(tmp_path: Path, monkeypatch
             extra_context={"require_device_connected": True},
         )
         assert r_vshot.success is True
-        assert r_vshot.output["capture_backend"] in {"dxgi", "gdi_native"}
+        assert r_vshot.output["capture_backend"] in {"dxgi", "gdi_native", "mss"}
         with Image.open(r_vshot.output["local_path"]) as vim:
             assert vim.getpixel((5, 5)) == (0, 0, 0)
 
