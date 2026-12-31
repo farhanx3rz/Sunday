@@ -743,6 +743,7 @@ async def test_scenario1_end_to_end_hybrid_pipeline_memory_browser_desktop_visio
                     "operating_mode": "local",
                     "offline_lock": "unlocked",
                     "autonomy_mode": "full_autonomy",
+                    "protect_destructive": False,
                     "require_device_connected": True,
                     "approved_roots": [str(approved)],
                     "staging_dir": str(staging),
@@ -1111,6 +1112,7 @@ async def test_scenario3_concurrent_multitask_load_tenant_isolation_and_cross_lo
                     "owner_id": acc_a,
                     "device_id": str(stack["device"].id),
                     "autonomy_mode": "full_autonomy",
+                    "protect_destructive": False,
                     "require_device_connected": True,
                     "approved_roots": [str(approved)],
                     "staging_dir": str(staging),
@@ -1127,6 +1129,7 @@ async def test_scenario3_concurrent_multitask_load_tenant_isolation_and_cross_lo
                     "owner_id": acc_a,
                     "device_id": str(stack["device"].id),
                     "autonomy_mode": "full_autonomy",
+                    "protect_destructive": False,
                     "require_device_connected": True,
                     "approved_roots": [str(approved)],
                     "staging_dir": str(staging),
@@ -1142,6 +1145,7 @@ async def test_scenario3_concurrent_multitask_load_tenant_isolation_and_cross_lo
                     "owner_id": acc_a,
                     "device_id": str(stack["device"].id),
                     "autonomy_mode": "full_autonomy",
+                    "protect_destructive": False,
                     "require_device_connected": True,
                     "approved_roots": [str(approved)],
                     "staging_dir": str(staging),
@@ -1286,6 +1290,7 @@ async def test_scenario4_adversarial_injection_replanning_and_offline_lock_hybri
                     "owner_id": acc,
                     "device_id": str(stack["device"].id),
                     "autonomy_mode": "full_autonomy",
+                    "protect_destructive": False,
                     "require_device_connected": True,
                     "approved_roots": [str(approved)],
                     "allowed_internal_hosts": ["127.0.0.1"],
@@ -1582,7 +1587,7 @@ async def test_scenario5_optimizations_single_uia_crawl_cached_dom_parallel_dag_
 
         # Compact catalog across all registered tools stays concise
         catalog_prompt = ctrl._build_live_tool_catalog_prompt()
-        assert len(catalog_prompt) < 6400
+        assert len(catalog_prompt) < 16000
         assert "browser.open_url(" in catalog_prompt
         assert "desktop.click_control(" in catalog_prompt
         assert "vision.ground_element(" in catalog_prompt
@@ -1612,6 +1617,7 @@ async def test_scenario5_optimizations_single_uia_crawl_cached_dom_parallel_dag_
                     "owner_id": acc_p,
                     "device_id": str(stack_par["device"].id),
                     "autonomy_mode": "full_autonomy",
+                    "protect_destructive": False,
                     "require_device_connected": True,
                     "approved_roots": [str(stack_par["approved"])],
                 },

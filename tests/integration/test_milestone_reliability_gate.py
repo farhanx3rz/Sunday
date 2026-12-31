@@ -419,6 +419,7 @@ async def test_gate_worker_dispatch_real_runtime_interface_full_autonomy(tmp_pat
             "owner_id": account_id,
             "device_id": str(device.id),
             "autonomy_mode": "full_autonomy",
+            "protect_destructive": False,
             "operating_mode": "local",
             "approved_roots": [str(approved)],
             "staging_dir": str(staging),
@@ -530,7 +531,7 @@ async def test_gate_failed_task_retains_plan_checkpoint_and_recovers_safely(tmp_
     failed_res = await ctrl.execute_cycle(
         task_id=tid,
         user_request=f"List {tmp_path} and write {out_file}",
-        context={"operating_mode": "local", "autonomy_mode": "full_autonomy"},
+        context={"operating_mode": "local", "autonomy_mode": "full_autonomy", "protect_destructive": False},
     )
     assert failed_res.final_status_recommendation == "failed"
     ckpt = failed_res.verification_evidence.get("plan_checkpoint")
@@ -547,6 +548,7 @@ async def test_gate_failed_task_retains_plan_checkpoint_and_recovers_safely(tmp_
         context={
             "operating_mode": "local",
             "autonomy_mode": "full_autonomy",
+            "protect_destructive": False,
             "verification_evidence": failed_res.verification_evidence,
         },
     )

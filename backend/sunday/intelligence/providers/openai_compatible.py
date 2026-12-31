@@ -726,8 +726,8 @@ class DeepSeekProvider(OpenAICompatibleProvider):
 
     DEFAULT_MODELS = ("deepseek-flash", "deepseek-v4-pro", "deepseek-chat", "deepseek-reasoner")
     TIER_MODEL_MAP = {
-        "flash": "deepseek-flash",
-        "pro": "deepseek-v4-pro",
+        "flash": "deepseek-chat",
+        "pro": "deepseek-reasoner",
     }
 
     def __init__(

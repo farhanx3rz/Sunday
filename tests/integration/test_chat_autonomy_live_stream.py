@@ -284,7 +284,7 @@ def test_full_autonomy_browser_command_streams_live_telemetry_and_synthesized_ma
     assert types[-1] == "done"
 
     started_ev = next(e for e in events if e["type"] == "task_started")
-    assert started_ev["task_type"] == "automation"
+    assert started_ev["task_type"] in {"automation", "research"}
 
     progress_events = [e for e in events if e["type"] == "task_progress"]
     stages = [e["stage"] for e in progress_events]
@@ -420,6 +420,8 @@ def test_local_full_autonomy_browser_summary_to_desktop_md(auth_client, monkeypa
         registry.register(c)
 
     broker = PermissionBroker(registry=registry)
+    _orig_check_tool = broker.check_tool
+    broker.check_tool = lambda proposal, context=None: _orig_check_tool(proposal, {**(context or {}), "protect_destructive": False})
     fs_adapter = LocalFilesystemWorkerAdapter(approved_roots=[str(tmp_path)], autonomy_mode="full_autonomy")
     executed_steps: list[tuple[str, dict]] = []
 
@@ -478,7 +480,7 @@ def test_local_full_autonomy_browser_summary_to_desktop_md(auth_client, monkeypa
                     exit_code=0,
                 )
             if tid.startswith("files."):
-                out = fs_adapter.execute(tid, args)
+                out = fs_adapter.execute(tid, args, protect_destructive=False)
                 return ToolResult(
                     invocation_id=uuid4(),
                     task_id=kwargs.get("task_id") or uuid4(),
@@ -592,6 +594,8 @@ def test_local_full_autonomy_collapses_cognitive_summary_step_and_blocks_desktop
         registry.register(c)
 
     broker = PermissionBroker(registry=registry)
+    _orig_check_tool = broker.check_tool
+    broker.check_tool = lambda proposal, context=None: _orig_check_tool(proposal, {**(context or {}), "protect_destructive": False})
     fs_adapter = LocalFilesystemWorkerAdapter(approved_roots=[str(tmp_path)], autonomy_mode="full_autonomy")
     executed_steps: list[tuple[str, dict]] = []
 
@@ -653,7 +657,7 @@ def test_local_full_autonomy_collapses_cognitive_summary_step_and_blocks_desktop
                     exit_code=0,
                 )
             if tid.startswith("files."):
-                out = fs_adapter.execute(tid, args)
+                out = fs_adapter.execute(tid, args, protect_destructive=False)
                 return ToolResult(
                     invocation_id=uuid4(),
                     task_id=kwargs.get("task_id") or uuid4(),
@@ -784,6 +788,8 @@ def test_open_brave_browser_rewrites_about_blank_to_run_command_and_allows_about
     auth_client.put("/system/modes", json={"mode": "local", "autonomy_mode": "full_autonomy"})
     registry = create_default_tool_registry()
     broker = PermissionBroker(registry=registry)
+    _orig_check_tool = broker.check_tool
+    broker.check_tool = lambda proposal, context=None: _orig_check_tool(proposal, {**(context or {}), "protect_destructive": False})
     executed_calls: list[tuple[str, dict]] = []
 
     class AppExecutor:

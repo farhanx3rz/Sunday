@@ -920,7 +920,8 @@ async def _maybe_handle_pending_forget_confirmation(
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
-    pending = mem_bridge.get_pending_forget(account_id=acc_str, conversation_id=conversation_id)
+    get_pf = getattr(mem_bridge, "get_pending_forget", None)
+    pending = get_pf(account_id=acc_str, conversation_id=conversation_id) if callable(get_pf) else None
     if pending is not None:
         if payload.history and not _history_last_assistant_is_approval_prompt(payload.history):
             mem_bridge.cancel_pending_forget(account_id=acc_str, conversation_id=conversation_id)
@@ -953,7 +954,10 @@ async def _maybe_handle_pending_forget_confirmation(
         payload.history or [],
         max_chars=resolve_history_char_budget(purpose="planner"),
     )
-    directive = await mem_bridge._apply_explicit_turn_memory_directives(
+    apply_dir = getattr(mem_bridge, "_apply_explicit_turn_memory_directives", None)
+    if not callable(apply_dir):
+        return None
+    directive = await apply_dir(
         account_id=acc_str,
         owner_id=acc_str,
         message=payload.message,

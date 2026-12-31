@@ -382,6 +382,7 @@ async def _build_stack(work_dir: Path, *, operating_mode: str = "online", delay_
             approved_roots=approved_roots,
             staging_dir=staging,
             autonomy_mode=autonomy_mode,
+            protect_destructive=False,
         )
 
     runtime = WorkerRuntime(cfg, cache=EncryptedResultCache(Fernet.generate_key(), maximum=128), executor=_exec, approved_roots=[str(approved)])
@@ -479,6 +480,7 @@ async def _exec(stack, tool_id: str, args: Dict[str, Any], *, step_id: str = "s1
         "approved_roots": [str(stack["approved"])],
         "staging_dir": str(stack["staging"]),
         "autonomy_mode": autonomy,
+        "protect_destructive": False,
         **(extra_ctx or {}),
     }
     return await stack["executor"].execute(
@@ -1050,7 +1052,7 @@ async def run_rv16(work_dir: Path) -> ValidationTaskResult:
             "goal": "Search fallback",
             "steps": [{"step_id": "r1", "description": "Search approved dir", "tool_id": "files.search", "arguments": {"root_path": str(stack["approved"]), "pattern": "*backup*"}, "depends_on": []}],
         }
-        t = await stack["orch"].submit(TaskCreate(user_request="RECOVER_MISSING check files", task_type=TaskType.AUTOMATION, metadata={"account_id": str(stack["account_id"]), "owner_id": str(stack["account_id"]), "device_id": str(stack["device"].id), "autonomy_mode": "full_autonomy", "require_device_connected": True, "approved_roots": [str(stack["approved"])]}))
+        t = await stack["orch"].submit(TaskCreate(user_request="RECOVER_MISSING check files", task_type=TaskType.AUTOMATION, metadata={"account_id": str(stack["account_id"]), "owner_id": str(stack["account_id"]), "device_id": str(stack["device"].id), "autonomy_mode": "full_autonomy", "protect_destructive": False, "require_device_connected": True, "approved_roots": [str(stack["approved"])]}))
         await stack["orch"].execute(t.id)
         deadline = time.monotonic() + 20.0
         while time.monotonic() < deadline:
