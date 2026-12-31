@@ -98,6 +98,7 @@ def _make_full_worker_stack(tmp_path: Path):
             approved_roots=approved_roots,
             staging_dir=staging,
             autonomy_mode=autonomy_mode,
+            protect_destructive=False,
         )
 
     runtime = WorkerRuntime(
@@ -267,6 +268,7 @@ async def test_browser_to_desktop_disposable_chrome_edge_notepad_explorer_e2e(tm
             idempotency_key=uuid4(),
             extra_context={
                 "autonomy_mode": "full_autonomy",
+                "protect_destructive": False,
                 "approved_roots": [str(approved)],
                 "require_device_connected": True,
             },
@@ -289,6 +291,7 @@ async def test_browser_to_desktop_disposable_chrome_edge_notepad_explorer_e2e(tm
             idempotency_key=uuid4(),
             extra_context={
                 "autonomy_mode": "full_autonomy",
+                "protect_destructive": False,
                 "approved_roots": [str(approved)],
                 "require_device_connected": True,
             },
