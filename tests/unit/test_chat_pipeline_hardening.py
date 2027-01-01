@@ -149,7 +149,11 @@ async def test_terminal_infrastructure_error_fails_fast_without_replan_thrash() 
     res = await ctrl.execute_cycle(
         uuid4(),
         "List my Downloads folder",
-        context={"autonomy_mode": "full_autonomy", "operating_mode": "online"},
+        context={
+            "autonomy_mode": "full_autonomy",
+            "operating_mode": "online",
+            "approved_roots": ["C:\\Users\\Test\\Downloads"],
+        },
     )
     assert res.final_status_recommendation == "failed"
     assert res.replan_attempts == 0

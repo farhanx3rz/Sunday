@@ -244,6 +244,18 @@ async def test_live_pipeline_all_tailremote_upgrades(tmp_path: Path, monkeypatch
 
     proc = subprocess.Popen([sys.executable, "-c", LIVE_UPGRADE_WINDOW_SCRIPT])
     overlay_proc = None
+    import os
+    import sunday_worker.windows.processes as win_processes
+
+    test_pids = {proc.pid}
+    _orig_is_elevated = win_processes.is_process_elevated
+    if _orig_is_elevated(os.getpid()) is True:
+        def _test_is_elevated(pid: int):
+            if int(pid) in test_pids:
+                return False
+            return _orig_is_elevated(pid)
+
+        monkeypatch.setattr(win_processes, "is_process_elevated", _test_is_elevated)
     try:
         target_win = None
         for _ in range(50):
@@ -447,6 +459,7 @@ async def test_live_pipeline_all_tailremote_upgrades(tmp_path: Path, monkeypatch
             str((br["right"] - br["left"]) + 40),
             str((br["bottom"] - br["top"]) + 40),
         ])
+        test_pids.add(overlay_proc.pid)
         import win32gui
 
         ov_hwnd = 0

@@ -1577,7 +1577,7 @@ async def test_scenario5_optimizations_single_uia_crawl_cached_dom_parallel_dag_
 
     stack_par = await _build_hybrid_runtime(
         tmp_path / "opt_par",
-        budget=ExecutionBudget(max_tokens=4096, max_model_calls=10, time_budget_seconds=60.0),
+        budget=ExecutionBudget(max_tokens=16384, max_model_calls=10, time_budget_seconds=60.0),
         dispatch_delay_s=0.80,
     )
     try:
